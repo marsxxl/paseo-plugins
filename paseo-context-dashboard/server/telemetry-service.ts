@@ -1,0 +1,1377 @@
+import type { PaseoApi } from "@getpaseo/client";
+import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
+import {
+  isAntigravityProvider,
+  type ContextInspectorData,
+  type SessionTelemetry,
+} from "../shared/contracts.js";
+import {
+  evictAntigravityAgentCache,
+  invalidateAntigravityPathCaches,
+  readAntigravitySession,
+} from "./adapters/antigravity.js";
+import {
+  evictClaudeAgentCache,
+  invalidateClaudePathCaches,
+  readClaudeSession,
+} from "./adapters/claude.js";
+import {
+  evictCodexAgentCache,
+  invalidateCodexPathCaches,
+  readCodexSession,
+} from "./adapters/codex.js";
+import {
+  computeCacheHitPct,
+  computeRunwayEstimate,
+  normalizeCategories,
+  setBoundedCache,
+  type AgentMatchHint,
+  type ParsedSessionLog,
+} from "./adapters/common.js";
+import {
+  buildContextInspectorForAgent,
+  clearInspectorCache,
+  evictInspectorCache,
+  readContextItemPreview,
+} from "./context-inspector.js";
+import { getTodayAndMonthSummary } from "./global-analytics.js";
+import {
+  backfillTtftFromTimeline,
+  getLiveSpeedSnapshot,
+  hasBackfilledTimelineFor,
+  isTurnActive,
+  observeAgentStream,
+  onLiveStateChange,
+  recordObservedOutputTokens,
+  syncAgentLiveProvider,
+} from "./live-tracker.js";
+import { estimateCacheSavingsUsd, estimateCostUsd, formatModelLabel, resolveModelSpec } from "./model-catalog.js";
+import { getQuotaForProvider, invalidateQuotaCache } from "./quota-service.js";
+
+const MAX_AGENT_CACHE_ENTRIES = 256;
+const MAX_MODEL_CACHE_ENTRIES = 128;
+const LIVE_PUSH_THROTTLE_MS = 600;
+const SNAPSHOT_DISK_READ_COOLDOWN_MS = 3_000;
+
+/**
+ * Remember last positive contextWindowMaxTokens reported by live providers per agent and per (provider:model)
+ * so idle/restarted sessions never abruptly jump to a smaller fallback denominator.
+ */
+const observedAgentMaxTokens = new Map<string, number>();
+const observedModelMaxTokens = new Map<string, number>();
+
+interface CachedTelemetryEntry {
+  telemetry: SessionTelemetry;
+  hasLogSpeed: boolean;
+  basePeakTokPerSec: number | null;
+  baseLastTurnTokPerSec: number | null;
+  baseAvgTokPerSec: number | null;
+  baseE2eTokPerSec: number | null;
+  baseTtftMs: number | null;
+  baseP50TtftMs: number | null;
+  baseLastDurationMs: number | null;
+  baseTotalWallMs: number;
+  baseTotalDecodeMs: number;
+  baseTotalWaitMs: number;
+  baseTotalToolMs: number;
+  baseSampledOutputTokens: number;
+  baseSampleCount: number;
+  baseHistory: number[];
+}
+
+const latestTelemetryCache = new Map<string, CachedTelemetryEntry>();
+
+// ---------------------------------------------------------------------------
+// Shared server-side agent snapshot cache (eliminates per-poll fetch_agent_request)
+// ---------------------------------------------------------------------------
+
+const agentSnapshots = new Map<string, Record<string, unknown>>();
+const agentSnapshotListeners = new Map<string, Set<() => void>>();
+
+let watcherStarted = false;
+let watcherListCleanup: (() => void) | null = null;
+let watcherUpdateCleanup: (() => void) | null = null;
+let initialAgentListPromise: Promise<void> | null = null;
+
+interface ActiveSubscriberEntry {
+  agentId: string;
+  trigger: (delayMs?: number, force?: boolean) => void;
+  pushDirect: (data: SessionTelemetry) => void;
+  resetStream: () => void;
+  dispose: () => void;
+}
+const activeSubscribers = new Map<string, Set<ActiveSubscriberEntry>>();
+
+function extractSnapshotChangeKey(raw: Record<string, unknown>): string {
+  const lu = raw.lastUsage as Record<string, unknown> | null | undefined;
+  const persistence = raw.persistence as Record<string, unknown> | null | undefined;
+  const runtimeInfo = raw.runtimeInfo as Record<string, unknown> | null | undefined;
+  const { sessionId, nativeHandle } = extractPersistenceIds(raw);
+  return JSON.stringify([
+    raw.provider ?? null,
+    raw.status ?? null,
+    raw.updatedAt ?? null,
+    raw.model ?? null,
+    raw.thinkingOptionId ?? null,
+    raw.title ?? null,
+    sessionId,
+    nativeHandle,
+    persistence?.sessionId ?? null,
+    persistence?.nativeHandle ?? null,
+    runtimeInfo?.sessionId ?? null,
+    lu?.inputTokens ?? null,
+    lu?.cachedInputTokens ?? null,
+    lu?.outputTokens ?? null,
+    lu?.contextWindowUsedTokens ?? null,
+    lu?.contextWindowMaxTokens ?? null,
+    lu?.totalCostUsd ?? null,
+  ]);
+}
+
+/**
+ * Key scoped to `status`, provider/model/session identity, and `lastUsage` changes so
+ * mid-chat provider switches immediately refresh telemetry while non-usage metadata churn
+ * (e.g. `updatedAt` or `title` ticks) never triggers unnecessary JSONL disk re-parses.
+ */
+function extractUsageOrStatusKey(raw: Record<string, unknown> | null | undefined): string {
+  if (!raw) return "";
+  const lu = raw.lastUsage as Record<string, unknown> | null | undefined;
+  const persistence = raw.persistence as Record<string, unknown> | null | undefined;
+  const runtimeInfo = raw.runtimeInfo as Record<string, unknown> | null | undefined;
+  const { sessionId, nativeHandle } = extractPersistenceIds(raw);
+  return JSON.stringify([
+    raw.provider ?? null,
+    raw.model ?? null,
+    raw.thinkingOptionId ?? null,
+    sessionId,
+    nativeHandle,
+    persistence?.sessionId ?? null,
+    persistence?.nativeHandle ?? null,
+    runtimeInfo?.sessionId ?? null,
+    raw.status ?? null,
+    lu?.inputTokens ?? null,
+    lu?.cachedInputTokens ?? null,
+    lu?.outputTokens ?? null,
+    lu?.contextWindowUsedTokens ?? null,
+    lu?.contextWindowMaxTokens ?? null,
+    lu?.totalCostUsd ?? null,
+  ]);
+}
+
+function notifyAgentSnapshotListeners(agentId: string): void {
+  const set = agentSnapshotListeners.get(agentId);
+  if (!set) return;
+  for (const fn of set) {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function onAgentSnapshotChange(agentId: string, listener: () => void): () => void {
+  let set = agentSnapshotListeners.get(agentId);
+  if (!set) {
+    set = new Set();
+    agentSnapshotListeners.set(agentId, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) {
+      agentSnapshotListeners.delete(agentId);
+    }
+  };
+}
+
+const MAX_AGENT_SNAPSHOT_ENTRIES = 400;
+
+function isAgentSnapshotComplete(snap: Record<string, unknown> | null | undefined): boolean {
+  if (!snap) return false;
+  const hasCwd = typeof snap.cwd === "string" && snap.cwd.length > 0;
+  const hasPersistence = snap.persistence != null && typeof snap.persistence === "object";
+  return hasCwd || hasPersistence;
+}
+
+export function hasCompleteAgentSnapshot(agentId: string): boolean {
+  return isAgentSnapshotComplete(agentSnapshots.get(agentId));
+}
+
+async function resolveAgentSnapshot(
+  agentId: string,
+  paseo: PaseoApi,
+  forceRefresh: boolean,
+): Promise<Record<string, unknown> | null> {
+  let snapshot: Record<string, unknown> | null = !forceRefresh
+    ? (agentSnapshots.get(agentId) ?? null)
+    : null;
+  if (isAgentSnapshotComplete(snapshot)) {
+    return snapshot;
+  }
+
+  const handle = paseo.agents.ref(agentId);
+  const cur = !forceRefresh
+    ? (handle.current() as unknown as Record<string, unknown> | null)
+    : null;
+  if (cur && isAgentSnapshotComplete(cur)) {
+    setBoundedCache(agentSnapshots, agentId, cur, MAX_AGENT_SNAPSHOT_ENTRIES);
+    return cur;
+  }
+
+  try {
+    const refreshed = await handle.refresh();
+    if (refreshed?.agent) {
+      const full = refreshed.agent as unknown as Record<string, unknown>;
+      setBoundedCache(agentSnapshots, agentId, full, MAX_AGENT_SNAPSHOT_ENTRIES);
+      return full;
+    }
+    if (cur) {
+      setBoundedCache(agentSnapshots, agentId, cur, MAX_AGENT_SNAPSHOT_ENTRIES);
+      return cur;
+    }
+  } catch {
+    if (cur) {
+      setBoundedCache(agentSnapshots, agentId, cur, MAX_AGENT_SNAPSHOT_ENTRIES);
+      return cur;
+    }
+  }
+  return snapshot ?? agentSnapshots.get(agentId) ?? null;
+}
+
+export function seedAgentSnapshot(agentId: string, rawAgent: Record<string, unknown>): void {
+  const prev = agentSnapshots.get(agentId);
+  if (typeof rawAgent.provider === "string" && rawAgent.provider) {
+    syncAgentLiveProvider(agentId, rawAgent.provider);
+  }
+  const changed = !prev || extractSnapshotChangeKey(prev) !== extractSnapshotChangeKey(rawAgent);
+  setBoundedCache(agentSnapshots, agentId, rawAgent, MAX_AGENT_SNAPSHOT_ENTRIES);
+  if (changed) {
+    notifyAgentSnapshotListeners(agentId);
+  }
+}
+
+export function mergeAgentSnapshotPatch(agentId: string, patch: Record<string, unknown>): void {
+  const prev = agentSnapshots.get(agentId);
+  const merged = prev ? { ...prev, ...patch } : { ...patch };
+  seedAgentSnapshot(agentId, merged);
+}
+
+export function getCachedAgentOutputTokens(agentId: string): number | null {
+  const snap = agentSnapshots.get(agentId);
+  const lu = snap?.lastUsage as { outputTokens?: unknown } | null | undefined;
+  return typeof lu?.outputTokens === "number" && Number.isFinite(lu.outputTokens) && lu.outputTokens >= 0
+    ? lu.outputTokens
+    : null;
+}
+
+export function ensureServerAgentWatcher(paseo: PaseoApi): Promise<void> {
+  if (watcherStarted && initialAgentListPromise) {
+    return initialAgentListPromise;
+  }
+  watcherStarted = true;
+
+  watcherUpdateCleanup?.();
+  watcherUpdateCleanup = paseo.agents.subscribe((update) => {
+    const raw = update as unknown as {
+      kind?: string;
+      agent?: Record<string, unknown> & { id?: string; archivedAt?: string | null };
+      agentId?: string;
+    };
+    if (raw.kind === "remove" && raw.agentId) {
+      agentSnapshots.delete(raw.agentId);
+      return;
+    }
+    const agent = raw.agent;
+    if (agent && typeof agent.id === "string" && agent.id) {
+      if (agent.archivedAt) {
+        agentSnapshots.delete(agent.id);
+      } else {
+        seedAgentSnapshot(agent.id, agent);
+      }
+    }
+  });
+
+  initialAgentListPromise = (async () => {
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const listPromise = paseo.agents.list({ subscribe: {} });
+      const attached = listPromise.then(
+        (result) => {
+          // If the 2s race timed out or the service was disposed before list() resolved,
+          // release the subscription immediately so it never leaks in Paseo Daemon.
+          if (!watcherStarted || timedOut) {
+            if (result?.subscription) {
+              void result.subscription.release().catch(() => {});
+            }
+            return null;
+          }
+          const entries = result.entries as unknown as Array<{
+            agent?: Record<string, unknown> & { id?: string };
+            id?: string;
+          }>;
+          for (const entry of entries) {
+            const a = (entry.agent ?? entry) as Record<string, unknown> & {
+              id?: string;
+              archivedAt?: string | null;
+            };
+            if (a && typeof a.id === "string" && a.id && !a.archivedAt) {
+              setBoundedCache(agentSnapshots, a.id, a, MAX_AGENT_SNAPSHOT_ENTRIES);
+            }
+          }
+          if (result.subscription) {
+            const sub = result.subscription;
+            watcherListCleanup?.();
+            watcherListCleanup = () => {
+              void sub.release().catch(() => {});
+            };
+          }
+          return result;
+        },
+        () => null,
+      );
+
+      const timeoutPromise = new Promise<null>((resolve) => {
+        timeoutId = setTimeout(() => {
+          timedOut = true;
+          resolve(null);
+        }, 2_000);
+      });
+
+      await Promise.race([attached, timeoutPromise]);
+      if (timedOut) {
+        // Allow future calls to retry establishing the server agent watcher instead of staying dead forever.
+        watcherStarted = false;
+        initialAgentListPromise = null;
+      }
+    } catch {
+      watcherStarted = false;
+      initialAgentListPromise = null;
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    }
+  })();
+
+  return initialAgentListPromise;
+}
+
+/**
+ * Push an already-computed SessionTelemetry snapshot directly to active subscribers of `agentId`
+ * without triggering duplicate disk JSONL re-reads.
+ */
+export function pushTelemetryToSubscribers(agentId: string, data: SessionTelemetry): void {
+  const set = activeSubscribers.get(agentId);
+  if (!set) return;
+  for (const entry of set) {
+    entry.pushDirect(data);
+  }
+}
+
+/**
+ * Recomputes live speed and status on the cached telemetry snapshot in memory (zero disk I/O).
+ */
+export function buildLiveOnlyTelemetry(agentId: string): SessionTelemetry | null {
+  const cached = latestTelemetryCache.get(agentId);
+  if (!cached) return null;
+
+  const snap = agentSnapshots.get(agentId);
+  if (typeof snap?.provider === "string" && snap.provider && snap.provider !== cached.telemetry.provider) {
+    return null;
+  }
+  const live = getLiveSpeedSnapshot(agentId);
+  const snapStatus =
+    typeof snap?.status === "string"
+      ? snap.status
+      : isTurnActive(agentId)
+        ? "running"
+        : cached.telemetry.status;
+
+  const hasLogSpeed = cached.hasLogSpeed;
+  const isActivelyStreaming = live.isStreaming && live.liveTokPerSec !== null;
+  const mergedHistory = hasLogSpeed ? cached.baseHistory : live.speedHistory;
+  const peakCandidates = [
+    cached.basePeakTokPerSec,
+    hasLogSpeed ? null : live.peakTokPerSec,
+    isActivelyStreaming ? live.liveTokPerSec : null,
+  ].filter((v): v is number => typeof v === "number" && v > 0);
+  const peakTokPerSec = peakCandidates.length > 0 ? Math.max(...peakCandidates) : null;
+  const lastTurnSpeed = hasLogSpeed
+    ? cached.baseLastTurnTokPerSec
+    : (live.lastTurnTokPerSec ?? cached.baseLastTurnTokPerSec);
+  const avgDecodeSpeed = cached.baseAvgTokPerSec ?? live.avgTokPerSec ?? lastTurnSpeed;
+  const e2eSpeed = cached.baseE2eTokPerSec ?? live.e2eTokPerSec ?? avgDecodeSpeed;
+  const ttftMs = live.ttftMs ?? cached.baseTtftMs;
+  const p50TtftMs = live.p50TtftMs ?? cached.baseP50TtftMs ?? ttftMs;
+
+  const next: SessionTelemetry = {
+    ...cached.telemetry,
+    status: snapStatus,
+    speed: {
+      liveTokPerSec: isActivelyStreaming ? live.liveTokPerSec : null,
+      lastTurnTokPerSec: lastTurnSpeed,
+      avgTokPerSec: avgDecodeSpeed,
+      e2eTokPerSec: e2eSpeed,
+      peakTokPerSec,
+      ttftMs,
+      p50TtftMs,
+      lastDurationMs: hasLogSpeed
+        ? (cached.baseLastDurationMs ?? live.lastDurationMs)
+        : (live.lastDurationMs ?? cached.baseLastDurationMs),
+      totalWallMs: hasLogSpeed ? cached.baseTotalWallMs : live.totalWallMs,
+      totalDecodeMs: hasLogSpeed ? cached.baseTotalDecodeMs : live.totalDecodeMs,
+      totalWaitMs: hasLogSpeed ? cached.baseTotalWaitMs : Math.max(0, live.totalWallMs - live.totalDecodeMs),
+      totalToolMs: cached.baseTotalToolMs,
+      sampledOutputTokens: hasLogSpeed ? cached.baseSampledOutputTokens : live.sampledOutputTokens,
+      sampleCount: hasLogSpeed ? cached.baseSampleCount : live.sampleCount,
+      history: mergedHistory,
+      isStreaming: isActivelyStreaming,
+      estimated: isActivelyStreaming,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+
+  cached.telemetry = next;
+  return next;
+}
+
+export function disposeTelemetryService(): void {
+  watcherStarted = false;
+  initialAgentListPromise = null;
+  watcherUpdateCleanup?.();
+  watcherUpdateCleanup = null;
+  watcherListCleanup?.();
+  watcherListCleanup = null;
+
+  // Actively abort and clean up all active subscribers (timers, listeners, stream observers)
+  for (const set of [...activeSubscribers.values()]) {
+    for (const entry of [...set]) {
+      entry.dispose();
+    }
+  }
+  activeSubscribers.clear();
+  agentSnapshots.clear();
+  agentSnapshotListeners.clear();
+  latestTelemetryCache.clear();
+  observedAgentMaxTokens.clear();
+  observedModelMaxTokens.clear();
+  invalidateAllCaches();
+}
+
+function positiveInt(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) && val > 0 ? Math.round(val) : null;
+}
+
+function unwrapSessionIdValue(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("plugin:")) {
+    try {
+      const parsed = JSON.parse(trimmed.slice("plugin:".length)) as {
+        sessionId?: unknown;
+        conversationId?: unknown;
+        data?: { sessionId?: unknown; conversationId?: unknown };
+      };
+      const inner =
+        parsed?.data?.sessionId ??
+        parsed?.data?.conversationId ??
+        parsed?.sessionId ??
+        parsed?.conversationId;
+      if (typeof inner === "string" && inner.trim().length > 0) {
+        return inner.trim();
+      }
+    } catch {
+      // ignore malformed plugin persistence envelope
+    }
+  }
+  return trimmed;
+}
+
+export function invalidateAllCaches(): void {
+  invalidateQuotaCache();
+  invalidateAntigravityPathCaches();
+  invalidateClaudePathCaches();
+  invalidateCodexPathCaches();
+  clearInspectorCache();
+}
+
+export function evictAgentTelemetryState(
+  agentId: string,
+  options?: { preserveSubscribers?: boolean },
+): void {
+  const keyPrefix = `${agentId}:`;
+  for (const key of [...observedAgentMaxTokens.keys()]) {
+    if (key === agentId || key.startsWith(keyPrefix)) {
+      observedAgentMaxTokens.delete(key);
+    }
+  }
+  latestTelemetryCache.delete(agentId);
+  agentSnapshots.delete(agentId);
+  if (options?.preserveSubscribers) {
+    // Agent runtime went idle/closed while UI tab/subscription is still open:
+    // detach stream handles cleanly so subscribers automatically reattach when the user resumes chatting.
+    const subs = activeSubscribers.get(agentId);
+    if (subs) {
+      for (const sub of subs) {
+        sub.resetStream();
+      }
+    }
+  } else {
+    agentSnapshotListeners.delete(agentId);
+  }
+  evictAntigravityAgentCache(agentId);
+  evictClaudeAgentCache(agentId);
+  evictCodexAgentCache(agentId);
+  evictInspectorCache(agentId);
+}
+
+function extractPersistenceIds(agent: Record<string, unknown>): {
+  sessionId: string | null;
+  nativeHandle: string | null;
+} {
+  const persistence = agent.persistence as Record<string, unknown> | null | undefined;
+  const runtimeInfo = agent.runtimeInfo as Record<string, unknown> | null | undefined;
+  const meta = persistence?.metadata as Record<string, unknown> | null | undefined;
+  const pluginPersist = meta?.pluginProviderPersistence as Record<string, unknown> | null | undefined;
+  const pluginPersistData = pluginPersist?.data as Record<string, unknown> | null | undefined;
+  const directData = persistence?.data as Record<string, unknown> | null | undefined;
+
+  const sessionId =
+    unwrapSessionIdValue(pluginPersistData?.sessionId) ??
+    unwrapSessionIdValue(pluginPersistData?.conversationId) ??
+    unwrapSessionIdValue(persistence?.sessionId) ??
+    unwrapSessionIdValue(directData?.conversationId) ??
+    unwrapSessionIdValue(directData?.sessionId) ??
+    unwrapSessionIdValue(runtimeInfo?.sessionId) ??
+    null;
+  const nativeHandle = unwrapSessionIdValue(persistence?.nativeHandle);
+  return { sessionId, nativeHandle };
+}
+
+export interface GetAgentTelemetryOptions {
+  forceRefresh?: boolean;
+  /**
+   * Whether `timeline.refetch()` may be invoked to backfill historical TTFT.
+   * Must be `false` for passive background subscriptions on idle agents so we NEVER
+   * wake evicted idle agent runtimes from persistence in Paseo Daemon.
+   */
+  allowTimelineBackfill?: boolean;
+  /**
+   * Antigravity Safety Guard (Rule #1): whether explicit foreground quota RPC
+   * (`paseo.providers.listUsage()`) is permitted for whitelisted non-Antigravity providers.
+   * Must be `false` in passive background subscriptions and hooks.
+   */
+  allowQuotaFetch?: boolean;
+  /**
+   * Whether `getTodayAndMonthSummary` may trigger a full 3-provider directory discovery scan.
+   * Must remain `false` for routine `getAgentTelemetry` / popover calls; full discovery runs
+   * only when opening Global Insights or refreshing Global Dashboard.
+   */
+  allowRecentDiscovery?: boolean;
+}
+
+export async function getAgentTelemetry(
+  agentId: string,
+  paseo: PaseoApi,
+  options: boolean | GetAgentTelemetryOptions = false,
+): Promise<SessionTelemetry> {
+  const opts: GetAgentTelemetryOptions =
+    typeof options === "boolean"
+      ? {
+          forceRefresh: options,
+          allowTimelineBackfill: true,
+          allowQuotaFetch: false,
+          allowRecentDiscovery: false,
+        }
+      : options;
+  const forceRefresh = opts.forceRefresh === true;
+
+  await ensureServerAgentWatcher(paseo);
+
+  const snapshot = await resolveAgentSnapshot(agentId, paseo, forceRefresh);
+
+  const rawAgent = snapshot ?? {};
+  const provider = typeof rawAgent.provider === "string" ? rawAgent.provider : "unknown";
+  const cwd = typeof rawAgent.cwd === "string" ? rawAgent.cwd : "";
+  const status = typeof rawAgent.status === "string" ? rawAgent.status : "idle";
+  const agentModel = typeof rawAgent.model === "string" ? rawAgent.model : null;
+  const thinkingOptionId =
+    typeof rawAgent.thinkingOptionId === "string" ? rawAgent.thinkingOptionId : null;
+  const createdAt =
+    typeof rawAgent.createdAt === "string" ? rawAgent.createdAt : new Date().toISOString();
+  const updatedAt =
+    typeof rawAgent.updatedAt === "string" ? rawAgent.updatedAt : new Date().toISOString();
+  const title = typeof rawAgent.title === "string" ? rawAgent.title : null;
+  const { sessionId, nativeHandle } = extractPersistenceIds(rawAgent);
+
+  const hint: AgentMatchHint = {
+    agentId,
+    provider,
+    cwd,
+    title,
+    createdAt,
+    updatedAt,
+    sessionId,
+    nativeHandle,
+  };
+
+  let parsed: ParsedSessionLog | null = null;
+  if (isAntigravityProvider(provider)) {
+    parsed = await readAntigravitySession(hint).catch(() => null);
+  } else if (provider === "claude") {
+    parsed = await readClaudeSession(hint).catch(() => null);
+  } else if (provider === "codex") {
+    parsed = await readCodexSession(hint).catch(() => null);
+  }
+
+  const effectiveModelId = parsed?.modelId ?? agentModel;
+  const modelLabel = formatModelLabel(provider, effectiveModelId, thinkingOptionId);
+  const modelSpec = resolveModelSpec(provider, effectiveModelId);
+
+  // Paseo runtime lastUsage fallback
+  const lastUsage = (rawAgent.lastUsage ?? null) as {
+    inputTokens?: number;
+    cachedInputTokens?: number;
+    outputTokens?: number;
+    totalCostUsd?: number;
+    contextWindowMaxTokens?: number;
+    contextWindowUsedTokens?: number;
+  } | null;
+  syncAgentLiveProvider(agentId, provider);
+  recordObservedOutputTokens(agentId, lastUsage?.outputTokens, provider);
+
+  // Only backfill TTFT from Paseo timeline when explicitly requested (e.g. user opens popover)
+  // OR once for an actively running agent (already resident in Daemon memory).
+  // Antigravity Safety Guard: never wake evicted/idle Antigravity runtimes via timeline.refetch().
+  const isIdleAntigravity = isAntigravityProvider(provider) && status !== "running";
+  const shouldBackfillTimeline =
+    !isIdleAntigravity &&
+    ((opts.allowTimelineBackfill === true &&
+      (parsed?.ttftMs == null || status === "running" || forceRefresh)) ||
+      (status === "running" && !hasBackfilledTimelineFor(agentId, updatedAt)));
+
+  const [quota, summary] = await Promise.all([
+    getQuotaForProvider(provider, paseo, parsed?.embeddedQuota, {
+      forceRefresh,
+      allowProviderUsageQuery: opts.allowQuotaFetch === true,
+    }),
+    getTodayAndMonthSummary({
+      forceRefresh: opts.allowRecentDiscovery === true && forceRefresh,
+      forceActiveFileRefresh: forceRefresh,
+      isActiveTurn: status === "running" || isTurnActive(agentId),
+      activeFile: parsed ? { provider, path: parsed.logPath } : null,
+      allowRecentDiscovery: opts.allowRecentDiscovery === true,
+    }).catch(() => ({
+      dateKey: "",
+      computedAtMs: 0,
+      todayCostUsd: 0,
+      todayTokens: 0,
+      monthTokens: 0,
+    })),
+    shouldBackfillTimeline
+      ? backfillTtftFromTimeline(agentId, paseo, { force: forceRefresh, updatedAt })
+      : Promise.resolve(),
+  ]);
+  const totals = { todayTokens: summary.todayTokens, monthTokens: summary.monthTokens };
+  const todayCost = { dateKey: summary.dateKey, totalCostUsd: summary.todayCostUsd };
+  const live = getLiveSpeedSnapshot(agentId);
+
+  const liveReportedMax =
+    positiveInt(parsed?.reportedContextWindow) ?? positiveInt(lastUsage?.contextWindowMaxTokens);
+  const modelKey = `${provider}:${(effectiveModelId ?? "").toLowerCase()}`;
+  const agentModelKey = `${agentId}:${modelKey}`;
+  if (liveReportedMax !== null) {
+    setBoundedCache(observedAgentMaxTokens, agentModelKey, liveReportedMax, MAX_AGENT_CACHE_ENTRIES);
+    if (effectiveModelId) {
+      setBoundedCache(observedModelMaxTokens, modelKey, liveReportedMax, MAX_MODEL_CACHE_ENTRIES);
+    }
+  }
+
+  const maxTokens =
+    liveReportedMax ??
+    observedAgentMaxTokens.get(agentModelKey) ??
+    (effectiveModelId ? observedModelMaxTokens.get(modelKey) : undefined) ??
+    modelSpec.contextWindow;
+
+  const canCompact =
+    provider === "claude" || provider === "codex" || isAntigravityProvider(provider);
+
+  if (parsed) {
+    const usedTokens =
+      parsed.latestContextTokens > 0
+        ? parsed.latestContextTokens
+        : lastUsage?.contextWindowUsedTokens ?? 0;
+    const usedPct = maxTokens > 0 ? Math.min(100, Math.round((usedTokens / maxTokens) * 1000) / 10) : 0;
+    const estimatedCost =
+      lastUsage?.totalCostUsd ??
+      estimateCostUsd(provider, effectiveModelId, {
+        uncachedInputTokens: parsed.uncachedInputTokens,
+        cacheReadTokens: parsed.cacheReadTokens,
+        cacheWriteTokens: parsed.cacheWriteTokens,
+        outputTokens: parsed.outputTokens,
+      });
+
+    const hasLogSpeed = parsed.sampleCount > 0;
+    const isActivelyStreaming = live.isStreaming && live.liveTokPerSec !== null;
+    const mergedHistory = hasLogSpeed ? parsed.speedHistory : live.speedHistory;
+    const peakCandidates = [
+      parsed.peakTokPerSec,
+      hasLogSpeed ? null : live.peakTokPerSec,
+      isActivelyStreaming ? live.liveTokPerSec : null,
+    ].filter((v): v is number => typeof v === "number" && v > 0);
+    const peakTokPerSec = peakCandidates.length > 0 ? Math.max(...peakCandidates) : null;
+    const lastTurnSpeed = hasLogSpeed
+      ? parsed.lastTurnTokPerSec
+      : (live.lastTurnTokPerSec ?? parsed.lastTurnTokPerSec);
+    const avgDecodeSpeed = parsed.avgTokPerSec ?? live.avgTokPerSec ?? lastTurnSpeed;
+    const e2eSpeed = parsed.e2eTokPerSec ?? live.e2eTokPerSec ?? avgDecodeSpeed;
+    const ttftMs = live.ttftMs ?? parsed.ttftMs;
+    const p50TtftMs = live.p50TtftMs ?? parsed.p50TtftMs ?? ttftMs;
+
+    const runway = computeRunwayEstimate(parsed.trend, usedTokens, maxTokens);
+
+    const telemetry: SessionTelemetry = {
+      agentId,
+      provider,
+      modelId: effectiveModelId,
+      modelLabel,
+      thinkingOptionId,
+      status,
+      dataSource: "native_log",
+      matchedLogPath: parsed.logPath,
+      speed: {
+        liveTokPerSec: isActivelyStreaming ? live.liveTokPerSec : null,
+        lastTurnTokPerSec: lastTurnSpeed,
+        avgTokPerSec: avgDecodeSpeed,
+        e2eTokPerSec: e2eSpeed,
+        peakTokPerSec,
+        ttftMs,
+        p50TtftMs,
+        lastDurationMs: hasLogSpeed
+          ? (parsed.lastDurationMs ?? live.lastDurationMs)
+          : (live.lastDurationMs ?? parsed.lastDurationMs),
+        totalWallMs: hasLogSpeed ? parsed.totalWallMs : live.totalWallMs,
+        totalDecodeMs: hasLogSpeed ? parsed.totalDecodeMs : live.totalDecodeMs,
+        totalWaitMs: hasLogSpeed ? parsed.totalWaitMs : Math.max(0, live.totalWallMs - live.totalDecodeMs),
+        totalToolMs: parsed.totalToolMs,
+        sampledOutputTokens: hasLogSpeed ? parsed.sampledOutputTokens : live.sampledOutputTokens,
+        sampleCount: hasLogSpeed ? parsed.sampleCount : live.sampleCount,
+        history: mergedHistory,
+        isStreaming: isActivelyStreaming,
+        estimated: isActivelyStreaming,
+      },
+      tokens: {
+        totalTokens: parsed.totalTokens,
+        cacheReadTokens: parsed.cacheReadTokens,
+        uncachedInputTokens: parsed.uncachedInputTokens,
+        cacheWriteTokens: parsed.cacheWriteTokens,
+        outputTokens: parsed.outputTokens,
+        thinkingTokens: parsed.thinkingTokens,
+        cacheHitRatePct: parsed.cacheHitRatePct,
+        todayTotalTokens: totals.todayTokens,
+        monthTotalTokens: totals.monthTokens,
+        todayEstimatedCostUsd: todayCost.totalCostUsd,
+        estimatedCostUsd: estimatedCost,
+        cacheSavingsUsd: estimateCacheSavingsUsd(provider, effectiveModelId, parsed.cacheReadTokens),
+      },
+      context: {
+        usedTokens,
+        maxTokens,
+        usedPct,
+        turns: parsed.turns,
+        steps: parsed.steps,
+        requests: parsed.requests,
+        toolsAndContextTokens: parsed.toolsAndContextTokens,
+        rulesAndSkillsTokens: parsed.rulesAndSkillsTokens,
+        precisionMode: parsed.precisionMode,
+        categories: parsed.categories,
+        trend: parsed.trend,
+        estimatedTurnsRemaining: runway.estimatedTurnsRemaining,
+        avgGrowthPerTurn: runway.avgGrowthPerTurn,
+        lastStepDeltaTokens: runway.lastStepDeltaTokens,
+        compactionCount: runway.compactionCount,
+        lastCompactionDropPct: runway.lastCompactionDropPct,
+        topHogs: parsed.topHogs,
+      },
+      quota,
+      canCompact,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setBoundedCache(
+      latestTelemetryCache,
+      agentId,
+      {
+        telemetry,
+        hasLogSpeed,
+        basePeakTokPerSec: parsed.peakTokPerSec,
+        baseLastTurnTokPerSec: parsed.lastTurnTokPerSec,
+        baseAvgTokPerSec: parsed.avgTokPerSec,
+        baseE2eTokPerSec: parsed.e2eTokPerSec,
+        baseTtftMs: parsed.ttftMs,
+        baseP50TtftMs: parsed.p50TtftMs,
+        baseLastDurationMs: parsed.lastDurationMs,
+        baseTotalWallMs: parsed.totalWallMs,
+        baseTotalDecodeMs: parsed.totalDecodeMs,
+        baseTotalWaitMs: parsed.totalWaitMs,
+        baseTotalToolMs: parsed.totalToolMs,
+        baseSampledOutputTokens: parsed.sampledOutputTokens,
+        baseSampleCount: parsed.sampleCount,
+        baseHistory: parsed.speedHistory,
+      },
+      MAX_AGENT_CACHE_ENTRIES,
+    );
+    return telemetry;
+  }
+
+  // Fallback when native log is not yet created (e.g., brand-new session or other provider)
+  const inTok = lastUsage?.inputTokens ?? 0;
+  const cachedTok = lastUsage?.cachedInputTokens ?? 0;
+  const outTok = lastUsage?.outputTokens ?? 0;
+  const uncachedIn = Math.max(0, inTok - cachedTok);
+  const totalTok = cachedTok + uncachedIn + outTok;
+  const usedTokens = lastUsage?.contextWindowUsedTokens ?? (inTok > 0 ? inTok + outTok : 0);
+  const usedPct = maxTokens > 0 ? Math.min(100, Math.round((usedTokens / maxTokens) * 1000) / 10) : 0;
+  const fallbackEstimatedCost =
+    lastUsage?.totalCostUsd ??
+    (totalTok > 0
+      ? estimateCostUsd(provider, effectiveModelId, {
+          uncachedInputTokens: uncachedIn,
+          cacheReadTokens: cachedTok,
+          cacheWriteTokens: 0,
+          outputTokens: outTok,
+        })
+      : null);
+
+  const fallbackCategories =
+    usedTokens > 0
+      ? normalizeCategories(
+          {
+            messages: Math.round(usedTokens * 0.55),
+            builtin_tools: Math.round(usedTokens * 0.18),
+            system_prompt: Math.round(usedTokens * 0.15),
+            subagents: 0,
+            skills: Math.round(usedTokens * 0.06),
+            rules: Math.round(usedTokens * 0.04),
+            mcp: 0,
+            plugins: Math.round(usedTokens * 0.02),
+          },
+          {},
+          usedTokens,
+        )
+      : [];
+
+  const isFallbackStreaming = live.isStreaming && live.liveTokPerSec !== null;
+
+  const fallbackTelemetry: SessionTelemetry = {
+    agentId,
+    provider,
+    modelId: effectiveModelId,
+    modelLabel,
+    thinkingOptionId,
+    status,
+    dataSource: totalTok > 0 || usedTokens > 0 ? "paseo_fallback" : "empty",
+    matchedLogPath: null,
+    speed: {
+      liveTokPerSec: isFallbackStreaming ? live.liveTokPerSec : null,
+      lastTurnTokPerSec: live.lastTurnTokPerSec,
+      avgTokPerSec: live.avgTokPerSec ?? live.lastTurnTokPerSec,
+      e2eTokPerSec: live.e2eTokPerSec ?? live.lastTurnTokPerSec,
+      peakTokPerSec:
+        live.peakTokPerSec ?? (isFallbackStreaming ? live.liveTokPerSec : null) ?? live.lastTurnTokPerSec,
+      ttftMs: live.ttftMs,
+      p50TtftMs: live.p50TtftMs ?? live.ttftMs,
+      lastDurationMs: live.lastDurationMs,
+      totalWallMs: live.totalWallMs,
+      totalDecodeMs: live.totalDecodeMs,
+      totalWaitMs: Math.max(0, live.totalWallMs - live.totalDecodeMs),
+      totalToolMs: 0,
+      sampledOutputTokens: live.sampledOutputTokens,
+      sampleCount: live.sampleCount,
+      history: live.speedHistory,
+      isStreaming: isFallbackStreaming,
+      estimated: isFallbackStreaming,
+    },
+    tokens: {
+      totalTokens: totalTok,
+      cacheReadTokens: cachedTok,
+      uncachedInputTokens: uncachedIn,
+      cacheWriteTokens: 0,
+      outputTokens: outTok,
+      thinkingTokens: 0,
+      cacheHitRatePct: computeCacheHitPct(cachedTok, uncachedIn),
+      todayTotalTokens: totals.todayTokens,
+      monthTotalTokens: totals.monthTokens,
+      todayEstimatedCostUsd: todayCost.totalCostUsd,
+      estimatedCostUsd: fallbackEstimatedCost,
+      cacheSavingsUsd: estimateCacheSavingsUsd(provider, effectiveModelId, cachedTok),
+    },
+    context: {
+      usedTokens,
+      maxTokens,
+      usedPct,
+      turns: totalTok > 0 ? 1 : 0,
+      steps: totalTok > 0 ? 1 : 0,
+      requests: totalTok > 0 ? 1 : 0,
+      toolsAndContextTokens: Math.round(usedTokens * 0.45),
+      rulesAndSkillsTokens: Math.round(usedTokens * 0.1),
+      precisionMode: "fallback",
+      categories: fallbackCategories,
+      trend:
+        usedTokens > 0
+          ? [
+              {
+                step: 1,
+                totalTokens: usedTokens,
+                deltaTokens: usedTokens,
+                cacheHitPct: null,
+                timestamp: null,
+                toolTokens: 0,
+                assistantTokens: Math.round(usedTokens * 0.55),
+                userTokens: 0,
+                overheadTokens: Math.round(usedTokens * 0.45),
+                turnIndex: 1,
+                isCompaction: false,
+              },
+            ]
+          : [],
+      estimatedTurnsRemaining: null,
+      avgGrowthPerTurn: null,
+      lastStepDeltaTokens: usedTokens,
+      compactionCount: 0,
+      lastCompactionDropPct: null,
+      topHogs: [],
+    },
+    quota,
+    canCompact,
+    updatedAt: new Date().toISOString(),
+  };
+
+  setBoundedCache(
+    latestTelemetryCache,
+    agentId,
+    {
+      telemetry: fallbackTelemetry,
+      hasLogSpeed: false,
+      basePeakTokPerSec: null,
+      baseLastTurnTokPerSec: null,
+      baseAvgTokPerSec: null,
+      baseE2eTokPerSec: null,
+      baseTtftMs: null,
+      baseP50TtftMs: null,
+      baseLastDurationMs: null,
+      baseTotalWallMs: 0,
+      baseTotalDecodeMs: 0,
+      baseTotalWaitMs: 0,
+      baseTotalToolMs: 0,
+      baseSampledOutputTokens: 0,
+      baseSampleCount: 0,
+      baseHistory: [],
+    },
+    MAX_AGENT_CACHE_ENTRIES,
+  );
+  return fallbackTelemetry;
+}
+
+export async function getAgentContextInspector(
+  agentId: string,
+  paseo: PaseoApi,
+  forceRefresh = false,
+): Promise<ContextInspectorData> {
+  await ensureServerAgentWatcher(paseo);
+  const snapshot = await resolveAgentSnapshot(agentId, paseo, forceRefresh);
+  const rawAgent = snapshot ?? {};
+  const provider = typeof rawAgent.provider === "string" ? rawAgent.provider : "unknown";
+  const cwd = typeof rawAgent.cwd === "string" ? rawAgent.cwd : "";
+  const agentModel = typeof rawAgent.model === "string" ? rawAgent.model : null;
+  const createdAt =
+    typeof rawAgent.createdAt === "string" ? rawAgent.createdAt : new Date().toISOString();
+  const updatedAt =
+    typeof rawAgent.updatedAt === "string" ? rawAgent.updatedAt : new Date().toISOString();
+  const title = typeof rawAgent.title === "string" ? rawAgent.title : null;
+  const { sessionId, nativeHandle } = extractPersistenceIds(rawAgent);
+
+  const rawCachedTel = latestTelemetryCache.get(agentId)?.telemetry;
+  const cachedTelMatches =
+    rawCachedTel != null &&
+    rawCachedTel.provider === provider &&
+    (!agentModel ||
+      !rawCachedTel.modelId ||
+      rawCachedTel.modelId.toLowerCase() === agentModel.toLowerCase());
+  const cachedTel = cachedTelMatches ? rawCachedTel : undefined;
+  const effectiveModelId = cachedTel?.modelId ?? agentModel;
+  const modelSpec = resolveModelSpec(provider, effectiveModelId);
+  const modelKey = `${provider}:${(effectiveModelId ?? "").toLowerCase()}`;
+  const agentModelKey = `${agentId}:${modelKey}`;
+  const lastUsage = (rawAgent.lastUsage ?? null) as {
+    contextWindowMaxTokens?: number;
+    contextWindowUsedTokens?: number;
+  } | null;
+  const maxTokens =
+    cachedTel?.context.maxTokens ??
+    positiveInt(lastUsage?.contextWindowMaxTokens) ??
+    observedAgentMaxTokens.get(agentModelKey) ??
+    (effectiveModelId ? observedModelMaxTokens.get(modelKey) : undefined) ??
+    modelSpec.contextWindow;
+  const fallbackUsedTokens =
+    cachedTel?.context.usedTokens ?? positiveInt(lastUsage?.contextWindowUsedTokens) ?? 0;
+
+  return buildContextInspectorForAgent({
+    agentId,
+    provider,
+    hint: {
+      agentId,
+      provider,
+      cwd,
+      title,
+      createdAt,
+      updatedAt,
+      sessionId,
+      nativeHandle,
+    },
+    maxTokens,
+    fallbackUsedTokens,
+    forceRefresh,
+  });
+}
+
+export async function getAgentContextItemPreview(input: {
+  agentId: string;
+  byteOffset: number;
+  byteLength: number;
+  filePath?: string | null;
+}) {
+  return readContextItemPreview(input);
+}
+
+export async function compactAgentSession(
+  agentId: string,
+  paseo: PaseoApi,
+  options: { manual: true },
+): Promise<{ ok: boolean; error?: string }> {
+  // Antigravity Safety Guard (Rule #1): `/compact` is strictly restricted to explicit
+  // foreground user clicks (`manual: true` via compactAgentRpc) and never targets background agents.
+  if (options?.manual !== true) {
+    return {
+      ok: false,
+      error: "Automated /compact dispatch is disabled; explicit user click is required",
+    };
+  }
+
+  const handle = paseo.agents.ref(agentId);
+  // Fail-closed: always refresh live snapshot from daemon before permitting /compact
+  // so stale cached status cannot steer `/compact` into an actively running turn.
+  const refreshed = await handle.refresh().catch(() => null);
+  if (!refreshed?.agent) {
+    return {
+      ok: false,
+      error: "Agent snapshot unavailable; refusing /compact (fail-closed)",
+    };
+  }
+  const snap = refreshed.agent as unknown as Record<string, unknown>;
+  seedAgentSnapshot(agentId, snap);
+  if (snap.background === true) {
+    return {
+      ok: false,
+      error: "Manual /compact cannot target background agents",
+    };
+  }
+  if (snap.archivedAt) {
+    return {
+      ok: false,
+      error: "Cannot compact an archived agent",
+    };
+  }
+  if (snap.status === "running") {
+    return {
+      ok: false,
+      error: "Cannot compact while agent is actively running",
+    };
+  }
+
+  try {
+    await handle.send("/compact");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to send /compact",
+    };
+  }
+}
+
+/**
+ * Stable signature of meaningful SessionTelemetry fields (excluding wall-clock `updatedAt`
+ * timestamps) so unchanged idle agents never push redundant IPC frames over WebSocket.
+ */
+function telemetryPayloadSignature(data: SessionTelemetry): string {
+  return JSON.stringify({
+    ...data,
+    updatedAt: "",
+  });
+}
+
+export function subscribeAgentTelemetry(
+  agentId: string,
+  context: PluginSubscriptionContext<SessionTelemetry>,
+): void {
+  if (context.signal.aborted) return;
+
+  void ensureServerAgentWatcher(context.paseo);
+
+  let closed = false;
+  let fullTimer: ReturnType<typeof setTimeout> | null = null;
+  let nextFullFireAt: number | null = null;
+  let liveTimer: ReturnType<typeof setTimeout> | null = null;
+  let nextLiveFireAt: number | null = null;
+  let pendingPush = false;
+  let pendingFullReschedule = false;
+  let pendingForce = false;
+  let pendingLiveOnly = false;
+  let lastStatus = "idle";
+  const initialSnap = agentSnapshots.get(agentId);
+  let lastProvider: string | null =
+    typeof initialSnap?.provider === "string" && initialSnap.provider ? initialSnap.provider : null;
+  let lastPushedSig: string | null = null;
+  let lastFullReadAtMs = 0;
+  let lastUsageStatusKey = extractUsageOrStatusKey(initialSnap);
+  let stopStream: (() => void) | null = null;
+
+  const syncStreamAttachment = (status: string) => {
+    if (closed) return;
+    const shouldObserve = status === "running" || isTurnActive(agentId);
+    if (shouldObserve && !stopStream) {
+      stopStream = observeAgentStream(agentId, context.paseo);
+    } else if (!shouldObserve && stopStream) {
+      const fn = stopStream;
+      stopStream = null;
+      fn();
+    }
+  };
+
+  const scheduleFull = (delayMs: number, force = false) => {
+    if (closed) return;
+    if (force) pendingForce = true;
+    const safeDelay = Math.max(0, delayMs);
+    const targetAt = Date.now() + safeDelay;
+    if (fullTimer !== null && nextFullFireAt !== null && nextFullFireAt <= targetAt) {
+      return;
+    }
+    if (fullTimer !== null) clearTimeout(fullTimer);
+    nextFullFireAt = targetAt;
+    fullTimer = setTimeout(() => {
+      fullTimer = null;
+      nextFullFireAt = null;
+      const runForce = pendingForce;
+      pendingForce = false;
+      void emitFull(runForce);
+    }, safeDelay);
+  };
+
+  const scheduleLive = (delayMs: number) => {
+    if (closed) return;
+    const safeDelay = Math.max(0, delayMs);
+    const targetAt = Date.now() + safeDelay;
+    if (liveTimer !== null && nextLiveFireAt !== null && nextLiveFireAt <= targetAt) {
+      return;
+    }
+    if (liveTimer !== null) clearTimeout(liveTimer);
+    nextLiveFireAt = targetAt;
+    liveTimer = setTimeout(() => {
+      liveTimer = null;
+      nextLiveFireAt = null;
+      void emitLiveOnly();
+    }, safeDelay);
+  };
+
+  const pushPayload = async (data: SessionTelemetry, force: boolean) => {
+    lastStatus = data.status;
+    syncStreamAttachment(data.status);
+    if (closed) return;
+    const sig = telemetryPayloadSignature(data);
+    if (force || sig !== lastPushedSig) {
+      lastPushedSig = sig;
+      await context.push(data);
+    }
+  };
+
+  const scheduleFollowUp = (lastData: SessionTelemetry | null) => {
+    if (closed) return;
+    if (pendingFullReschedule) {
+      pendingFullReschedule = false;
+      const elapsed = Date.now() - lastFullReadAtMs;
+      const waitMs = pendingForce ? 150 : Math.max(150, SNAPSHOT_DISK_READ_COOLDOWN_MS - elapsed);
+      scheduleFull(waitMs, pendingForce);
+    }
+    if (pendingLiveOnly) {
+      pendingLiveOnly = false;
+      scheduleLive(LIVE_PUSH_THROTTLE_MS);
+    } else if (lastData?.speed.isStreaming === true) {
+      // Fast 1 Hz live-only tick ONLY while actively receiving streamed tokens
+      scheduleLive(1_000);
+    } else if (lastStatus === "running") {
+      // Waiting on tools/API: back off to 4s instead of 1 Hz JSON.stringify churn
+      scheduleLive(4_000);
+    }
+  };
+
+  const emitLiveOnly = async () => {
+    if (closed) return;
+    if (pendingPush) {
+      pendingLiveOnly = true;
+      return;
+    }
+    const liveData = buildLiveOnlyTelemetry(agentId);
+    if (!liveData) {
+      // Cache cold: perform one initial full read
+      await emitFull(false);
+      return;
+    }
+    pendingPush = true;
+    try {
+      await pushPayload(liveData, false);
+    } catch {
+      // ignore transient push error
+    } finally {
+      pendingPush = false;
+      scheduleFollowUp(liveData);
+    }
+  };
+
+  const emitFull = async (force: boolean) => {
+    if (closed) return;
+    if (pendingPush) {
+      pendingFullReschedule = true;
+      if (force) pendingForce = true;
+      return;
+    }
+    pendingPush = true;
+    pendingFullReschedule = false;
+    let lastData: SessionTelemetry | null = null;
+    try {
+      lastFullReadAtMs = Date.now();
+      const data = await getAgentTelemetry(agentId, context.paseo, {
+        forceRefresh: force,
+        allowTimelineBackfill: false,
+        allowQuotaFetch: false,
+      });
+      lastData = data;
+      lastUsageStatusKey = extractUsageOrStatusKey(agentSnapshots.get(agentId));
+      await pushPayload(data, force);
+    } catch {
+      // ignore transient error
+    } finally {
+      pendingPush = false;
+      scheduleFollowUp(lastData);
+    }
+  };
+
+  const triggerFullEvent = (delayMs = 150, force = false) => {
+    if (closed) return;
+    if (pendingPush) {
+      pendingFullReschedule = true;
+      if (force) pendingForce = true;
+      return;
+    }
+    scheduleFull(delayMs, force);
+  };
+
+  const pushDirect = (data: SessionTelemetry) => {
+    if (closed) return;
+    lastFullReadAtMs = Date.now();
+    lastUsageStatusKey = extractUsageOrStatusKey(agentSnapshots.get(agentId));
+    void (async () => {
+      try {
+        await pushPayload(data, true);
+      } catch {
+        // ignore transient push error
+      }
+    })();
+  };
+
+  const unsubSnapshot = onAgentSnapshotChange(agentId, () => {
+    if (closed) return;
+    const snap = agentSnapshots.get(agentId);
+    const snapStatus = typeof snap?.status === "string" ? snap.status : lastStatus;
+    syncStreamAttachment(snapStatus);
+
+    const nextProvider =
+      typeof snap?.provider === "string" && snap.provider ? snap.provider : null;
+    const providerChanged =
+      lastProvider !== null && nextProvider !== null && nextProvider !== lastProvider;
+    if (nextProvider !== null) {
+      lastProvider = nextProvider;
+    }
+
+    const nextKey = extractUsageOrStatusKey(snap);
+    if (nextKey === lastUsageStatusKey) {
+      return;
+    }
+    lastUsageStatusKey = nextKey;
+    const elapsed = Date.now() - lastFullReadAtMs;
+    const delayMs = providerChanged ? 150 : Math.max(150, SNAPSHOT_DISK_READ_COOLDOWN_MS - elapsed);
+    triggerFullEvent(delayMs, false);
+  });
+
+  const unsubLive = onLiveStateChange(agentId, () => {
+    if (closed) return;
+    syncStreamAttachment(isTurnActive(agentId) ? "running" : lastStatus);
+    scheduleLive(LIVE_PUSH_THROTTLE_MS);
+  });
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (fullTimer !== null) {
+      clearTimeout(fullTimer);
+      fullTimer = null;
+    }
+    if (liveTimer !== null) {
+      clearTimeout(liveTimer);
+      liveTimer = null;
+    }
+    nextFullFireAt = null;
+    nextLiveFireAt = null;
+    unsubSnapshot();
+    unsubLive();
+    if (stopStream) {
+      const fn = stopStream;
+      stopStream = null;
+      fn();
+    }
+    const curSet = activeSubscribers.get(agentId);
+    if (curSet) {
+      curSet.delete(subEntry);
+      if (curSet.size === 0) activeSubscribers.delete(agentId);
+    }
+  };
+
+  const subEntry: ActiveSubscriberEntry = {
+    agentId,
+    trigger: triggerFullEvent,
+    pushDirect,
+    resetStream: () => {
+      if (stopStream) {
+        const fn = stopStream;
+        stopStream = null;
+        fn();
+      }
+      lastStatus = "idle";
+    },
+    dispose: cleanup,
+  };
+  let subSet = activeSubscribers.get(agentId);
+  if (!subSet) {
+    subSet = new Set();
+    activeSubscribers.set(agentId, subSet);
+  }
+  subSet.add(subEntry);
+
+  context.signal.addEventListener("abort", cleanup, { once: true });
+
+  void emitFull(false);
+}

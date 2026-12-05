@@ -1,0 +1,15 @@
+{
+  "id": "paseo-theme-studio",
+  "name": "主题工坊",
+  "description": "内置 6 套精选主题（Ivory / Codex / Claude）与 14 色调色工坊，支持悬浮窗口皮肤、双栏模型选择器、原生 Markdown 排版、隐藏鼠标焦点框与界面中文补全。",
+  "translations": {
+    "en": {
+      "name": "Theme Studio",
+      "description": "6 curated Ivory, Codex, and Claude light/dark Paseo themes, a visual 14-token palette editor with live preview, UI chrome skin, native Markdown typography presets, pointer focus-ring polish, and Chinese UI localization."
+    }
+  },
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}

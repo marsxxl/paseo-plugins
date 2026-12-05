@@ -1,0 +1,1196 @@
+import {
+  useSettings,
+  type PluginClientContext,
+  type PluginScreenProps,
+  type PluginSurfaceProps,
+} from "@getpaseo/plugin/client";
+import {
+  copyText,
+  Icon,
+  Modal,
+  SettingsAction,
+  TextInput,
+  useToast,
+} from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { derivePaletteFromSeeds, withAlpha } from "../shared/color-math";
+import {
+  makeCustomThemeId,
+  MAX_CUSTOM_THEMES,
+  MAX_THEME_NAME_LENGTH,
+  parseImportedThemesJson,
+  serializeThemeExport,
+  themeCatalogId,
+  themeStudioSettings,
+  type CustomTheme,
+  type ThemeLike,
+  type ThemeStudioSettings,
+} from "../shared/contracts";
+import {
+  CURATED_PRESETS,
+  type PaseoBuiltinThemeSpec,
+} from "../shared/presets";
+import { EditorTab } from "./editor-tab";
+import { GalleryTab } from "./gallery-tab";
+import { getStrings, resolveLocale } from "./i18n";
+import { PolishTab } from "./polish-tab";
+import type { ThemeStudioStore } from "./theme-store";
+import {
+  applyBuiltinAppTheme,
+  applyPluginAppTheme,
+  canControlHostAppearance,
+  readHostAppearance,
+} from "./web";
+
+type StudioTab = "gallery" | "editor" | "polish";
+type SavePhase = "idle" | "saving" | "awaiting-revision" | "reloading";
+
+interface QueuedSave {
+  updater: (base: ThemeStudioSettings) => ThemeStudioSettings;
+  quiet: boolean;
+  attempt: number;
+  resolve: (ok: boolean) => void;
+}
+
+interface InFlightSave {
+  sentValues: ThemeStudioSettings;
+  baseRevision: string;
+}
+
+const MAX_CONFLICT_RETRIES = 2;
+const REVISION_WATCHDOG_MS = 600;
+const POST_RELOAD_SETTLE_MS = 180;
+
+function makeForkedThemeName(baseName: string, suffix: string): string {
+  const trimmed = baseName.trim() || "Theme";
+  const maxBase = Math.max(1, MAX_THEME_NAME_LENGTH - suffix.length);
+  return `${trimmed.slice(0, maxBase).trimEnd()}${suffix}`.slice(0, MAX_THEME_NAME_LENGTH);
+}
+
+interface StudioScreenInternalProps extends PluginSurfaceProps {
+  client: PluginClientContext;
+  store: ThemeStudioStore;
+  embeddedInSettings: boolean;
+  params?: Record<string, string>;
+}
+
+function StudioScreenBody({
+  theme,
+  layout,
+  client,
+  store,
+  embeddedInSettings,
+  params,
+}: StudioScreenInternalProps) {
+  const c = theme.colors;
+  const toast = useToast();
+  const settingsState = useSettings(themeStudioSettings);
+
+  const initialTab: StudioTab =
+    params?.tab === "editor" || params?.tab === "polish" ? params.tab : "gallery";
+  const [tab, setTab] = useState<StudioTab>(initialTab);
+  const [selectedEditId, setSelectedEditId] = useState<string | null>(params?.editId ?? null);
+
+  // Import / Export Modal state
+  const [ioOpen, setIoOpen] = useState(false);
+  const [ioExportTarget, setIoExportTarget] = useState<ThemeLike | null>(null);
+  const [importText, setImportText] = useState("");
+  const [importError, setImportError] = useState("");
+
+  useEffect(() => {
+    if (params?.tab === "gallery" || params?.tab === "editor" || params?.tab === "polish") {
+      setTab(params.tab);
+    }
+    if (params?.editId) {
+      setSelectedEditId(params.editId);
+    }
+  }, [params?.tab, params?.editId]);
+
+  const mountedRef = useRef(true);
+  const latestSettingsRef = useRef(settingsState);
+  latestSettingsRef.current = settingsState;
+  const lastSyncedRevisionRef = useRef<string | null>(null);
+  const queueRef = useRef<QueuedSave[]>([]);
+  const phaseRef = useRef<SavePhase>("idle");
+  const inFlightRef = useRef<InFlightSave | null>(null);
+  const postReloadFailedRevRef = useRef<string | null>(null);
+  const postReloadSuccessRef = useRef<{
+    savedRevision: string;
+    savedValues: ThemeStudioSettings;
+  } | null>(null);
+  const watchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [optimisticValues, setOptimisticValues] = useState<ThemeStudioSettings | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const currentValues: ThemeStudioSettings =
+    optimisticValues ??
+    (settingsState.status === "ready" ? settingsState.values : store.getSettings());
+
+  const locale = resolveLocale(currentValues.language, client.i18n.locale);
+  const strings = useMemo(() => getStrings(locale), [locale]);
+  const latestStringsRef = useRef(strings);
+  latestStringsRef.current = strings;
+  const hostAppearance = useMemo(
+    () => readHostAppearance(),
+    [c.surface0, c.surface1, c.foreground, c.accent],
+  );
+
+  const clearWatchdog = () => {
+    if (watchdogTimerRef.current !== null) {
+      clearTimeout(watchdogTimerRef.current);
+      watchdogTimerRef.current = null;
+    }
+  };
+
+  const syncOptimisticPreview = () => {
+    if (!mountedRef.current) return;
+    const base =
+      (phaseRef.current === "saving" || phaseRef.current === "awaiting-revision") &&
+      inFlightRef.current
+        ? inFlightRef.current.sentValues
+        : latestSettingsRef.current.status === "ready"
+          ? latestSettingsRef.current.values
+          : store.getSettings();
+    let preview = base;
+    for (const item of queueRef.current) {
+      preview = item.updater(preview);
+    }
+    setOptimisticValues(preview);
+  };
+
+  const failAllPending = (explicitError?: string) => {
+    clearWatchdog();
+    phaseRef.current = "idle";
+    inFlightRef.current = null;
+    postReloadFailedRevRef.current = null;
+    postReloadSuccessRef.current = null;
+    const dropped = queueRef.current.splice(0);
+    for (const item of dropped) item.resolve(false);
+    if (mountedRef.current) {
+      setIsSaving(false);
+      setOptimisticValues(null);
+      toast.error(
+        explicitError ||
+          latestSettingsRef.current.saveError ||
+          latestStringsRef.current.toastSaveFailed,
+      );
+    }
+  };
+
+  const triggerReloadForConflict = (failedRevision: string) => {
+    clearWatchdog();
+    phaseRef.current = "reloading";
+    inFlightRef.current = null;
+    postReloadSuccessRef.current = null;
+    postReloadFailedRevRef.current = failedRevision;
+    void latestSettingsRef.current
+      .reload()
+      .then(() => {
+        if (!mountedRef.current || postReloadFailedRevRef.current !== failedRevision) return;
+        const cur = latestSettingsRef.current;
+        if (cur.status === "ready" && cur.revision !== failedRevision) {
+          postReloadFailedRevRef.current = null;
+          phaseRef.current = "idle";
+          syncOptimisticPreview();
+          flushSaveQueue();
+          return;
+        }
+        if (cur.status === "error" || cur.status === "invalid") {
+          failAllPending(cur.error);
+          return;
+        }
+        // Allow one brief React commit window for useSettings to publish the reloaded revision.
+        clearWatchdog();
+        watchdogTimerRef.current = setTimeout(() => {
+          watchdogTimerRef.current = null;
+          if (!mountedRef.current || postReloadFailedRevRef.current !== failedRevision) return;
+          const after = latestSettingsRef.current;
+          if (after.status === "ready" && after.revision !== failedRevision) {
+            postReloadFailedRevRef.current = null;
+            phaseRef.current = "idle";
+            syncOptimisticPreview();
+            flushSaveQueue();
+          } else {
+            // Revision did not advance after reload: genuine validation/server error, stop retrying.
+            failAllPending(
+              after.status === "error" || after.status === "invalid" ? after.error : undefined,
+            );
+          }
+        }, POST_RELOAD_SETTLE_MS);
+      })
+      .catch(() => {
+        if (mountedRef.current && postReloadFailedRevRef.current === failedRevision) {
+          failAllPending();
+        }
+      });
+  };
+
+  const triggerWatchdogReloadAfterSuccess = (
+    savedRevision: string,
+    savedValues: ThemeStudioSettings,
+  ) => {
+    clearWatchdog();
+    phaseRef.current = "reloading";
+    postReloadFailedRevRef.current = null;
+    postReloadSuccessRef.current = { savedRevision, savedValues };
+    const finishPostSuccessReload = () => {
+      if (!mountedRef.current || !postReloadSuccessRef.current) return;
+      const cur = latestSettingsRef.current;
+      postReloadSuccessRef.current = null;
+      inFlightRef.current = null;
+      phaseRef.current = "idle";
+      if (cur.status === "ready") {
+        const synced =
+          cur.revision !== savedRevision ||
+          JSON.stringify(cur.values) === JSON.stringify(savedValues);
+        if (queueRef.current.length > 0) {
+          if (synced) {
+            syncOptimisticPreview();
+            flushSaveQueue();
+          } else {
+            // Refuse to overwrite confirmed edits against stale pre-save values.
+            failAllPending(latestStringsRef.current.toastSaveFailed);
+          }
+          return;
+        }
+        setIsSaving(false);
+        setOptimisticValues(null);
+        return;
+      }
+      if (queueRef.current.length > 0) {
+        failAllPending(cur.status === "error" || cur.status === "invalid" ? cur.error : undefined);
+      } else {
+        setIsSaving(false);
+        setOptimisticValues(null);
+      }
+    };
+    void latestSettingsRef.current
+      .reload()
+      .then(() => {
+        if (!mountedRef.current || !postReloadSuccessRef.current) return;
+        const cur = latestSettingsRef.current;
+        if (cur.status === "ready" && cur.revision !== savedRevision) {
+          finishPostSuccessReload();
+          return;
+        }
+        clearWatchdog();
+        watchdogTimerRef.current = setTimeout(() => {
+          watchdogTimerRef.current = null;
+          finishPostSuccessReload();
+        }, POST_RELOAD_SETTLE_MS);
+      })
+      .catch(() => {
+        finishPostSuccessReload();
+      });
+  };
+
+  const flushSaveQueue = () => {
+    if (phaseRef.current !== "idle" || queueRef.current.length === 0) return;
+    const state = latestSettingsRef.current;
+    if (state.status !== "ready") {
+      if (state.status === "error" || state.status === "invalid") {
+        failAllPending(state.error);
+      }
+      return;
+    }
+    if (state.saving) return;
+
+    const batch = queueRef.current.splice(0);
+    const rev = state.revision;
+    let next = state.values;
+    let showSavedToast = false;
+    let maxAttempt = 0;
+    for (const item of batch) {
+      next = item.updater(next);
+      if (!item.quiet) showSavedToast = true;
+      if (item.attempt > maxAttempt) maxAttempt = item.attempt;
+    }
+
+    // Short-circuit pure no-op updates without issuing a redundant save round-trip.
+    if (JSON.stringify(next) === JSON.stringify(state.values)) {
+      for (const item of batch) item.resolve(true);
+      if (mountedRef.current) {
+        if (queueRef.current.length > 0) {
+          syncOptimisticPreview();
+          flushSaveQueue();
+        } else {
+          setIsSaving(false);
+          setOptimisticValues(null);
+        }
+      }
+      return;
+    }
+
+    phaseRef.current = "saving";
+    inFlightRef.current = { sentValues: next, baseRevision: rev };
+    if (mountedRef.current) {
+      setIsSaving(true);
+      syncOptimisticPreview();
+    }
+
+    void state
+      .save(next, rev)
+      .then((ok) => {
+        if (ok) {
+          store.updateSettings(next);
+          for (const item of batch) item.resolve(true);
+          if (mountedRef.current && showSavedToast) {
+            toast.show(latestStringsRef.current.toastSaved, {
+              variant: "success",
+              durationMs: 1800,
+            });
+          }
+          if (!mountedRef.current) {
+            inFlightRef.current = null;
+            phaseRef.current = "idle";
+            return;
+          }
+          const cur = latestSettingsRef.current;
+          if (cur.status === "ready" && cur.revision !== rev) {
+            inFlightRef.current = null;
+            phaseRef.current = "idle";
+            if (queueRef.current.length > 0) {
+              syncOptimisticPreview();
+              flushSaveQueue();
+            } else {
+              setIsSaving(false);
+              setOptimisticValues(null);
+            }
+          } else {
+            // Keep optimistic state intact until useSettings commits the new revision;
+            // never fire a follow-up save against the stale pre-save revision.
+            phaseRef.current = "awaiting-revision";
+            clearWatchdog();
+            watchdogTimerRef.current = setTimeout(() => {
+              watchdogTimerRef.current = null;
+              if (mountedRef.current && phaseRef.current === "awaiting-revision") {
+                triggerWatchdogReloadAfterSuccess(rev, next);
+              }
+            }, REVISION_WATCHDOG_MS);
+          }
+        } else {
+          if (!mountedRef.current) {
+            inFlightRef.current = null;
+            phaseRef.current = "idle";
+            for (const item of batch) item.resolve(false);
+            const dropped = queueRef.current.splice(0);
+            for (const item of dropped) item.resolve(false);
+            return;
+          }
+          if (maxAttempt < MAX_CONFLICT_RETRIES && latestSettingsRef.current.status === "ready") {
+            const retried = batch.map((item) => ({
+              ...item,
+              attempt: item.attempt + 1,
+            }));
+            queueRef.current.unshift(...retried);
+            triggerReloadForConflict(rev);
+          } else {
+            for (const item of batch) item.resolve(false);
+            failAllPending();
+            void latestSettingsRef.current.reload();
+          }
+        }
+      })
+      .catch(() => {
+        for (const item of batch) item.resolve(false);
+        failAllPending(latestStringsRef.current.toastSaveFailed);
+      });
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearWatchdog();
+      phaseRef.current = "idle";
+      inFlightRef.current = null;
+      postReloadFailedRevRef.current = null;
+      postReloadSuccessRef.current = null;
+      const dropped = queueRef.current.splice(0);
+      for (const item of dropped) item.resolve(false);
+    };
+  }, []);
+
+  const readyRevision = settingsState.status === "ready" ? settingsState.revision : null;
+  useEffect(() => {
+    if (settingsState.status === "ready") {
+      if (store.migrateDeviceSettingsIfNeeded(settingsState)) {
+        return;
+      }
+      if (lastSyncedRevisionRef.current !== settingsState.revision) {
+        lastSyncedRevisionRef.current = settingsState.revision;
+        if (
+          (phaseRef.current === "idle" && queueRef.current.length === 0) ||
+          (phaseRef.current === "awaiting-revision" &&
+            inFlightRef.current !== null &&
+            settingsState.revision !== inFlightRef.current.baseRevision)
+        ) {
+          store.updateSettings(settingsState.values);
+        }
+      }
+
+      if (
+        phaseRef.current === "awaiting-revision" &&
+        inFlightRef.current !== null &&
+        settingsState.revision !== inFlightRef.current.baseRevision
+      ) {
+        clearWatchdog();
+        inFlightRef.current = null;
+        phaseRef.current = "idle";
+        if (queueRef.current.length > 0) {
+          syncOptimisticPreview();
+          flushSaveQueue();
+        } else {
+          setIsSaving(false);
+          setOptimisticValues(null);
+        }
+        return;
+      }
+
+      if (
+        phaseRef.current === "reloading" &&
+        postReloadFailedRevRef.current !== null &&
+        settingsState.revision !== postReloadFailedRevRef.current
+      ) {
+        clearWatchdog();
+        postReloadFailedRevRef.current = null;
+        phaseRef.current = "idle";
+        syncOptimisticPreview();
+        if (queueRef.current.length > 0) {
+          flushSaveQueue();
+        } else {
+          setIsSaving(false);
+          setOptimisticValues(null);
+        }
+        return;
+      }
+
+      if (
+        phaseRef.current === "reloading" &&
+        postReloadSuccessRef.current !== null &&
+        settingsState.revision !== postReloadSuccessRef.current.savedRevision
+      ) {
+        clearWatchdog();
+        postReloadSuccessRef.current = null;
+        inFlightRef.current = null;
+        phaseRef.current = "idle";
+        syncOptimisticPreview();
+        if (queueRef.current.length > 0) {
+          flushSaveQueue();
+        } else {
+          setIsSaving(false);
+          setOptimisticValues(null);
+        }
+        return;
+      }
+    } else if (
+      (settingsState.status === "error" || settingsState.status === "invalid") &&
+      (phaseRef.current === "reloading" || queueRef.current.length > 0)
+    ) {
+      failAllPending(settingsState.error);
+      return;
+    }
+
+    if (phaseRef.current === "idle" && queueRef.current.length > 0 && !settingsState.saving) {
+      flushSaveQueue();
+    }
+  }, [
+    store,
+    toast,
+    settingsState.status,
+    readyRevision,
+    settingsState.saving,
+    settingsState.saveError,
+  ]);
+
+  const persistSettings = (
+    updater: ThemeStudioSettings | ((prev: ThemeStudioSettings) => ThemeStudioSettings),
+    quiet = false,
+  ): Promise<boolean> => {
+    const fn = typeof updater === "function" ? updater : () => updater;
+    const state = latestSettingsRef.current;
+    if (state.status === "error" || state.status === "invalid") {
+      toast.error(state.error || latestStringsRef.current.toastSaveFailed);
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      queueRef.current.push({ updater: fn, quiet, attempt: 0, resolve });
+      syncOptimisticPreview();
+      if (phaseRef.current === "idle") {
+        flushSaveQueue();
+      }
+    });
+  };
+
+  const handleApplyPluginTheme = (item: ThemeLike) => {
+    if (!canControlHostAppearance) {
+      toast.show(strings.toastMobileThemeNote(item.name), { variant: "info", durationMs: 2800 });
+      return;
+    }
+    applyPluginAppTheme(themeCatalogId(item.id));
+  };
+
+  const handleApplyBuiltinTheme = (spec: PaseoBuiltinThemeSpec) => {
+    if (!canControlHostAppearance) return;
+    applyBuiltinAppTheme(spec.id);
+  };
+
+  const createCustomThemeFrom = async (
+    name: string,
+    appearance: "light" | "dark",
+    colors: ThemeLike["colors"],
+  ) => {
+    if (currentValues.customThemes.length >= MAX_CUSTOM_THEMES) {
+      toast.show(strings.toastMaxThemesReached(MAX_CUSTOM_THEMES), {
+        variant: "warning",
+        durationMs: 2600,
+      });
+      return;
+    }
+    const safeName = (name.trim() || "Custom Theme").slice(0, MAX_THEME_NAME_LENGTH);
+    const createdRef: { id: string | null } = { id: null };
+    const ok = await persistSettings((prev) => {
+      if (prev.customThemes.length >= MAX_CUSTOM_THEMES) {
+        createdRef.id = null;
+        return prev;
+      }
+      const existingIds = new Set(prev.customThemes.map((t) => t.id));
+      const id = makeCustomThemeId(safeName, existingIds);
+      const created: CustomTheme = {
+        id,
+        name: safeName,
+        appearance,
+        colors: { ...colors },
+        updatedAt: new Date().toISOString(),
+      };
+      createdRef.id = id;
+      return {
+        ...prev,
+        customThemes: [...prev.customThemes, created],
+      };
+    }, true);
+    if (ok && createdRef.id) {
+      setSelectedEditId(createdRef.id);
+      setTab("editor");
+    } else if (ok && !createdRef.id) {
+      toast.show(strings.toastMaxThemesReached(MAX_CUSTOM_THEMES), {
+        variant: "warning",
+        durationMs: 2600,
+      });
+    }
+  };
+
+  const handleForkTheme = (source: ThemeLike) => {
+    void createCustomThemeFrom(
+      makeForkedThemeName(source.name, " Copy"),
+      source.appearance,
+      source.colors,
+    );
+  };
+
+  const handleForkBuiltin = (spec: PaseoBuiltinThemeSpec) => {
+    const derived = derivePaletteFromSeeds(
+      spec.colors.background,
+      spec.colors.foreground,
+      spec.colors.accent,
+      spec.appearance,
+    );
+    void createCustomThemeFrom(makeForkedThemeName(spec.name, " Custom"), spec.appearance, {
+      ...derived,
+      raised: spec.colors.raised,
+      control: spec.colors.control,
+      border: spec.colors.border,
+      mutedForeground: spec.colors.mutedForeground,
+    });
+  };
+
+  const handleCreateStarter = (kind: "ivory" | "dark") => {
+    const preset =
+      CURATED_PRESETS.find((p) =>
+        kind === "ivory" ? p.id === "preset-ivory" : p.id === "preset-claude-dark",
+      ) ?? CURATED_PRESETS[0]!;
+    void createCustomThemeFrom(
+      kind === "ivory" ? "My Ivory Theme" : "My Dark Theme",
+      preset.appearance,
+      preset.colors,
+    );
+  };
+
+  const handleSaveEditorDraft = async (draft: CustomTheme, andApply: boolean) => {
+    const stamped: CustomTheme = {
+      ...draft,
+      name: draft.name.trim().slice(0, MAX_THEME_NAME_LENGTH),
+      updatedAt: new Date().toISOString(),
+    };
+    const ok = await persistSettings(
+      (prev) => ({
+        ...prev,
+        customThemes: prev.customThemes.map((item) =>
+          item.id === stamped.id ? stamped : item,
+        ),
+      }),
+      andApply,
+    );
+    if (ok && andApply) {
+      handleApplyPluginTheme(stamped);
+    }
+    return ok;
+  };
+
+  const handleDeleteCustom = (id: string) => {
+    const wasActive =
+      canControlHostAppearance && readHostAppearance().pluginThemeId === themeCatalogId(id);
+    const deleteRef: { nextEditId: string | null } = { nextEditId: null };
+    void persistSettings(
+      (prev) => {
+        const remaining = prev.customThemes.filter((t) => t.id !== id);
+        deleteRef.nextEditId = remaining[0]?.id ?? null;
+        return {
+          ...prev,
+          customThemes: remaining,
+          favoriteThemeIds: prev.favoriteThemeIds.filter((f) => f !== id),
+        };
+      },
+      true,
+    ).then((ok) => {
+      if (ok) {
+        if (selectedEditId === id) {
+          setSelectedEditId(deleteRef.nextEditId);
+        }
+        toast.show(strings.toastDeleted, { variant: "info", durationMs: 1800 });
+        if (wasActive) {
+          applyBuiltinAppTheme("auto");
+        }
+      }
+    });
+  };
+
+  const handleToggleFavorite = (id: string) => {
+    void persistSettings((prev) => {
+      const exists = prev.favoriteThemeIds.includes(id);
+      const nextFavs = exists
+        ? prev.favoriteThemeIds.filter((x) => x !== id)
+        : [...prev.favoriteThemeIds, id].slice(0, 16);
+      return { ...prev, favoriteThemeIds: nextFavs };
+    }, true);
+  };
+
+  const handleCopyJson = async (themes: readonly ThemeLike[]) => {
+    try {
+      await copyText(serializeThemeExport(themes));
+      toast.show(strings.toastCopied, { variant: "success", durationMs: 1800 });
+    } catch {
+      toast.error("Copy failed");
+    }
+  };
+
+  const handleImportJson = async () => {
+    const parsed = parseImportedThemesJson(importText);
+    if (!parsed.ok) {
+      setImportError(parsed.error);
+      return;
+    }
+    const availableNow = MAX_CUSTOM_THEMES - currentValues.customThemes.length;
+    if (availableNow <= 0) {
+      const msg = strings.toastImportNoneAdded(MAX_CUSTOM_THEMES);
+      setImportError(msg);
+      toast.show(msg, { variant: "warning", durationMs: 2600 });
+      return;
+    }
+    const importRef: { added: CustomTheme[] } = { added: [] };
+    const ok = await persistSettings((prev) => {
+      const slots = Math.max(0, MAX_CUSTOM_THEMES - prev.customThemes.length);
+      if (slots === 0) {
+        importRef.added = [];
+        return prev;
+      }
+      const existingIds = new Set(prev.customThemes.map((t) => t.id));
+      const added: CustomTheme[] = [];
+      for (const cand of parsed.themes.slice(0, slots)) {
+        const id = makeCustomThemeId(cand.name, existingIds);
+        existingIds.add(id);
+        added.push({
+          id,
+          name: cand.name.trim().slice(0, MAX_THEME_NAME_LENGTH),
+          appearance: cand.appearance,
+          colors: cand.colors,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      importRef.added = added;
+      return { ...prev, customThemes: [...prev.customThemes, ...added] };
+    }, true);
+    if (ok) {
+      const actuallyAdded = importRef.added;
+      if (actuallyAdded.length === 0) {
+        const msg = strings.toastImportNoneAdded(MAX_CUSTOM_THEMES);
+        setImportError(msg);
+        toast.show(msg, { variant: "warning", durationMs: 2600 });
+        return;
+      }
+      setImportError("");
+      setImportText("");
+      setIoOpen(false);
+      const firstAdded = actuallyAdded[0];
+      if (firstAdded) {
+        setSelectedEditId(firstAdded.id);
+        setTab("editor");
+      }
+      toast.show(
+        actuallyAdded.length < parsed.themes.length
+          ? strings.toastImportedPartial(
+              actuallyAdded.length,
+              parsed.themes.length,
+              MAX_CUSTOM_THEMES,
+            )
+          : strings.toastImported(actuallyAdded.length),
+        { variant: "success", durationMs: 2400 },
+      );
+    }
+  };
+
+  const content = (
+    <View
+      style={{
+        padding: layout.compact ? 14 : 24,
+        gap: 20,
+        maxWidth: 1120,
+        width: "100%",
+        alignSelf: "center",
+      }}
+    >
+      {/* Compact Header only when embedded inside Settings */}
+      {embeddedInSettings ? (
+        <View
+          testID="theme-studio-preserve"
+          style={{
+            flexDirection: layout.compact ? "column" : "row",
+            alignItems: layout.compact ? "flex-start" : "center",
+            gap: 12,
+            paddingBottom: 14,
+            borderBottomWidth: 1,
+            borderBottomColor: c.border,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
+            <View
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 9,
+                backgroundColor: withAlpha(c.accent, 0.14),
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Icon name="Palette" size={17} color={c.accent} />
+            </View>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={{ fontSize: 16, fontWeight: "700", color: c.foreground }}>
+                {strings.pluginTitle}
+              </Text>
+              <Text style={{ fontSize: 12, color: c.foregroundMuted }} numberOfLines={2}>
+                {strings.pluginSubtitle}
+              </Text>
+            </View>
+          </View>
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => client.openScreen({ screenId: "studio", params: { tab } })}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              paddingHorizontal: 12,
+              paddingVertical: 7,
+              borderRadius: 8,
+              backgroundColor: c.accent,
+            }}
+          >
+            <Icon name="Eye" size={13} color={c.accentForeground} />
+            <Text style={{ fontSize: 12, fontWeight: "600", color: c.accentForeground }}>
+              {strings.openFullStudio}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Unified Top Navigation Row: 3-Tab Switcher (left) + Quick Actions (right) */}
+      <View
+        testID="theme-studio-preserve"
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+        }}
+      >
+        <View
+          style={{
+            flexDirection: "row",
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: c.border,
+            backgroundColor: c.surface1,
+            padding: 3,
+            gap: 3,
+          }}
+        >
+          {(
+            [
+              ["gallery", "Layers", strings.tabGallery],
+              ["editor", "Paintbrush", strings.tabEditor],
+              ["polish", "SlidersHorizontal", strings.tabPolish],
+            ] as const
+          ).map(([id, icon, label]) => {
+            const active = tab === id;
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => setTab(id)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  paddingHorizontal: layout.compact ? 11 : 14,
+                  paddingVertical: 6,
+                  borderRadius: 7,
+                  backgroundColor: active ? c.surface2 : "transparent",
+                }}
+              >
+                <Icon name={icon} size={13} color={active ? c.accent : c.foregroundMuted} />
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: active ? "600" : "500",
+                    color: active ? c.foreground : c.foregroundMuted,
+                  }}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {tab === "gallery" ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setIoExportTarget(null);
+                setImportError("");
+                setIoOpen(true);
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                height: 32,
+                paddingHorizontal: 11,
+                borderRadius: 8,
+                backgroundColor: c.surface1,
+                borderWidth: 1,
+                borderColor: c.border,
+              }}
+            >
+              <Icon name="Upload" size={13} color={c.foregroundMuted} />
+              <Text style={{ fontSize: 12, fontWeight: "500", color: c.foreground }}>
+                {strings.actionImportExport}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => handleCreateStarter("ivory")}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                height: 32,
+                paddingHorizontal: 12,
+                borderRadius: 8,
+                backgroundColor: c.accent,
+              }}
+            >
+              <Icon name="Plus" size={13} color={c.accentForeground} />
+              <Text style={{ fontSize: 12, fontWeight: "600", color: c.accentForeground }}>
+                {strings.actionNewTheme}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+
+      {/* Error Recovery State */}
+      {settingsState.status === "error" || settingsState.status === "invalid" ? (
+        <View
+          style={{
+            padding: 16,
+            borderRadius: 10,
+            backgroundColor: c.surface1,
+            borderWidth: 1,
+            borderColor: c.statusDanger,
+            gap: 10,
+          }}
+        >
+          <Text style={{ fontSize: 13, color: c.statusDanger }}>{settingsState.error}</Text>
+          <SettingsAction
+            label="Reload settings"
+            actionLabel="Reload"
+            onPress={settingsState.reload}
+          />
+          {settingsState.status === "invalid" ? (
+            <SettingsAction
+              label="Reset settings to defaults"
+              actionLabel="Reset"
+              onPress={settingsState.reset}
+            />
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Active Tab Content */}
+      {tab === "gallery" ? (
+        <View testID="theme-studio-preserve">
+          <GalleryTab
+            hostTheme={theme}
+            locale={locale}
+            strings={strings}
+            compact={layout.compact}
+            hostAppearance={hostAppearance}
+            customThemes={currentValues.customThemes}
+            favoriteIds={currentValues.favoriteThemeIds}
+            onApplyPluginTheme={handleApplyPluginTheme}
+            onApplyBuiltinTheme={handleApplyBuiltinTheme}
+            onForkTheme={handleForkTheme}
+            onForkBuiltinTheme={handleForkBuiltin}
+            onEditCustomTheme={(id) => {
+              setSelectedEditId(id);
+              setTab("editor");
+            }}
+            onDeleteCustomTheme={handleDeleteCustom}
+            onToggleFavorite={handleToggleFavorite}
+            onOpenImportExport={(item) => {
+              setIoExportTarget(item ?? null);
+              setImportError("");
+              setIoOpen(true);
+            }}
+          />
+        </View>
+      ) : null}
+
+      {tab === "editor" ? (
+        <View testID="theme-studio-preserve">
+          <EditorTab
+            hostTheme={theme}
+            strings={strings}
+            compact={layout.compact}
+            embeddedInSettings={embeddedInSettings}
+            saving={isSaving || (settingsState.status === "ready" ? settingsState.saving : false)}
+            customThemes={currentValues.customThemes}
+            selectedId={selectedEditId}
+            onSelectId={setSelectedEditId}
+            onCreateFromStarter={handleCreateStarter}
+            onSaveDraft={handleSaveEditorDraft}
+            onDuplicateTheme={handleForkTheme}
+            onDeleteTheme={handleDeleteCustom}
+            onExportTheme={(draft) => {
+              setIoExportTarget(draft);
+              setImportError("");
+              setIoOpen(true);
+            }}
+          />
+        </View>
+      ) : null}
+
+      {tab === "polish" ? (
+        <PolishTab
+          hostTheme={theme}
+          strings={strings}
+          compact={layout.compact}
+          settings={currentValues}
+          onPatchSettings={async (updater) => {
+            await persistSettings(updater);
+          }}
+        />
+      ) : null}
+
+      {/* Import / Export Modal */}
+      <Modal
+        title={strings.modalTitle}
+        icon={<Icon name="Palette" size={16} color={c.accent} />}
+        open={ioOpen}
+        onOpenChange={setIoOpen}
+      >
+        <Modal.Content>
+          <View style={{ gap: 14 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {ioExportTarget ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleCopyJson([ioExportTarget])}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                    backgroundColor: c.surface2,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                  }}
+                >
+                  <Icon name="Copy" size={13} color={c.foreground} />
+                  <Text style={{ fontSize: 12.5, color: c.foreground }}>
+                    {strings.modalExportCurrent}: {ioExportTarget.name}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {currentValues.customThemes.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleCopyJson(currentValues.customThemes)}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                    backgroundColor: c.surface2,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                  }}
+                >
+                  <Icon name="Download" size={13} color={c.foreground} />
+                  <Text style={{ fontSize: 12.5, color: c.foreground }}>
+                    {strings.modalExportAllCustom} ({currentValues.customThemes.length})
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: "600", color: c.foreground }}>
+                {strings.modalImportLabel}
+              </Text>
+              <TextInput
+                accessibilityLabel={strings.modalImportLabel}
+                value={importText}
+                onChangeText={(t) => {
+                  setImportText(t);
+                  if (importError) setImportError("");
+                }}
+                placeholder={strings.modalImportPlaceholder}
+                placeholderTextColor={c.foregroundMuted}
+                multiline
+                textAlignVertical="top"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={{
+                  minHeight: 160,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: importError ? c.statusDanger : c.border,
+                  backgroundColor: c.surface0,
+                  color: c.foreground,
+                  fontFamily: "monospace",
+                  fontSize: 12,
+                  padding: 10,
+                }}
+              />
+              {importError ? (
+                <Text style={{ fontSize: 11.5, color: c.statusDanger }}>{importError}</Text>
+              ) : null}
+            </View>
+
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setIoOpen(false)}
+                style={{
+                  paddingHorizontal: 13,
+                  paddingVertical: 8,
+                  borderRadius: 8,
+                  backgroundColor: c.surface2,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                }}
+              >
+                <Text style={{ fontSize: 12.5, color: c.foreground }}>{strings.actionClose}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!importText.trim()}
+                onPress={() => void handleImportJson()}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  paddingHorizontal: 14,
+                  paddingVertical: 8,
+                  borderRadius: 8,
+                  backgroundColor: c.accent,
+                  opacity: importText.trim() ? 1 : 0.5,
+                }}
+              >
+                <Icon name="Upload" size={13} color={c.accentForeground} />
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: c.accentForeground }}>
+                  {strings.modalImportBtn}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal.Content>
+      </Modal>
+    </View>
+  );
+
+  if (embeddedInSettings) {
+    return <View style={{ backgroundColor: c.surface0 }}>{content}</View>;
+  }
+
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: c.surface0 }}
+      contentContainerStyle={{ paddingBottom: 40 }}
+    >
+      {content}
+    </ScrollView>
+  );
+}
+
+export function createFullStudioScreen(client: PluginClientContext, store: ThemeStudioStore) {
+  return function FullStudioScreen(props: PluginScreenProps) {
+    return (
+      <StudioScreenBody
+        {...props}
+        client={client}
+        store={store}
+        embeddedInSettings={false}
+        params={props.params}
+      />
+    );
+  };
+}
+
+export function createSettingsStudioScreen(client: PluginClientContext, store: ThemeStudioStore) {
+  return function SettingsStudioScreen(props: PluginSurfaceProps) {
+    return (
+      <StudioScreenBody
+        {...props}
+        client={client}
+        store={store}
+        embeddedInSettings
+      />
+    );
+  };
+}

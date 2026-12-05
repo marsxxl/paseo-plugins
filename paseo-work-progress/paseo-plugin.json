@@ -1,0 +1,15 @@
+{
+  "id": "paseo-work-progress",
+  "name": "工作进度条",
+  "description": "实时追踪智能体当前轮次的计划步骤与执行进度，纯本地解析并在时间线、输入框上方与侧边栏清晰展示任务完成度。",
+  "translations": {
+    "en": {
+      "name": "Work Progress",
+      "description": "Tracks live agent plan steps and turn progress locally across the timeline, composer pill, and sidebar badge."
+    }
+  },
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.6"
+  }
+}

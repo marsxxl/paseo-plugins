@@ -1,0 +1,7 @@
+Share as Image exports Paseo agent conversations as structured Markdown or high-resolution PNG cards from a centered modal with instant client-side preview, message selection, chat and post widths, padding, preset backgrounds, light and dark card themes, clipboard copy, and PNG export.
+
+Use the quick share and copy-Markdown buttons in each conversation turn footer to copy a turn as Markdown or open the image preview modal. You can also trigger `/share-image`, `/copy-md`, Command Center actions, or optionally enable the composer pill in Settings > Plugins > Share as Image. Preview renders directly in the client without waiting on a browser; a locally installed Chromium-based browser on the daemon host is invoked only when copying or exporting a PNG.
+
+Setup requires Paseo 0.18.0 or newer and a locally installed Chromium-based browser (Google Chrome, Chromium, Microsoft Edge, Brave, or Arc) on the daemon machine for PNG export. A custom browser executable path can be configured under Settings > Plugins > Share as Image or through the `PASEO_CHROME_PATH` environment variable.
+
+The plugin reads the active agent's timeline messages and renders images locally without sending conversation content to external services. Copying to the clipboard uses the client browser Clipboard API on Desktop and Web, with a host clipboard fallback on macOS and Linux daemons; exporting downloads a PNG file on Desktop and Web or saves to the daemon host's `Downloads` folder on mobile clients.
