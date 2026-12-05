@@ -10,13 +10,11 @@ import {
   type RenderShareImageInput,
   type ShareImageSettingsValues,
 } from "./shared/contracts";
-import { buildShareCardHtml, formatDateLabel } from "./server/card-template";
-import {
-  ChromeRenderer,
-  detectLocalBrowser,
-  type RenderHtmlResult,
-} from "./server/chrome-renderer";
-import { copyPngToHostClipboard, savePngToDownloads } from "./server/local-export";
+import type { ChromeRenderer, RenderHtmlResult } from "./server/chrome-renderer";
+
+type CardTemplateModule = typeof import("./server/card-template");
+type ChromeRendererModule = typeof import("./server/chrome-renderer");
+type LocalExportModule = typeof import("./server/local-export");
 
 const MAX_CACHE_ENTRIES = 24;
 const MAX_CACHE_BYTES = 20 * 1024 * 1024;
@@ -101,18 +99,54 @@ export default function contribute(server: PluginServerContext) {
     })
     .catch(() => undefined);
 
-  const renderer = new ChromeRenderer();
+  let cardTemplatePromise: Promise<CardTemplateModule> | null = null;
+  let chromeRendererModPromise: Promise<ChromeRendererModule> | null = null;
+  let localExportPromise: Promise<LocalExportModule> | null = null;
+  let renderer: ChromeRenderer | null = null;
+  let signalHandlersAttached = false;
+  let disposed = false;
+
   const pngCache = new PngLruCache();
   const inFlightRenders = new Map<string, Promise<RenderHtmlResult>>();
 
+  const loadCardTemplate = (): Promise<CardTemplateModule> => {
+    if (!cardTemplatePromise) {
+      cardTemplatePromise = import("./server/card-template").catch((err) => {
+        cardTemplatePromise = null;
+        throw err;
+      });
+    }
+    return cardTemplatePromise;
+  };
+
+  const loadChromeRendererMod = (): Promise<ChromeRendererModule> => {
+    if (!chromeRendererModPromise) {
+      chromeRendererModPromise = import("./server/chrome-renderer").catch((err) => {
+        chromeRendererModPromise = null;
+        throw err;
+      });
+    }
+    return chromeRendererModPromise;
+  };
+
+  const loadLocalExport = (): Promise<LocalExportModule> => {
+    if (!localExportPromise) {
+      localExportPromise = import("./server/local-export").catch((err) => {
+        localExportPromise = null;
+        throw err;
+      });
+    }
+    return localExportPromise;
+  };
+
   const onProcessExit = () => {
-    renderer.disposeSync();
+    renderer?.disposeSync();
   };
   const handleTerminationSignal = (signal: NodeJS.Signals) => {
     process.off("SIGTERM", onSigterm);
     process.off("SIGINT", onSigint);
-    void renderer
-      .dispose()
+    signalHandlersAttached = false;
+    void (renderer ? renderer.dispose() : Promise.resolve())
       .catch(() => undefined)
       .finally(() => {
         if (process.listenerCount(signal) === 0) {
@@ -127,13 +161,35 @@ export default function contribute(server: PluginServerContext) {
   const onSigterm = () => handleTerminationSignal("SIGTERM");
   const onSigint = () => handleTerminationSignal("SIGINT");
 
-  process.once("SIGTERM", onSigterm);
-  process.once("SIGINT", onSigint);
-  process.once("exit", onProcessExit);
+  const getRenderer = async (): Promise<ChromeRenderer> => {
+    if (renderer) return renderer;
+    const mod = await loadChromeRendererMod();
+    if (disposed) {
+      throw new Error("Plugin disposed");
+    }
+    if (!renderer) {
+      const instance = new mod.ChromeRenderer();
+      instance.setOnIdleShutdown(() => {
+        pngCache.clear();
+      });
+      renderer = instance;
+      if (!signalHandlersAttached) {
+        signalHandlersAttached = true;
+        process.once("SIGTERM", onSigterm);
+        process.once("SIGINT", onSigint);
+        process.once("exit", onProcessExit);
+      }
+    }
+    return renderer;
+  };
 
   async function renderPng(input: RenderShareImageInput): Promise<RenderHtmlResult> {
-    await settingsReady;
-    const dateLabel = input.showMetaFooter ? formatDateLabel() : "";
+    const [, cardTemplate, activeRenderer] = await Promise.all([
+      settingsReady,
+      loadCardTemplate(),
+      getRenderer(),
+    ]);
+    const dateLabel = input.showMetaFooter ? cardTemplate.formatDateLabel() : "";
     const cacheKey = makeRenderCacheKey(input, dateLabel);
     const cached = pngCache.get(cacheKey);
     if (cached) {
@@ -147,8 +203,8 @@ export default function contribute(server: PluginServerContext) {
 
     const renderPromise = (async () => {
       const t0 = Date.now();
-      const { html, viewportWidth } = buildShareCardHtml(input, dateLabel);
-      const rendered = await renderer.renderHtmlToPngWithMeta({
+      const { html, viewportWidth } = cardTemplate.buildShareCardHtml(input, dateLabel);
+      const rendered = await activeRenderer.renderHtmlToPngWithMeta({
         html,
         viewportWidth,
         scale: input.scale,
@@ -176,10 +232,11 @@ export default function contribute(server: PluginServerContext) {
 
   // Available on demand; not invoked automatically on modal open to avoid spawning idle Chrome
   server.handle(warmupBrowserRpc, async () => {
-    await settingsReady;
-    const browser = await detectLocalBrowser(currentSettings.customChromePath).catch(() => null);
-    if (browser) {
-      renderer.warmup(currentSettings.customChromePath);
+    const [, mod] = await Promise.all([settingsReady, loadChromeRendererMod()]);
+    const browser = await mod.detectLocalBrowser(currentSettings.customChromePath).catch(() => null);
+    if (browser && !disposed) {
+      const activeRenderer = await getRenderer();
+      activeRenderer.warmup(currentSettings.customChromePath);
     }
     return {
       browserAvailable: browser !== null,
@@ -193,8 +250,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(copyImageLocalRpc, async (input) => {
-    const rendered = await renderPng(input);
-    const clip = await copyPngToHostClipboard(rendered.bytes);
+    const [rendered, localExport] = await Promise.all([renderPng(input), loadLocalExport()]);
+    const clip = await localExport.copyPngToHostClipboard(rendered.bytes);
     return {
       ...clip,
       truncated: rendered.truncated,
@@ -205,8 +262,8 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(saveImageLocalRpc, async (input) => {
     const { filename, ...renderInput } = input;
-    const rendered = await renderPng(renderInput);
-    const saved = await savePngToDownloads(rendered.bytes, filename ?? renderInput.title);
+    const [rendered, localExport] = await Promise.all([renderPng(renderInput), loadLocalExport()]);
+    const saved = await localExport.savePngToDownloads(rendered.bytes, filename ?? renderInput.title);
     return {
       ...saved,
       truncated: rendered.truncated,
@@ -215,18 +272,22 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  renderer.setOnIdleShutdown(() => {
-    pngCache.clear();
-  });
-
   return async () => {
-    renderer.setOnIdleShutdown(undefined);
-    process.off("SIGTERM", onSigterm);
-    process.off("SIGINT", onSigint);
-    process.off("exit", onProcessExit);
+    disposed = true;
+    if (signalHandlersAttached) {
+      signalHandlersAttached = false;
+      process.off("SIGTERM", onSigterm);
+      process.off("SIGINT", onSigint);
+      process.off("exit", onProcessExit);
+    }
     unsubSettings();
     inFlightRenders.clear();
     pngCache.clear();
-    await renderer.dispose();
+    if (renderer) {
+      const activeRenderer = renderer;
+      renderer = null;
+      activeRenderer.setOnIdleShutdown(undefined);
+      await activeRenderer.dispose();
+    }
   };
 }

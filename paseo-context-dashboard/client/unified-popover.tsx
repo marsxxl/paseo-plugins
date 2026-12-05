@@ -7,7 +7,6 @@ import { SegmentedControl } from "./charts.js";
 import { ContextPopoverView } from "./context-popover.js";
 import { ACCENT, getTypeScale, ProviderDotLabel, TintedPill } from "./design.js";
 import { getStrings } from "./i18n.js";
-import { PopoverGuard } from "./popover-guard.js";
 import { QuotaPopoverView } from "./quota-popover.js";
 import { SpeedPopoverView, type GlobalDashboardOpener } from "./speed-popover.js";
 import { TokenPopoverView } from "./token-popover.js";
@@ -201,17 +200,15 @@ export function createUnifiedPopover(
   return function UnifiedPopover(props: PluginButtonContentProps) {
     if (props.context !== "agent") return null;
     return (
-      <PopoverGuard>
-        <UnifiedPopoverBody
-          agentId={props.agentId}
-          workspaceId={props.workspaceId}
-          theme={props.theme}
-          compact={props.layout.compact}
-          close={props.close}
-          openSettings={openSettings}
-          openGlobalDashboard={openGlobalDashboard}
-        />
-      </PopoverGuard>
+      <UnifiedPopoverBody
+        agentId={props.agentId}
+        workspaceId={props.workspaceId}
+        theme={props.theme}
+        compact={props.layout.compact}
+        close={props.close}
+        openSettings={openSettings}
+        openGlobalDashboard={openGlobalDashboard}
+      />
     );
   };
 }

@@ -26,7 +26,6 @@ import {
   type AgentProgressSnapshot,
   type WorkProgressStore,
 } from "./progress-store";
-import { PopoverGuard } from "./popover-guard";
 import { SpinnerRing } from "./spinner";
 import {
   ACCENT,
@@ -517,15 +516,14 @@ export function createProgressPopover({
         : copy.modeAutoShort;
 
     return (
-      <PopoverGuard>
-        <View
-          style={{
-            width: containerWidth,
-            maxWidth: "100%",
-            backgroundColor: "transparent",
-            gap: 9.5,
-          }}
-        >
+      <View
+        style={{
+          width: containerWidth,
+          maxWidth: "100%",
+          backgroundColor: "transparent",
+          gap: 9.5,
+        }}
+      >
         {/* 1. Unified V3 Quiet Header */}
         <View
           style={{
@@ -979,8 +977,7 @@ export function createProgressPopover({
             ) : null}
           </View>
         </View>
-        </View>
-      </PopoverGuard>
+      </View>
     );
   };
 }

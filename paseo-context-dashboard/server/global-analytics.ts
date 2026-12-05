@@ -114,6 +114,7 @@ const fileIndexCache = new Map<string, DiskCacheEntry>();
 const fileRefreshInFlight = new Map<string, Promise<boolean>>();
 const lastActiveFileRefreshAt = new Map<string, number>();
 let diskLoadPromise: Promise<void> | null = null;
+let diskLoadInFlightCount = 0;
 let diskCacheDirty = false;
 let suppressDiskScheduleDepth = 0;
 let diskSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -123,7 +124,18 @@ let allSessionsEvictTimer: ReturnType<typeof setTimeout> | null = null;
 let todayMonthSummaryCache: TodayMonthSummary | null = null;
 let todaySummaryStale = false;
 let scanInFlight: Promise<IndexedSession[]> | null = null;
+let analyticsAccessSeq = 0;
 let analyticsDisposed = false;
+
+function hasEvictableAnalyticsCache(): boolean {
+  return (
+    allSessionsCache !== null ||
+    todayMonthSummaryCache !== null ||
+    fileIndexCache.size > 0 ||
+    lastActiveFileRefreshAt.size > 0 ||
+    diskLoadPromise !== null
+  );
+}
 
 function clearAllSessionsEvictTimer(): void {
   if (allSessionsEvictTimer !== null) {
@@ -133,16 +145,76 @@ function clearAllSessionsEvictTimer(): void {
 }
 
 function clearAllSessionsCache(): void {
-  clearAllSessionsEvictTimer();
   allSessionsCache = null;
+  if (!hasEvictableAnalyticsCache()) {
+    clearAllSessionsEvictTimer();
+  }
+}
+
+function touchAnalyticsAccess(): void {
+  analyticsAccessSeq += 1;
+  clearAllSessionsEvictTimer();
+  if (!analyticsDisposed && hasEvictableAnalyticsCache()) {
+    scheduleAllSessionsIdleEviction();
+  }
+}
+
+async function runIdleEviction(): Promise<void> {
+  if (analyticsDisposed) return;
+
+  allSessionsCache = null;
+  todayMonthSummaryCache = null;
+  todaySummaryStale = false;
+
+  if (
+    scanInFlight !== null ||
+    fileRefreshInFlight.size > 0 ||
+    diskLoadInFlightCount > 0 ||
+    suppressDiskScheduleDepth > 0
+  ) {
+    scheduleAllSessionsIdleEviction();
+    return;
+  }
+
+  const evictSeq = analyticsAccessSeq;
+  if (diskSaveTimer !== null) {
+    clearTimeout(diskSaveTimer);
+    diskSaveTimer = null;
+  }
+  if (diskCacheDirty) {
+    diskCacheDirty = false;
+    await flushDiskIndex();
+    if (
+      analyticsDisposed ||
+      evictSeq !== analyticsAccessSeq ||
+      scanInFlight !== null ||
+      fileRefreshInFlight.size > 0 ||
+      diskLoadInFlightCount > 0 ||
+      suppressDiskScheduleDepth > 0
+    ) {
+      if (!analyticsDisposed && hasEvictableAnalyticsCache() && allSessionsEvictTimer === null) {
+        scheduleAllSessionsIdleEviction();
+      }
+      return;
+    }
+  }
+
+  if (diskCacheDirty) {
+    scheduleAllSessionsIdleEviction();
+    return;
+  }
+
+  fileIndexCache.clear();
+  lastActiveFileRefreshAt.clear();
+  diskLoadPromise = null;
 }
 
 function scheduleAllSessionsIdleEviction(): void {
   clearAllSessionsEvictTimer();
-  if (analyticsDisposed || !allSessionsCache) return;
+  if (analyticsDisposed || !hasEvictableAnalyticsCache()) return;
   allSessionsEvictTimer = setTimeout(() => {
     allSessionsEvictTimer = null;
-    allSessionsCache = null;
+    void runIdleEviction();
   }, ALL_SESSIONS_IDLE_TTL_MS);
   allSessionsEvictTimer.unref?.();
 }
@@ -157,10 +229,12 @@ function diskIndexPath(): string {
 
 function loadDiskIndexOnce(): Promise<void> {
   if (!diskLoadPromise) {
-    diskLoadPromise = (async () => {
+    diskLoadInFlightCount += 1;
+    let job: Promise<void> | null = null;
+    job = (async () => {
       try {
         const raw = await fs.readFile(diskIndexPath(), "utf8");
-        if (analyticsDisposed) return;
+        if (analyticsDisposed || diskLoadPromise !== job) return;
         const parsed = JSON.parse(raw) as Partial<DiskIndexPayload>;
         if (parsed?.version !== INDEX_VERSION || !parsed.entries || typeof parsed.entries !== "object") {
           return;
@@ -185,8 +259,11 @@ function loadDiskIndexOnce(): Promise<void> {
         }
       } catch {
         // Cache absent or unreadable on first run; ignore safely
+      } finally {
+        diskLoadInFlightCount = Math.max(0, diskLoadInFlightCount - 1);
       }
     })();
+    diskLoadPromise = job;
   }
   return diskLoadPromise;
 }
@@ -227,6 +304,8 @@ function flushDiskIndex(): Promise<void> {
 
 export async function disposeGlobalAnalytics(): Promise<void> {
   analyticsDisposed = true;
+  analyticsAccessSeq += 1;
+  clearAllSessionsEvictTimer();
   if (diskSaveTimer) {
     clearTimeout(diskSaveTimer);
     diskSaveTimer = null;
@@ -238,7 +317,7 @@ export async function disposeGlobalAnalytics(): Promise<void> {
   } else {
     await diskFlushChain;
   }
-  clearAllSessionsCache();
+  allSessionsCache = null;
   todayMonthSummaryCache = null;
   todaySummaryStale = false;
   fileIndexCache.clear();
@@ -354,6 +433,7 @@ async function refreshIndexedSessionFile(
   if (analyticsDisposed || !filePath) return false;
   const tracked = normalizeTrackedProvider(provider);
   if (!tracked) return false;
+  analyticsAccessSeq += 1;
 
   const existing = fileRefreshInFlight.get(filePath);
   if (existing) return existing;
@@ -468,61 +548,66 @@ async function refreshRecentCachedFiles(
 export async function getTodayAndMonthSummary(
   options: boolean | TodayMonthSummaryOptions = false,
 ): Promise<TodayMonthSummary> {
-  const opts: TodayMonthSummaryOptions =
-    typeof options === "boolean" ? { forceRefresh: options } : options;
-  const now = Date.now();
-  const today = new Date(now);
-  today.setHours(0, 0, 0, 0);
-  const dateKey = dateKeyFromParts(today);
+  touchAnalyticsAccess();
+  try {
+    const opts: TodayMonthSummaryOptions =
+      typeof options === "boolean" ? { forceRefresh: options } : options;
+    const now = Date.now();
+    const today = new Date(now);
+    today.setHours(0, 0, 0, 0);
+    const dateKey = dateKeyFromParts(today);
 
-  if (opts.forceRefresh) {
-    const allSessions = await scanAllSessions(true);
-    todaySummaryStale = false;
-    todayMonthSummaryCache = recomputeTodayMonthSummary(allSessions, Date.now());
-    return todayMonthSummaryCache;
-  }
-
-  await loadDiskIndexOnce();
-
-  let activeFileChanged = false;
-  const activeFilePath = opts.activeFile?.path ?? null;
-  if (opts.activeFile && activeFilePath) {
-    activeFileChanged = await refreshIndexedSessionFile(opts.activeFile.provider, activeFilePath, {
-      isActiveTurn: opts.isActiveTurn === true,
-      force: opts.forceActiveFileRefresh === true,
-    });
-    if (activeFileChanged) {
-      todaySummaryStale = true;
+    if (opts.forceRefresh) {
+      const allSessions = await scanAllSessions(true);
+      todaySummaryStale = false;
+      todayMonthSummaryCache = recomputeTodayMonthSummary(allSessions, Date.now());
+      return todayMonthSummaryCache;
     }
-  }
 
-  const cachedSummary = todayMonthSummaryCache;
-  if (
-    cachedSummary !== null &&
-    cachedSummary.dateKey === dateKey &&
-    !todaySummaryStale &&
-    now - cachedSummary.computedAtMs < SUMMARY_TTL_MS
-  ) {
-    return cachedSummary;
-  }
+    await loadDiskIndexOnce();
 
-  // Foreground popovers / RPC queries may discover newly created sessions from other windows,
-  // throttled by FULL_SCAN_TTL_MS and coalesced via scanInFlight.
-  if (
-    opts.allowRecentDiscovery &&
-    (!allSessionsCache || now - allSessionsCache.at >= FULL_SCAN_TTL_MS)
-  ) {
-    const allSessions = await scanAllSessions(false);
+    let activeFileChanged = false;
+    const activeFilePath = opts.activeFile?.path ?? null;
+    if (opts.activeFile && activeFilePath) {
+      activeFileChanged = await refreshIndexedSessionFile(opts.activeFile.provider, activeFilePath, {
+        isActiveTurn: opts.isActiveTurn === true,
+        force: opts.forceActiveFileRefresh === true,
+      });
+      if (activeFileChanged) {
+        todaySummaryStale = true;
+      }
+    }
+
+    const cachedSummary = todayMonthSummaryCache;
+    if (
+      cachedSummary !== null &&
+      cachedSummary.dateKey === dateKey &&
+      !todaySummaryStale &&
+      now - cachedSummary.computedAtMs < SUMMARY_TTL_MS
+    ) {
+      return cachedSummary;
+    }
+
+    // Foreground popovers / RPC queries may discover newly created sessions from other windows,
+    // throttled by FULL_SCAN_TTL_MS and coalesced via scanInFlight.
+    if (
+      opts.allowRecentDiscovery &&
+      (!allSessionsCache || now - allSessionsCache.at >= FULL_SCAN_TTL_MS)
+    ) {
+      const allSessions = await scanAllSessions(false);
+      todaySummaryStale = false;
+      todayMonthSummaryCache = recomputeTodayMonthSummary(allSessions, Date.now());
+      return todayMonthSummaryCache;
+    }
+
+    // Lightweight mtime check on today/yesterday cached files (bounded & concurrency-limited)
+    await refreshRecentCachedFiles(now, activeFilePath);
     todaySummaryStale = false;
-    todayMonthSummaryCache = recomputeTodayMonthSummary(allSessions, Date.now());
+    todayMonthSummaryCache = recomputeTodayMonthSummary(collectSessionsFromFileIndex(), Date.now());
     return todayMonthSummaryCache;
+  } finally {
+    scheduleAllSessionsIdleEviction();
   }
-
-  // Lightweight mtime check on today/yesterday cached files (bounded & concurrency-limited)
-  await refreshRecentCachedFiles(now, activeFilePath);
-  todaySummaryStale = false;
-  todayMonthSummaryCache = recomputeTodayMonthSummary(collectSessionsFromFileIndex(), Date.now());
-  return todayMonthSummaryCache;
 }
 
 function toLocalDateKey(ms: number): string {
@@ -1427,6 +1512,7 @@ async function collectJsonlBounded(
 
 async function scanAllSessions(force = false): Promise<IndexedSession[]> {
   if (analyticsDisposed) return [];
+  analyticsAccessSeq += 1;
   await loadDiskIndexOnce();
   if (analyticsDisposed) return [];
 
@@ -1549,6 +1635,7 @@ async function scanAllSessions(force = false): Promise<IndexedSession[]> {
     return await job;
   } finally {
     if (scanInFlight === job) scanInFlight = null;
+    scheduleAllSessionsIdleEviction();
   }
 }
 
@@ -1624,7 +1711,13 @@ export async function buildGlobalInsights(options?: {
   const dateFilter = (options?.date ?? "").trim() || null;
   const now = Date.now();
 
-  const allSessions = await scanAllSessions(options?.forceRefresh === true);
+  touchAnalyticsAccess();
+  let allSessions: IndexedSession[];
+  try {
+    allSessions = await scanAllSessions(options?.forceRefresh === true);
+  } finally {
+    scheduleAllSessionsIdleEviction();
+  }
 
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
@@ -2391,7 +2484,13 @@ export async function buildUsageReceipt(options?: {
   const filter: ProviderFilter = options?.provider ?? "all";
   const now = Date.now();
 
-  const allSessions = await scanAllSessions(options?.forceRefresh === true);
+  touchAnalyticsAccess();
+  let allSessions: IndexedSession[];
+  try {
+    allSessions = await scanAllSessions(options?.forceRefresh === true);
+  } finally {
+    scheduleAllSessionsIdleEviction();
+  }
   const scopedSessions =
     filter === "all" ? allSessions : allSessions.filter((s) => s.provider === filter);
 

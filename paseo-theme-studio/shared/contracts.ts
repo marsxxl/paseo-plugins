@@ -72,7 +72,7 @@ export type MarkdownVariant = z.output<typeof MarkdownVariantSchema>;
 export const PolishOptionsSchema = z.object({
   /** Elevated popovers, menus, composer, Command Center, slash list, permission cards & modals skin. */
   uiSurfaceSkin: z.boolean().default(true),
-  /** Dual-column provider+model picker, clean thinking/mode pickers & monochrome New Workspace project picker. */
+  /** Clean thinking/mode pickers & monochrome New Workspace project picker (preserves native model picker). */
   enhancedPickers: z.boolean().default(true),
   /** Hide redundant trailing chevrons on composer model/thinking/mode chips. */
   hideChipChevrons: z.boolean().default(true),
@@ -88,8 +88,8 @@ export const PolishOptionsSchema = z.object({
   centerControlFont: z.boolean().default(true),
   /** Suppress focus outline after mouse click while preserving Tab/keyboard focus rings. */
   pointerFocusRing: z.boolean().default(true),
-  /** Patch untranslated English chrome labels in Paseo's zh-CN desktop/web UI. */
-  zhUiPatch: z.boolean().default(true),
+  /** Patch remaining untranslated English chrome labels in zh-CN desktop/web UI (off by default on Paseo 0.19+ native zh-CN). */
+  zhUiPatch: z.boolean().default(false),
   /** Native Paseo Markdown typography preset (pure CSS on .enrm-text, zero timeline transformer). */
   markdownVariant: MarkdownVariantSchema.default("calm"),
   /** Align Explorer tab bar background with `--colors-surface-sidebar` when a sidebar color is active. */

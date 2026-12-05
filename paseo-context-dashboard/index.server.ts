@@ -13,14 +13,6 @@ import {
 } from "./shared/contracts.js";
 import { dashboardSettings } from "./shared/settings.js";
 import {
-  buildGlobalInsights,
-  buildUsageReceipt,
-  disposeGlobalAnalytics,
-  initGlobalAnalytics,
-  invalidateGlobalAnalyticsCache,
-  markTodaySummaryStale,
-} from "./server/global-analytics.js";
-import {
   disposeLiveTracker,
   evictAgentLiveState,
   getLastObservedOutputTokens,
@@ -29,9 +21,9 @@ import {
   recordTurnStart,
   syncAgentLiveProvider,
 } from "./server/live-tracker.js";
-import { copyReceiptPngToClipboard, saveReceiptPng } from "./server/receipt-export.js";
 import {
   compactAgentSession,
+  disposeLoadedGlobalAnalytics,
   disposeTelemetryService,
   ensureServerAgentWatcher,
   evictAgentTelemetryState,
@@ -39,16 +31,46 @@ import {
   getAgentContextItemPreview,
   getAgentTelemetry,
   getCachedAgentOutputTokens,
+  getLoadedGlobalAnalytics,
   hasCompleteAgentSnapshot,
   invalidateAllCaches,
+  loadGlobalAnalytics,
   mergeAgentSnapshotPatch,
   pushTelemetryToSubscribers,
   seedAgentSnapshot,
   subscribeAgentTelemetry,
 } from "./server/telemetry-service.js";
 
+type ReceiptExportModule = typeof import("./server/receipt-export.js");
+
 export default function contribute(server: PluginServerContext) {
-  initGlobalAnalytics();
+  let receiptExportMod: ReceiptExportModule | null = null;
+  let receiptExportPromise: Promise<ReceiptExportModule> | null = null;
+  let receiptExportEpoch = 0;
+
+  const loadReceiptExport = (): Promise<ReceiptExportModule> => {
+    if (receiptExportMod) return Promise.resolve(receiptExportMod);
+    if (!receiptExportPromise) {
+      const epoch = receiptExportEpoch;
+      const pending = import("./server/receipt-export.js").then(
+        (mod) => {
+          if (epoch === receiptExportEpoch) {
+            receiptExportMod = mod;
+          }
+          return mod;
+        },
+        (err) => {
+          if (receiptExportPromise === pending) {
+            receiptExportPromise = null;
+          }
+          throw err;
+        },
+      );
+      receiptExportPromise = pending;
+    }
+    return receiptExportPromise;
+  };
+
   server.registerSettings(dashboardSettings);
 
   const unsubTurnBefore = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
@@ -91,7 +113,7 @@ export default function contribute(server: PluginServerContext) {
   const unsubTurnAfter = server.addHook("agent.turn.after", async ({ agent }, { paseo }) => {
     if (agent.background) return;
     const endedAtMs = Date.now();
-    markTodaySummaryStale();
+    getLoadedGlobalAnalytics()?.markTodaySummaryStale();
     try {
       const refreshed = await paseo.agents.ref(agent.id).refresh();
       if (refreshed?.agent) {
@@ -133,7 +155,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(refreshTelemetryRpc, async ({ agentId, allowQuotaFetch }, { paseo }) => {
     invalidateAllCaches();
-    invalidateGlobalAnalyticsCache();
+    getLoadedGlobalAnalytics()?.invalidateGlobalAnalyticsCache();
     if (agentId) {
       const telemetry = await getAgentTelemetry(agentId, paseo, {
         forceRefresh: true,
@@ -152,7 +174,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(getGlobalInsightsRpc, async (input) => {
-    return buildGlobalInsights({
+    const mod = await loadGlobalAnalytics();
+    return mod.buildGlobalInsights({
       provider: input.provider,
       range: input.range,
       query: input.query,
@@ -163,7 +186,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(getUsageReceiptRpc, async (input) => {
-    return buildUsageReceipt({
+    const mod = await loadGlobalAnalytics();
+    return mod.buildUsageReceipt({
       period: input.period,
       offset: input.offset,
       provider: input.provider,
@@ -172,11 +196,13 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(saveReceiptPngRpc, async (input) => {
-    return saveReceiptPng(input.filename, input.dataUrl);
+    const mod = await loadReceiptExport();
+    return mod.saveReceiptPng(input.filename, input.dataUrl);
   });
 
   server.handle(copyReceiptPngRpc, async (input) => {
-    return copyReceiptPngToClipboard(input.dataUrl);
+    const mod = await loadReceiptExport();
+    return mod.copyReceiptPngToClipboard(input.dataUrl);
   });
 
   server.handle(getContextInspectorRpc, async ({ agentId, forceRefresh }, { paseo }) => {
@@ -195,6 +221,9 @@ export default function contribute(server: PluginServerContext) {
     invalidateAllCaches();
     disposeTelemetryService();
     disposeLiveTracker();
-    await disposeGlobalAnalytics();
+    receiptExportEpoch += 1;
+    receiptExportMod = null;
+    receiptExportPromise = null;
+    await disposeLoadedGlobalAnalytics();
   };
 }

@@ -41,7 +41,6 @@ import type {
 } from "./runtime-store";
 import {
   expandCindyModelPopoverShell,
-  guardDuplicateCindyModelPopover,
   isNarrowWebViewport,
   openNativeModelPickerForActiveComposer,
 } from "./web";
@@ -412,14 +411,8 @@ export function createCindyModelPickerPopover(options: {
     const rawPopoverId = useId();
     const popoverRootId = `cindy-model-popover-${rawPopoverId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
-    // Pre-paint duplicate ghost popover guard (suppresses Paseo Desktop's unanchored top-left clone)
-    // and instance-scoped shell width unblocker so flyout expansion never targets a ghost shell.
+    // Instance-scoped shell width unblocker so flyout expansion clears host width clamps cleanly.
     const useIsoLayoutEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
-    useIsoLayoutEffect(() => {
-      if (Platform.OS !== "web") return;
-      return guardDuplicateCindyModelPopover(popoverRootRef.current, popoverRootId);
-    }, [popoverRootId]);
-
     useIsoLayoutEffect(() => {
       if (Platform.OS !== "web" || effectiveCompact) return;
       const neededWidth = showFlyout ? 684 : 424;

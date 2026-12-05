@@ -1,12 +1,12 @@
-import { type PluginCleanup, type PluginTimelineData, settingsRpc } from "@getpaseo/plugin";
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginCleanup, PluginTimelineData } from "@getpaseo/plugin";
+import { type PluginClientContext, useSettings } from "@getpaseo/plugin/client";
+import { useEffect } from "react";
 import {
   PROGRESS_MILESTONE_KIND,
   PROGRESS_MILESTONE_VERSION,
   ProgressMilestoneDataSchema,
   type TimelineDisplayMode,
   workProgressSettings,
-  WorkProgressSettingsSchema,
 } from "./shared/contracts";
 import { getCopy, resolveLocale } from "./client/i18n";
 import { clearIconCache } from "./client/icons";
@@ -15,8 +15,23 @@ import { ProgressPillController } from "./client/pill-controller";
 import { buildMilestoneDataFromToolCall } from "./client/progress-parser";
 import { WorkProgressStore } from "./client/progress-store";
 import { createSettingsScreen } from "./client/settings-screen";
-import { disposeAllPopoverGuards } from "./client/web";
+import { removeSpinnerStyles } from "./client/web";
 import { createWorkspaceProgressBadge } from "./client/workspace-badge";
+
+function createSettingsBridge(store: WorkProgressStore) {
+  return function SettingsBridge() {
+    const state = useSettings(workProgressSettings);
+    const readyRevision = state.status === "ready" ? state.revision : null;
+    const readyValues = state.status === "ready" ? state.values : null;
+
+    useEffect(() => {
+      if (state.status !== "ready" || !readyValues) return;
+      store.hydrateFromSettings(readyValues);
+    }, [state.status, readyRevision, readyValues]);
+
+    return null;
+  };
+}
 
 function runSafeCleanup(fn: (() => unknown) | null | undefined): void {
   if (!fn) return;
@@ -33,10 +48,10 @@ function runSafeCleanup(fn: (() => unknown) | null | undefined): void {
 export default function contribute(client: PluginClientContext) {
   const store = new WorkProgressStore(client);
   const pillController = new ProgressPillController(client, store);
-  const copy = getCopy(resolveLocale("auto", client.i18n.locale));
+  const copy = getCopy(resolveLocale(store.getSettings().language, client.i18n.locale));
   let disposed = false;
-  let hasLiveSettingsUpdate = false;
 
+  const SettingsBridge = createSettingsBridge(store);
   const MilestoneCard = createMilestoneRenderer(store);
   const WorkspaceProgressBadge = createWorkspaceProgressBadge(store);
   const SettingsScreen = createSettingsScreen(store);
@@ -98,25 +113,12 @@ export default function contribute(client: PluginClientContext) {
 
   syncTransformer();
   const unsubSettings = store.subscribeSettings(() => {
-    hasLiveSettingsUpdate = true;
     syncTransformer();
   });
 
-  // Hydrate persisted host settings in a microtask so synchronous contribute() returns promptly.
-  void Promise.resolve().then(() => {
-    if (disposed) return;
-    void client
-      .rpc(settingsRpc(workProgressSettings.id).read, {})
-      .then((result) => {
-        if (disposed || hasLiveSettingsUpdate || result.status !== "ready") return;
-        const parsed = WorkProgressSettingsSchema.safeParse(result.values);
-        if (parsed.success) {
-          store.updateSettings(parsed.data);
-        }
-      })
-      .catch(() => {
-        // Fall back to defaults when settings are not yet initialized.
-      });
+  const removeSettingsBridge = client.addComposerItem({
+    id: "work-progress-settings-bridge",
+    Component: SettingsBridge,
   });
 
   const removeRenderer = client.addTimelineRenderer({
@@ -154,8 +156,9 @@ export default function contribute(client: PluginClientContext) {
     runSafeCleanup(unregisterTransformer);
     runSafeCleanup(() => pillController.dispose());
     runSafeCleanup(() => store.dispose());
-    runSafeCleanup(disposeAllPopoverGuards);
+    runSafeCleanup(removeSpinnerStyles);
     runSafeCleanup(clearIconCache);
+    runSafeCleanup(removeSettingsBridge);
     runSafeCleanup(removeRenderer);
     runSafeCleanup(removeWorkspaceBadge);
     runSafeCleanup(removeSettingsScreen);

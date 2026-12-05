@@ -79,12 +79,11 @@ export default function contribute(client: PluginClientContext) {
   };
 
   let disposed = false;
-  let legacyProvidersStarted = false;
+  let thinkingProvidersStarted = false;
   let unsubscribeProviders: (() => void) | null = null;
   let chrome: ReturnType<typeof installThemeChromeEngine> | null = null;
 
-  // Lazy-loaded provider + model + thinking metadata: fetched/subscribed ONLY if a legacy/compact
-  // non-native model picker actually opens (skipped completely on Paseo 0.19+ native models-native).
+  // Lazy-loaded thinking-level metadata: fetched/subscribed ONLY when the composer Thinking popover opens.
   const syncProviders = () => {
     void client.paseo.providers
       .snapshot()
@@ -94,10 +93,6 @@ export default function contribute(client: PluginClientContext) {
           entries
             .filter((e) => e.enabled !== false)
             .map((e) => ({
-              id: e.provider,
-              label: e.label ?? e.provider,
-              status: e.status,
-              iconSvg: e.iconSvg,
               models: (e.models ?? []).map((m) => ({
                 label: m.label,
                 thinking: (m.thinkingOptions ?? []).map((opt) => ({
@@ -114,19 +109,19 @@ export default function contribute(client: PluginClientContext) {
       });
   };
 
-  const ensureLegacyProviders = () => {
-    if (disposed || legacyProvidersStarted) return;
-    legacyProvidersStarted = true;
+  const ensureThinkingProviders = () => {
+    if (disposed || thinkingProvidersStarted) return;
+    thinkingProvidersStarted = true;
     syncProviders();
     unsubscribeProviders = client.paseo.providers.subscribe(() => {
       syncProviders();
     });
   };
 
-  // Non-invasive desktop/web UI chrome skin (popovers, split model picker, floating/flat window frame).
+  // Non-invasive desktop/web UI chrome skin (popovers, thinking/mode/project pickers, floating/flat window frame).
   chrome = installThemeChromeEngine(buildChromeConfig(), {
     onThemeChange: () => store.syncPolishCss(),
-    onNeedLegacyProviders: ensureLegacyProviders,
+    onNeedThinkingProviders: ensureThinkingProviders,
   });
 
   const FullStudioScreen = createFullStudioScreen(client, store);

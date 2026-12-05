@@ -25,7 +25,6 @@ import {
 import { formatCompactTokens, formatPct } from "./format.js";
 import { CATEGORY_COLORS, getStrings } from "./i18n.js";
 import { normalizeScaleCapacity, OpticalVial } from "./optical-vial.js";
-import { PopoverGuard } from "./popover-guard.js";
 import type { GlobalDashboardOpener } from "./speed-popover.js";
 import { useAgentTelemetry, useDashboardPreferences } from "./use-telemetry.js";
 
@@ -680,17 +679,15 @@ export function createContextPopover(
   return function ContextPopover(props: PluginButtonContentProps) {
     if (props.context !== "agent") return null;
     return (
-      <PopoverGuard>
-        <ContextPopoverBody
-          agentId={props.agentId}
-          workspaceId={props.workspaceId}
-          theme={props.theme}
-          compact={props.layout.compact}
-          close={props.close}
-          openSettings={openSettings}
-          openGlobalDashboard={openGlobalDashboard}
-        />
-      </PopoverGuard>
+      <ContextPopoverBody
+        agentId={props.agentId}
+        workspaceId={props.workspaceId}
+        theme={props.theme}
+        compact={props.layout.compact}
+        close={props.close}
+        openSettings={openSettings}
+        openGlobalDashboard={openGlobalDashboard}
+      />
     );
   };
 }

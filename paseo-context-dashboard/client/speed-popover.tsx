@@ -15,7 +15,6 @@ import {
 import { formatCompactTokens, formatDurationMs, formatSpeed } from "./format.js";
 import { getStrings } from "./i18n.js";
 import { SPEED_ICON } from "./icons.js";
-import { PopoverGuard } from "./popover-guard.js";
 import { useAgentTelemetry, useDashboardPreferences } from "./use-telemetry.js";
 
 export type GlobalDashboardOpener = (
@@ -488,16 +487,14 @@ export function createSpeedPopover(openGlobalDashboard: GlobalDashboardOpener) {
   return function SpeedPopover(props: PluginButtonContentProps) {
     if (props.context !== "agent") return null;
     return (
-      <PopoverGuard>
-        <SpeedPopoverBody
-          agentId={props.agentId}
-          workspaceId={props.workspaceId}
-          theme={props.theme}
-          compact={props.layout.compact}
-          close={props.close}
-          openGlobalDashboard={openGlobalDashboard}
-        />
-      </PopoverGuard>
+      <SpeedPopoverBody
+        agentId={props.agentId}
+        workspaceId={props.workspaceId}
+        theme={props.theme}
+        compact={props.layout.compact}
+        close={props.close}
+        openGlobalDashboard={openGlobalDashboard}
+      />
     );
   };
 }

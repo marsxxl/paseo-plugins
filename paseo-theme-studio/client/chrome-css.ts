@@ -2,7 +2,7 @@
  * Pure CSS definitions for Theme Studio's non-invasive UI chrome layer:
  * 1. Elevated floating surfaces, popovers, menus, composer, queued cards, slash glide,
  *    background tasks, permission/question/plan cards, Add Project & Usage modals & Settings.
- * 2. Dual-column Provider+Model picker, clean Thinking picker, and clean Mode picker.
+ * 2. Clean Thinking picker, Mode picker, and monochrome New Workspace project picker.
  * 3. Floating / Flat window chrome framing, tabs, sidebar dividers & Explorer file tree.
  *
  * Intentionally never touches assistant chat rows, tool-call timelines, or Better Paseo blocks.
@@ -19,14 +19,12 @@ export const TS_SCHEDULES_WRAP_ATTR = "data-ts-schedules-wrap";
 export const SLASH_GLIDE_MS = 140;
 
 const POP = '[data-testid="combobox-desktop-container"]';
-const MODEL_POP = `${POP}[${TS_PICKER_ATTR}="models"]`;
 const NATIVE_MODEL_POP = `${POP}[${TS_PICKER_ATTR}="models-native"]`;
 const THINKING_POP = `${POP}[${TS_PICKER_ATTR}="thinking"]`;
 const PROJECT_POP = `${POP}[${TS_PICKER_ATTR}="projects"]`;
 const PROJECT_TRIGGER = '[data-testid="new-workspace-project-picker-trigger"]';
-const MENU_PICKER = `${POP}:not([${TS_PICKER_ATTR}="models"]):not([${TS_PICKER_ATTR}="models-native"]):not([${TS_PICKER_ATTR}="thinking"])`;
-const MODEL_ROW = '[data-testid^="model-row-"]';
-const PICKER_ROW = `:is([data-combobox-option-index] > button, ${MODEL_ROW})`;
+const MENU_PICKER = `${POP}:not([${TS_PICKER_ATTR}="models-native"]):not([${TS_PICKER_ATTR}="thinking"])`;
+const PICKER_ROW = '[data-combobox-option-index] > button';
 const PICKER = `${POP}[${TS_PICKER_ATTR}]:not([${TS_PICKER_ATTR}="models-native"]):not([${TS_PICKER_ATTR}="projects"]) ${PICKER_ROW}`;
 
 const SURFACE_EXCLUDE_SEL =
@@ -342,7 +340,7 @@ ${MENU_PICKER} > div:nth-child(2) button {
   margin: 1px 6px !important;
   padding: 0 8px !important;
 }
-${POP}:not([${TS_PICKER_ATTR}="models"]):not([${TS_PICKER_ATTR}="models-native"]) button { border-radius: 7px !important; }
+${POP}:not([${TS_PICKER_ATTR}="models-native"]) button { border-radius: 7px !important; }
 :is(${MENU_PICKER} > div:nth-child(2) button, [data-ts-part="menu"] [role="menuitem"]) > div:nth-child(2) > :first-child,
 [data-testid="command-center-panel"] button > div > div:first-child > div:nth-child(2) > :first-child {
   font-size: 13px !important;
@@ -1377,216 +1375,7 @@ ${COMMUNITY_LINK} [dir] {
 `;
 
 export const MODEL_PICKER_CSS = `
-${MODEL_POP} {
-  width: 440px !important;
-  min-width: 440px !important;
-  max-width: 440px !important;
-  display: grid !important;
-  grid-template-columns: 168px minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
-  border-radius: 12px !important;
-  border-color: var(--colors-border) !important;
-  overflow: hidden !important;
-}
-${MODEL_POP} > div:first-child { display: contents !important; }
-${MODEL_POP} [data-ts-part="search"] {
-  grid-column: 1 / -1;
-  grid-row: 1;
-  padding: 5px 12px !important;
-  border-bottom: 1px solid var(--ts-rule) !important;
-}
-${MODEL_POP} [data-ts-part="header"] {
-  grid-column: 2;
-  grid-row: 2;
-  padding: 10px 12px 6px 34px !important;
-}
-${MODEL_POP} [data-ts-part="header"] > :is(button, [data-ts-part="icon"]) {
-  display: none !important;
-}
-${MODEL_POP} [data-ts-part="header"] > [data-ts-part="title"] {
-  font-size: 13px !important;
-  font-weight: 600 !important;
-  color: var(--ts-fg) !important;
-}
-${MODEL_POP} [data-ts-part="header"] > [data-ts-part="title"]::after {
-  content: attr(data-ts-count);
-  margin-left: 8px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--ts-muted);
-}
-${MODEL_POP} > div:nth-child(2) {
-  grid-column: 2;
-  grid-row: 3;
-  min-height: 0 !important;
-}
-${MODEL_POP} [data-ts-part="model-list"],
-[data-ts-rail] {
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
-  padding-bottom: 14px !important;
-}
-${MODEL_POP} [data-ts-part="providers"] { display: none !important; }
-${MODEL_POP} :is([data-ts-part="rows"], [data-testid="model-profiles-empty"]) {
-  margin: 0 6px 2px !important;
-  border-radius: 7px !important;
-  overflow: hidden !important;
-}
-${MODEL_POP} :is(${MODEL_ROW}, [data-testid="model-profiles-empty"]) {
-  min-height: 29px !important;
-  padding: 0 !important;
-  justify-content: center !important;
-}
-${MODEL_POP} :is(${MODEL_ROW}, [data-testid="model-profiles-empty"]) > div {
-  padding: 0 8px !important;
-  gap: 8px !important;
-}
-/* Remove repetitive provider icon on every model row; move check icon neatly to the left. */
-${MODEL_POP} ${MODEL_ROW} > div > div:first-child { display: none !important; }
-${MODEL_POP} ${MODEL_ROW} > div > div:nth-child(2) {
-  flex: 1 1 auto !important;
-  min-width: 0 !important;
-  align-items: baseline !important;
-}
-${MODEL_POP} [data-ts-part="model-text"] > div:last-child {
-  min-width: 0 !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-}
-${MODEL_POP} ${MODEL_ROW} > div > div:last-child { display: contents !important; }
-${MODEL_POP} ${MODEL_ROW} > div > div:last-child > div:first-child {
-  order: -1;
-  width: 14px !important;
-}
-${MODEL_POP} ${MODEL_ROW} svg { stroke: var(--ts-accent) !important; }
-
-/* Left Provider Rail inside dual-column Model Picker. */
-[data-ts-rail] {
-  grid-column: 1;
-  grid-row: 2 / 4;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  overflow-y: auto;
-  min-height: 0;
-  background: rgba(0, 0, 0, 0.14);
-  border-right: 1px solid var(--ts-rule);
-}
-:root:is(.light, .pluginLight) [data-ts-rail] {
-  background: color-mix(in srgb, var(--ts-fg) 4.5%, transparent);
-}
-[data-ts-rail] button {
-  all: unset;
-  box-sizing: border-box;
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  height: 29px;
-  padding: 0 8px;
-  border-radius: 7px;
-  font-size: 13px;
-  color: var(--ts-fg);
-  cursor: pointer;
-}
-[data-ts-rail] button:hover {
-  background: color-mix(in srgb, var(--ts-control), var(--ts-fg) 8%);
-}
-:root:is(.light, .pluginLight) [data-ts-rail] button:hover {
-  background: color-mix(in srgb, var(--ts-raised), var(--ts-fg) 6%);
-}
-[data-ts-rail] button[aria-current="true"] {
-  background: color-mix(in srgb, var(--ts-control), var(--ts-fg) 7%);
-  font-weight: 600;
-}
-:root:is(.light, .pluginLight) [data-ts-rail] button[aria-current="true"] {
-  background: color-mix(in srgb, var(--ts-raised), var(--ts-fg) 7%);
-}
-[data-ts-rail] button[aria-current="true"]::before {
-  content: "";
-  position: absolute;
-  left: -4px;
-  top: 7px;
-  bottom: 7px;
-  width: 2.5px;
-  border-radius: 999px;
-  background: var(--ts-accent);
-}
-[data-ts-rail] button[aria-disabled="true"] {
-  opacity: 0.45;
-  cursor: default;
-}
-[data-ts-rail] button[aria-disabled="true"]:hover {
-  background: transparent;
-}
-[data-ts-rail] hr {
-  border: 0;
-  height: 1px;
-  margin: 4px 2px;
-  background: var(--ts-rule);
-  flex-shrink: 0;
-}
-[data-ts-rail] [data-ts-icon] {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  color: var(--ts-muted);
-}
-[data-ts-rail] button[aria-current="true"] [data-ts-icon] {
-  color: var(--ts-fg);
-}
-[data-ts-rail] svg { width: 14px; height: 14px; }
-[data-ts-rail] [data-ts-label] {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-[data-ts-rail] [data-ts-status="loading"] svg {
-  color: var(--ts-muted);
-  animation: ts-spin 1s linear infinite;
-}
-[data-ts-rail] [data-ts-status="error"] svg { color: #e06c75; }
-@keyframes ts-spin { to { transform: rotate(360deg); } }
-:root[data-ts-doc-hidden="1"] [data-ts-rail] [data-ts-status="loading"] svg { animation-play-state: paused !important; }
-@media (prefers-reduced-motion: reduce) {
-  [data-ts-rail] [data-ts-status="loading"] svg { animation: none !important; }
-}
-
-[data-ts-tip] {
-  position: absolute;
-  z-index: 2;
-  display: none;
-  max-width: 220px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--colors-border);
-  background: var(--ts-raised);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ts-muted);
-  overflow-wrap: anywhere;
-  pointer-events: none;
-}
-:root:is(.light, .pluginLight) [data-ts-tip] {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-}
-[data-ts-tip] b {
-  display: block;
-  margin-bottom: 2px;
-  font-weight: 600;
-  color: var(--ts-fg);
-}
-
-/* Composer picker row states (Model, Thinking, Mode): subtle fill on picked choice, crisp step on hover. */
+/* Composer picker row states (Thinking, Mode): subtle fill on picked choice, crisp step on hover. */
 ${PICKER}:not([data-ts-picked]):not(:hover):not(:focus-visible) {
   background-color: transparent !important;
 }
@@ -1617,8 +1406,7 @@ ${THINKING_POP} button {
   padding: 0 8px !important;
   gap: 8px !important;
 }
-${THINKING_POP} button > div:nth-child(2) > :first-child,
-${MODEL_POP} ${MODEL_ROW} > div > div:nth-child(2) > :first-child {
+${THINKING_POP} button > div:nth-child(2) > :first-child {
   font-size: 13px !important;
   font-weight: 500 !important;
 }
@@ -1649,20 +1437,6 @@ ${THINKING_POP} button > div:nth-child(2) {
   text-overflow: ellipsis;
   font-size: 12px;
   color: var(--ts-muted);
-}
-[data-ts-hint] {
-  position: absolute;
-  right: 12px;
-  bottom: calc(100% + 8px);
-  padding: 3px 10px;
-  border: 1px solid var(--ts-rule);
-  border-radius: 999px;
-  background: var(--ts-raised);
-  font-size: 12px;
-  line-height: 16px;
-  white-space: nowrap;
-  color: var(--ts-muted);
-  pointer-events: none;
 }
 
 /* New Workspace Project Picker (Plan A): monochrome Folder icon on trigger, clean text-only dropdown rows. */
@@ -1725,12 +1499,8 @@ ${PROJECT_POP} :is([data-combobox-option-index] > button, button, [role="option"
 }
 
 @supports (corner-shape: squircle) {
-  ${THINKING_POP}, ${MODEL_POP}, ${NATIVE_MODEL_POP}, ${PROJECT_POP} {
+  ${THINKING_POP}, ${NATIVE_MODEL_POP}, ${PROJECT_POP} {
     border-radius: 20px !important;
-    corner-shape: squircle;
-  }
-  ${MODEL_POP} :is([data-ts-part="rows"], [data-testid="model-profiles-empty"]) {
-    border-radius: 16px !important;
     corner-shape: squircle;
   }
 }

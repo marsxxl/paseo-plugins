@@ -1,5 +1,6 @@
 import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
 import {
+  copyText,
   Loading,
   ScrollView,
   SettingsAction,
@@ -9,8 +10,10 @@ import {
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
 import {
+  PROGRESS_GUIDANCE_EN,
+  PROGRESS_GUIDANCE_ZH,
   type LanguageMode,
   type TimelineDisplayMode,
   workProgressSettings,
@@ -18,6 +21,7 @@ import {
 } from "../shared/contracts";
 import { getCopy, resolveLocale } from "./i18n";
 import type { WorkProgressStore } from "./progress-store";
+import { copyWorkProgressText } from "./web";
 
 export function createSettingsScreen(store: WorkProgressStore) {
   return function WorkProgressSettingsScreen({ theme, layout }: PluginSurfaceProps) {
@@ -27,6 +31,8 @@ export function createSettingsScreen(store: WorkProgressStore) {
     const savingRef = useRef(false);
     const retriesRef = useRef(0);
     const mountedRef = useRef(true);
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [copiedKind, setCopiedKind] = useState<"zh" | "en" | null>(null);
     const [queueTick, setQueueTick] = useState(0);
 
     const readyRev = state.status === "ready" ? state.revision : null;
@@ -36,7 +42,34 @@ export function createSettingsScreen(store: WorkProgressStore) {
       mountedRef.current = true;
       return () => {
         mountedRef.current = false;
+        if (copyTimerRef.current !== null) {
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = null;
+        }
       };
+    }, []);
+
+    const handleCopyGuidance = useCallback(async (kind: "zh" | "en", text: string) => {
+      let ok = await copyWorkProgressText(text);
+      if (!ok && Platform.OS !== "web") {
+        try {
+          await copyText(text);
+          ok = true;
+        } catch {
+          ok = false;
+        }
+      }
+      if (!ok || !mountedRef.current) return;
+      setCopiedKind(kind);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedKind(null);
+        }
+      }, 1800);
     }, []);
 
     const subscribeSettings = useCallback(
@@ -231,20 +264,55 @@ export function createSettingsScreen(store: WorkProgressStore) {
 
         <SettingsSection title={copy.settingsSectionChinese}>
           <SettingsCard>
-            <SettingsSwitch
-              label={copy.settingsInjectGuidanceLabel}
-              hint={copy.settingsInjectGuidanceHint}
-              value={values.injectGuidance}
-              onValueChange={(injectGuidance) => patch({ injectGuidance })}
-            />
+            {locale === "zh" ? (
+              <>
+                <SettingsAction
+                  label={copy.settingsPureClientModeLabel}
+                  hint={copy.settingsPureClientModeHint}
+                  actionLabel={
+                    copiedKind === "zh"
+                      ? copy.settingsCopiedAction
+                      : copy.settingsCopyGuidanceZhAction
+                  }
+                  onPress={() => void handleCopyGuidance("zh", PROGRESS_GUIDANCE_ZH)}
+                />
 
-            <SettingsSwitch
-              label={copy.settingsForceChineseLabel}
-              hint={copy.settingsForceChineseHint}
-              value={values.forceChineseSteps}
-              disabled={!values.injectGuidance}
-              onValueChange={(forceChineseSteps) => patch({ forceChineseSteps })}
-            />
+                <SettingsAction
+                  label={copy.settingsGuidanceAltLabel}
+                  hint={copy.settingsGuidanceAltHint}
+                  actionLabel={
+                    copiedKind === "en"
+                      ? copy.settingsCopiedAction
+                      : copy.settingsCopyGuidanceEnAction
+                  }
+                  onPress={() => void handleCopyGuidance("en", PROGRESS_GUIDANCE_EN)}
+                />
+              </>
+            ) : (
+              <>
+                <SettingsAction
+                  label={copy.settingsPureClientModeLabel}
+                  hint={copy.settingsPureClientModeHint}
+                  actionLabel={
+                    copiedKind === "en"
+                      ? copy.settingsCopiedAction
+                      : copy.settingsCopyGuidanceEnAction
+                  }
+                  onPress={() => void handleCopyGuidance("en", PROGRESS_GUIDANCE_EN)}
+                />
+
+                <SettingsAction
+                  label={copy.settingsGuidanceAltLabel}
+                  hint={copy.settingsGuidanceAltHint}
+                  actionLabel={
+                    copiedKind === "zh"
+                      ? copy.settingsCopiedAction
+                      : copy.settingsCopyGuidanceZhAction
+                  }
+                  onPress={() => void handleCopyGuidance("zh", PROGRESS_GUIDANCE_ZH)}
+                />
+              </>
+            )}
           </SettingsCard>
         </SettingsSection>
       </ScrollView>

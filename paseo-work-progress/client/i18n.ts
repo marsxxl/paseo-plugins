@@ -85,10 +85,13 @@ export interface CopyDict {
   settingsShowWithoutStepsHint: string;
   settingsShowSidebarBadgeLabel: string;
   settingsShowSidebarBadgeHint: string;
-  settingsInjectGuidanceLabel: string;
-  settingsInjectGuidanceHint: string;
-  settingsForceChineseLabel: string;
-  settingsForceChineseHint: string;
+  settingsPureClientModeLabel: string;
+  settingsPureClientModeHint: string;
+  settingsGuidanceAltLabel: string;
+  settingsGuidanceAltHint: string;
+  settingsCopyGuidanceZhAction: string;
+  settingsCopyGuidanceEnAction: string;
+  settingsCopiedAction: string;
   settingsResetLabel: string;
   settingsResetHint: string;
   settingsResetAction: string;
@@ -224,17 +227,20 @@ const ZH: CopyDict = {
   settingsShowSidebarBadgeLabel: "侧边栏工作区进度角标",
   settingsShowSidebarBadgeHint:
     "在原生侧边栏的工作区标题下方显示运行进度（如 4/6）；仅原生侧边栏可见，使用自定义侧边栏视图（如 paseo-model-sidebar）时请改看输入框上方进度胶囊",
-  settingsInjectGuidanceLabel: "打开会话时注入进度引导提示词",
-  settingsInjectGuidanceHint:
-    "在打开智能体前追加简短系统指令，鼓励多步任务主动调用计划工具；关闭后将完全停止向智能体注入任何系统提示词",
-  settingsForceChineseLabel: "引导智能体用简体中文输出步骤",
-  settingsForceChineseHint:
-    "开启进度引导后，要求中文对话中的步骤标题、进行态标签与计划说明使用简体中文",
+  settingsPureClientModeLabel: "纯客户端模式 · 中文引导提示词",
+  settingsPureClientModeHint:
+    "现以纯客户端零子进程模式运行（省去约 62 MB 内存，重载不触发智能体重开）。如需引导多步任务主动上报简体中文步骤，可一键复制并粘贴到 AGENTS.md / CLAUDE.md / GEMINI.md。",
+  settingsGuidanceAltLabel: "英文引导提示词",
+  settingsGuidanceAltHint:
+    "仅引导多步任务主动调用进度工具，不强制要求简体中文步骤标题。",
+  settingsCopyGuidanceZhAction: "复制中文",
+  settingsCopyGuidanceEnAction: "复制英文",
+  settingsCopiedAction: "已复制",
   settingsResetLabel: "恢复默认设置",
   settingsResetHint: "当前已保存的插件设置格式无效，可一键重置为默认配置以恢复使用",
   settingsResetAction: "重置为默认",
   settingsReloadLabel: "重新加载设置",
-  settingsReloadHint: "读取插件设置失败，请重试从主机重新加载",
+  settingsReloadHint: "读取本机插件设置失败，请重试重新加载",
   settingsReloadAction: "重试加载",
   settingsLanguageLabel: "界面语言",
   settingsLanguageHint: "默认自动跟随 Paseo 应用语言",
@@ -370,17 +376,20 @@ const EN: CopyDict = {
   settingsShowSidebarBadgeLabel: "Sidebar workspace progress badge",
   settingsShowSidebarBadgeHint:
     "Show active progress (e.g. 4/6) under workspace titles in the native sidebar (visible only in the native sidebar; when using a custom sidebar such as paseo-model-sidebar, use the composer progress pill instead)",
-  settingsInjectGuidanceLabel: "Inject step guidance prompt on agent open",
-  settingsInjectGuidanceHint:
-    "Appends a short system instruction encouraging multi-step tasks to call progress tools; turn off to disable all prompt injection",
-  settingsForceChineseLabel: "Prompt agents to report steps in Chinese",
-  settingsForceChineseHint:
-    "When prompt injection is enabled, asks agents to emit Simplified Chinese step titles and plan notes in Chinese conversations",
+  settingsPureClientModeLabel: "Pure-client mode · English guidance",
+  settingsPureClientModeHint:
+    "Runs in pure-client zero-subprocess mode (~62 MB saved, no agent reopen on reload). Optionally copy this prompt snippet into AGENTS.md, CLAUDE.md, or GEMINI.md to encourage multi-step progress tool calls.",
+  settingsGuidanceAltLabel: "Chinese step guidance snippet",
+  settingsGuidanceAltHint:
+    "Also asks agents to write step titles and plan notes in Simplified Chinese during Chinese conversations.",
+  settingsCopyGuidanceZhAction: "Copy ZH",
+  settingsCopyGuidanceEnAction: "Copy EN",
+  settingsCopiedAction: "Copied",
   settingsResetLabel: "Reset to defaults",
   settingsResetHint: "Saved plugin settings are invalid. Reset them to defaults to recover.",
   settingsResetAction: "Reset defaults",
   settingsReloadLabel: "Reload settings",
-  settingsReloadHint: "Failed to load plugin settings from the host. Try reloading.",
+  settingsReloadHint: "Failed to load plugin settings on this device. Try reloading.",
   settingsReloadAction: "Reload",
   settingsLanguageLabel: "Language",
   settingsLanguageHint: "Follows Paseo's app language by default",

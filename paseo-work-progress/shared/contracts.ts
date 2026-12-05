@@ -86,10 +86,16 @@ export const DEFAULT_WORK_PROGRESS_SETTINGS: WorkProgressSettingsValues = {
 
 export const workProgressSettings = defineSettings({
   id: "work-progress",
-  scope: "host",
+  scope: "device",
   version: 1,
   schema: WorkProgressSettingsSchema,
 });
+
+export const PROGRESS_GUIDANCE_ZH =
+  "For any task that involves multi-step research, investigation, debugging, analysis, or code changes (typically 2 or more tool calls), proactively call your progress/plan tool (update_steps, TodoWrite, TaskCreate/TaskUpdate, or update_plan) early with 3 to 6 concise stage steps, and update step statuses (in_progress / done) as work advances. When the user is communicating in Chinese, write all step titles, activeForm labels, and plan notes in concise Simplified Chinese (简体中文), keeping code identifiers, file paths, and command names as-is.";
+
+export const PROGRESS_GUIDANCE_EN =
+  "For any task that involves multi-step research, investigation, debugging, analysis, or code changes (typically 2 or more tool calls), proactively call your progress/plan tool (update_steps, TodoWrite, TaskCreate/TaskUpdate, or update_plan) early with 3 to 6 concise stage steps, and update step statuses (in_progress / done) as work advances.";
 
 export const PROGRESS_MILESTONE_KIND = "progress-milestone";
 export const PROGRESS_MILESTONE_VERSION = 1;

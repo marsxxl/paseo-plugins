@@ -3,27 +3,8 @@ import type { TrackedProvider } from "../shared/contracts.js";
 import type { ReceiptBgPreset, ReceiptRenderModel } from "./receipt-presets.js";
 
 // Minimal structural web types so tsconfig never needs "DOM".
-interface WebRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-interface WebStyleDecl {
-  position: string;
-  getPropertyValue(name: string): string;
-  getPropertyPriority?(name: string): string;
-  setProperty(name: string, value: string, priority?: string): void;
-  removeProperty(name: string): string;
-}
-
 interface WebElement {
-  nodeType: number;
-  parentElement: WebElement | null;
-  style: WebStyleDecl;
   className?: string;
-  getBoundingClientRect(): WebRect;
   getAttribute(name: string): string | null;
 }
 
@@ -33,115 +14,18 @@ interface WebDocument {
 }
 
 interface WebGlobal {
-  innerWidth?: number;
-  innerHeight?: number;
   document?: WebDocument;
   getComputedStyle?: (el: WebElement) => {
-    position: string;
-    visibility?: string;
-    display?: string;
-    opacity?: string;
     backgroundColor?: string;
     colorScheme?: string;
   };
-  requestAnimationFrame?: (cb: () => void) => number;
-  cancelAnimationFrame?: (id: number) => void;
 }
-
-interface SavedStyles {
-  visibility: string;
-  visibilityPriority: string;
-  opacity: string;
-  opacityPriority: string;
-  pointerEvents: string;
-  pointerEventsPriority: string;
-}
-
-interface PopoverInstance {
-  id: number;
-  node: WebElement;
-  container: WebElement | null;
-  hidden: boolean;
-  saved: SavedStyles | null;
-}
-
-const groups = new Map<string, Set<PopoverInstance>>();
-let nextInstanceId = 1;
 
 function getWebGlobal(): WebGlobal | null {
   if (Platform.OS !== "web") return null;
   const g = globalThis as unknown as WebGlobal | undefined;
   if (!g?.document?.body || typeof g.getComputedStyle !== "function") return null;
   return g;
-}
-
-function isWebElement(value: unknown): value is WebElement {
-  return (
-    Boolean(value) &&
-    typeof value === "object" &&
-    (value as { nodeType?: number }).nodeType === 1 &&
-    typeof (value as { getBoundingClientRect?: unknown }).getBoundingClientRect === "function"
-  );
-}
-
-function isTopLeftGhostOrigin(rect: WebRect): boolean {
-  return rect.left <= 44 && rect.top <= 44;
-}
-
-function isPopoverSized(rect: WebRect, vw: number, vh: number): boolean {
-  const maxWidth = Math.min(760, vw * 0.72);
-  const maxHeight = vh * 0.85;
-  return (
-    rect.width >= 100 &&
-    rect.height >= 56 &&
-    rect.width <= maxWidth &&
-    rect.height <= maxHeight
-  );
-}
-
-/**
- * Walk upward from an element inside a popover to the outermost tight floating popover box
- * (never jumping out to a workspace pane, sidebar, full-viewport backdrop, or document.body).
- */
-function findPopoverContainer(g: WebGlobal, rootEl: WebElement): WebElement | null {
-  const body = g.document?.body ?? null;
-  const docEl = g.document?.documentElement ?? null;
-  const vw = g.innerWidth && g.innerWidth > 0 ? g.innerWidth : 1440;
-  const vh = g.innerHeight && g.innerHeight > 0 ? g.innerHeight : 900;
-
-  let best: WebElement | null = null;
-  let bestRect: WebRect | null = null;
-  let cur: WebElement | null = rootEl;
-  let depth = 0;
-
-  while (cur && cur !== body && cur !== docEl && depth < 18) {
-    depth += 1;
-    const rect = cur.getBoundingClientRect();
-    const cs = g.getComputedStyle!(cur);
-    const isFloating =
-      cs.position === "fixed" ||
-      cs.position === "absolute" ||
-      cur.getAttribute("role") === "dialog";
-
-    if (isFloating && isPopoverSized(rect, vw, vh)) {
-      if (!bestRect) {
-        best = cur;
-        bestRect = rect;
-      } else if (
-        rect.width <= bestRect.width + 48 &&
-        rect.height <= bestRect.height + 48
-      ) {
-        best = cur;
-        bestRect = rect;
-      } else {
-        // Reached a significantly larger ancestor container; stop expanding.
-        break;
-      }
-    }
-    cur = cur.parentElement;
-  }
-
-  return best;
 }
 
 export function isWebDocumentDark(): boolean | null {
@@ -177,190 +61,6 @@ export function isWebDocumentDark(): boolean | null {
   }
 
   return null;
-}
-
-function applyHidden(target: WebElement): SavedStyles {
-  const saved: SavedStyles = {
-    visibility: target.style.getPropertyValue("visibility"),
-    visibilityPriority: target.style.getPropertyPriority?.("visibility") ?? "",
-    opacity: target.style.getPropertyValue("opacity"),
-    opacityPriority: target.style.getPropertyPriority?.("opacity") ?? "",
-    pointerEvents: target.style.getPropertyValue("pointer-events"),
-    pointerEventsPriority: target.style.getPropertyPriority?.("pointer-events") ?? "",
-  };
-  target.style.setProperty("visibility", "hidden", "important");
-  target.style.setProperty("opacity", "0", "important");
-  target.style.setProperty("pointer-events", "none", "important");
-  return saved;
-}
-
-function restoreHidden(target: WebElement, saved: SavedStyles | null): void {
-  if (saved) {
-    if (saved.visibility) {
-      target.style.setProperty("visibility", saved.visibility, saved.visibilityPriority);
-    } else {
-      target.style.removeProperty("visibility");
-    }
-    if (saved.opacity) {
-      target.style.setProperty("opacity", saved.opacity, saved.opacityPriority);
-    } else {
-      target.style.removeProperty("opacity");
-    }
-    if (saved.pointerEvents) {
-      target.style.setProperty("pointer-events", saved.pointerEvents, saved.pointerEventsPriority);
-    } else {
-      target.style.removeProperty("pointer-events");
-    }
-  } else {
-    target.style.removeProperty("visibility");
-    target.style.removeProperty("opacity");
-    target.style.removeProperty("pointer-events");
-  }
-}
-
-function setGhostHidden(inst: PopoverInstance, hide: boolean): void {
-  const target = inst.container ?? inst.node;
-  if (hide) {
-    if (inst.hidden) return;
-    inst.saved = applyHidden(target);
-    inst.hidden = true;
-  } else {
-    if (!inst.hidden) return;
-    restoreHidden(target, inst.saved);
-    inst.saved = null;
-    inst.hidden = false;
-  }
-}
-
-function reconcileGroup(g: WebGlobal, groupKey: string): void {
-  const set = groups.get(groupKey);
-  if (!set || set.size === 0) return;
-
-  const list = [...set];
-  if (list.length === 1) {
-    setGhostHidden(list[0]!, false);
-    return;
-  }
-
-  const measured = list.map((inst) => {
-    const container = findPopoverContainer(g, inst.node) ?? inst.node;
-    if (inst.container && inst.container !== container && inst.hidden) {
-      setGhostHidden(inst, false);
-    }
-    inst.container = container;
-    const rect = container.getBoundingClientRect();
-    return {
-      inst,
-      rect,
-      isGhostOrigin: isTopLeftGhostOrigin(rect),
-    };
-  });
-
-  // Only hide unpositioned top-left (0,0) ghost shells when at least one anchored popover exists.
-  const anchored = measured.filter((m) => !m.isGhostOrigin);
-  if (anchored.length > 0) {
-    for (const m of measured) {
-      setGhostHidden(m.inst, m.isGhostOrigin);
-    }
-    return;
-  }
-
-  const winner = measured[measured.length - 1]!.inst;
-  for (const m of measured) {
-    setGhostHidden(m.inst, m.inst !== winner);
-  }
-}
-
-/**
- * Per-popover pre-paint guard for our own composer pill popovers.
- * No-op on native iOS/Android.
- */
-export function guardDuplicatePopover(groupKey: string, hostNode: unknown): () => void {
-  const g = getWebGlobal();
-  if (!g || !isWebElement(hostNode)) {
-    return () => {};
-  }
-
-  const inst: PopoverInstance = {
-    id: nextInstanceId++,
-    node: hostNode,
-    container: null,
-    hidden: false,
-    saved: null,
-  };
-
-  let set = groups.get(groupKey);
-  if (!set) {
-    set = new Set();
-    groups.set(groupKey, set);
-  }
-  set.add(inst);
-
-  const releaseInstance = () => {
-    setGhostHidden(inst, false);
-    const cur = groups.get(groupKey);
-    if (cur) {
-      cur.delete(inst);
-      if (cur.size === 0) {
-        groups.delete(groupKey);
-      } else {
-        reconcileGroup(g, groupKey);
-      }
-    }
-  };
-
-  let disposed = false;
-  const run = () => {
-    if (!disposed) reconcileGroup(g, groupKey);
-  };
-
-  run();
-
-  // Fast path on Paseo 0.19.0+ (#11748): when a single popover is already validly anchored,
-  // avoid scheduling the cascade of nested rAFs and delayed timers. If a second popover later
-  // joins the same group, its guard invocation will run full reconciliation for both instances.
-  if (set.size === 1) {
-    const container = findPopoverContainer(g, hostNode) ?? hostNode;
-    inst.container = container;
-    if (!isTopLeftGhostOrigin(container.getBoundingClientRect())) {
-      return () => {
-        if (disposed) return;
-        disposed = true;
-        releaseInstance();
-      };
-    }
-  }
-
-  queueMicrotask(run);
-  const raf1 = g.requestAnimationFrame ? g.requestAnimationFrame(run) : null;
-  let raf2: number | null = null;
-  let raf3: number | null = null;
-  if (g.requestAnimationFrame) {
-    raf2 = g.requestAnimationFrame(() => {
-      raf2 = null;
-      if (!disposed && g.requestAnimationFrame) {
-        raf3 = g.requestAnimationFrame(() => {
-          raf3 = null;
-          run();
-        });
-      }
-    });
-  }
-  const t1 = setTimeout(run, 45);
-  const t2 = setTimeout(run, 140);
-  const t3 = setTimeout(run, 300);
-
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    clearTimeout(t1);
-    clearTimeout(t2);
-    clearTimeout(t3);
-    if (raf1 !== null && g.cancelAnimationFrame) g.cancelAnimationFrame(raf1);
-    if (raf2 !== null && g.cancelAnimationFrame) g.cancelAnimationFrame(raf2);
-    if (raf3 !== null && g.cancelAnimationFrame) g.cancelAnimationFrame(raf3);
-    releaseInstance();
-  };
 }
 
 // ---------------------------------------------------------------------------

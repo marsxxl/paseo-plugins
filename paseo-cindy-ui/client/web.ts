@@ -32,7 +32,6 @@ const HIDDEN_DOC_ATTR = "data-cindy-doc-hidden";
 const ROW_MENU_KEY_ATTR = "data-cindy-row-key";
 const DELETED_ROW_ATTR = "data-cindy-deleted-row";
 const MODEL_POPOVER_ATTR = "data-cindy-model-popover";
-const GHOST_POPOVER_ATTR = "data-cindy-ghost-popover";
 const CACHE_KEY_HIDE_NATIVE = "paseo-cindy-ui.hideNativeModelControls";
 const WEB_SINGLETON_KEY = Symbol.for("paseo.cindy-ui.web");
 const MAX_HIDDEN_HISTORY_ROWS = 64;
@@ -94,15 +93,6 @@ interface WebRectLike {
   right: number;
   top: number;
   bottom: number;
-}
-
-interface WebMutationObserverLike {
-  observe(
-    target: WebElementLike,
-    options: { attributes?: boolean; attributeFilter?: string[] },
-  ): void;
-  disconnect(): void;
-  takeRecords?(): unknown[];
 }
 
 interface WebEventLike {
@@ -175,7 +165,6 @@ interface WebWindowLike {
   innerHeight?: number;
   document?: WebDocumentLike;
   navigator?: WebNavigatorLike;
-  MutationObserver?: new (callback: () => void) => WebMutationObserverLike;
   getComputedStyle?(el: WebElementLike): {
     position: string;
     maxWidth: string;
@@ -285,26 +274,13 @@ const CINDY_WEB_CSS = `
    left 256px parameter flyout + right 396px unified model panel never clip horizontally.
    Scoped strictly to Paseo's popover shell selectors; additional ancestor wrappers are
    unblocked on demand by expandCindyModelPopoverShell() while the popover is open. */
-:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]):not([${GHOST_POPOVER_ATTR}="1"]),
-:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]):not([${GHOST_POPOVER_ATTR}="1"]) > div {
+:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]),
+:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]) > div {
   width: max-content !important;
   max-width: min(696px, calc(100vw - 24px)) !important;
 }
-:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]):not([${GHOST_POPOVER_ATTR}="1"]) {
+:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]) {
   overflow: visible !important;
-}
-
-/* 3b. Suppress Paseo Desktop's duplicate unanchored top-left (0, 0) ghost popover shell
-   immediately without 1-frame flicker even when live streaming ticks overwrite inline styles. */
-[${GHOST_POPOVER_ATTR}="1"] {
-  visibility: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-  animation: none !important;
-  transition: none !important;
-}
-[${GHOST_POPOVER_ATTR}="1"] * {
-  pointer-events: none !important;
 }
 
 /* 4. Protect Cindy's inverted active rail button contrast from host/theme generic button rules. */
@@ -1512,564 +1488,8 @@ export function isNarrowWebViewport(minWidthPx = 720): boolean {
   return win.innerWidth < minWidthPx;
 }
 
-interface SavedGhostStyles {
-  visibility: string;
-  visibilityPriority: string;
-  opacity: string;
-  opacityPriority: string;
-  pointerEvents: string;
-  pointerEventsPriority: string;
-}
-
-interface ModelPopoverGuardInstance {
-  node: WebElementLike;
-  container: WebElementLike | null;
-  observer: WebMutationObserverLike | null;
-  observedTarget: WebElementLike | null;
-}
-
-const modelPopoverInstances = new Set<ModelPopoverGuardInstance>();
-const modelPopoverGuardDisposers = new Set<() => void>();
-const ghostSavedStyles = new Map<WebElementLike, SavedGhostStyles>();
-let pendingPopoverReconcileRaf: number | null = null;
-
-function isTopLeftGhostOrigin(rect: WebRectLike): boolean {
-  if (rect.width <= 0 || rect.height <= 0) return true;
-  return rect.left <= 44 && rect.top <= 44;
-}
-
-function isModelPopoverSized(rect: WebRectLike, vw: number, vh: number): boolean {
-  if (rect.width >= vw - 16 && rect.height >= vh - 16) return false;
-  const maxWidth = Math.min(820, vw);
-  const maxHeight = vh * 0.94;
-  return (
-    rect.width >= 100 &&
-    rect.height >= 56 &&
-    rect.width <= maxWidth &&
-    rect.height <= maxHeight
-  );
-}
-
 /**
- * Walk upward from Cindy's model popover root to its outermost tight floating host shell,
- * never jumping out to a shared multi-popover wrapper, full-viewport backdrop, or document.body.
- */
-function findModelPopoverContainer(
-  win: WebWindowLike,
-  doc: WebDocumentLike,
-  rootEl: WebElementLike,
-): WebElementLike | null {
-  const body = doc.body ?? null;
-  const docEl = (doc.documentElement as unknown) ?? null;
-  const getCS = win.getComputedStyle;
-  if (!getCS) return null;
-
-  const vw = win.innerWidth && win.innerWidth > 0 ? win.innerWidth : 1440;
-  const vh = win.innerHeight && win.innerHeight > 0 ? win.innerHeight : 900;
-
-  let best: WebElementLike | null = null;
-  let bestRect: WebRectLike | null = null;
-  let tightShellFallback: WebElementLike | null = null;
-  const rootRect = rootEl.getBoundingClientRect();
-  let cur: WebElementLike | null = rootEl;
-  let depth = 0;
-
-  while (cur && cur !== body && (cur as unknown) !== docEl && depth < 18) {
-    depth += 1;
-    if (
-      cur !== rootEl &&
-      typeof cur.querySelectorAll === "function" &&
-      cur.querySelectorAll(`[${MODEL_POPOVER_ATTR}="1"]`).length > 1
-    ) {
-      break;
-    }
-    const rect = cur.getBoundingClientRect();
-    if (rect.width >= vw - 16 && rect.height >= vh - 16) {
-      break;
-    }
-    const cs = getCS(cur);
-    const isFloating =
-      cs.position === "fixed" ||
-      cs.position === "absolute" ||
-      cur.getAttribute("role") === "dialog" ||
-      cur.getAttribute("data-popover") === "true" ||
-      cur.getAttribute("data-ts-part") === "plugin-popover";
-
-    if (isFloating && isModelPopoverSized(rect, vw, vh)) {
-      if (!bestRect) {
-        best = cur;
-        bestRect = rect;
-      } else if (rect.width <= bestRect.width + 64 && rect.height <= bestRect.height + 64) {
-        best = cur;
-        bestRect = rect;
-      } else {
-        break;
-      }
-    } else if (
-      !best &&
-      depth <= 6 &&
-      cur !== rootEl &&
-      isModelPopoverSized(rect, vw, vh) &&
-      rootRect.width >= 100 &&
-      rect.width <= rootRect.width + 64 &&
-      rect.height <= rootRect.height + 64
-    ) {
-      const borderW = Number.parseFloat(cs.borderTopWidth ?? "0");
-      const radius = Number.parseFloat(cs.borderRadius ?? "0");
-      const bg = cs.backgroundColor ?? "";
-      const hasBg = bg !== "" && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)";
-      if (radius >= 8 && (borderW >= 1 || hasBg)) {
-        tightShellFallback = cur;
-      }
-    }
-    cur = cur.parentElement;
-  }
-
-  return best ?? tightShellFallback;
-}
-
-function isGhostInlineApplied(target: WebElementLike): boolean {
-  const priority = (prop: string) => target.style.getPropertyPriority?.(prop) ?? "important";
-  return (
-    target.getAttribute(GHOST_POPOVER_ATTR) === "1" &&
-    target.style.getPropertyValue("visibility") === "hidden" &&
-    priority("visibility") === "important" &&
-    target.style.getPropertyValue("opacity") === "0" &&
-    priority("opacity") === "important" &&
-    target.style.getPropertyValue("pointer-events") === "none" &&
-    priority("pointer-events") === "important"
-  );
-}
-
-function applyGhostPopoverHidden(
-  target: WebElementLike,
-  observer?: WebMutationObserverLike | null,
-): void {
-  if (!ghostSavedStyles.has(target)) {
-    ghostSavedStyles.set(target, {
-      visibility: target.style.getPropertyValue("visibility"),
-      visibilityPriority: target.style.getPropertyPriority?.("visibility") ?? "",
-      opacity: target.style.getPropertyValue("opacity"),
-      opacityPriority: target.style.getPropertyPriority?.("opacity") ?? "",
-      pointerEvents: target.style.getPropertyValue("pointer-events"),
-      pointerEventsPriority: target.style.getPropertyPriority?.("pointer-events") ?? "",
-    });
-  }
-  if (!isGhostInlineApplied(target)) {
-    target.setAttribute(GHOST_POPOVER_ATTR, "1");
-    target.style.setProperty("visibility", "hidden", "important");
-    target.style.setProperty("opacity", "0", "important");
-    target.style.setProperty("pointer-events", "none", "important");
-    observer?.takeRecords?.();
-  }
-}
-
-function restoreGhostPopoverStyle(
-  target: WebElementLike,
-  observer?: WebMutationObserverLike | null,
-): void {
-  const saved = ghostSavedStyles.get(target);
-  const hasAttr = target.getAttribute(GHOST_POPOVER_ATTR) === "1";
-  if (!saved && !hasAttr) return;
-  ghostSavedStyles.delete(target);
-  if (hasAttr) {
-    target.removeAttribute(GHOST_POPOVER_ATTR);
-  }
-  if (saved) {
-    if (saved.visibility) {
-      target.style.setProperty("visibility", saved.visibility, saved.visibilityPriority);
-    } else {
-      target.style.removeProperty("visibility");
-    }
-    if (saved.opacity) {
-      target.style.setProperty("opacity", saved.opacity, saved.opacityPriority);
-    } else {
-      target.style.removeProperty("opacity");
-    }
-    if (saved.pointerEvents) {
-      target.style.setProperty("pointer-events", saved.pointerEvents, saved.pointerEventsPriority);
-    } else {
-      target.style.removeProperty("pointer-events");
-    }
-  } else {
-    target.style.removeProperty("visibility");
-    target.style.removeProperty("opacity");
-    target.style.removeProperty("pointer-events");
-  }
-  observer?.takeRecords?.();
-}
-
-function detachPopoverObserver(inst: ModelPopoverGuardInstance): void {
-  if (inst.observer) {
-    inst.observer.disconnect();
-    inst.observer = null;
-  }
-  inst.observedTarget = null;
-}
-
-function cancelPendingPopoverReconcile(win: WebWindowLike | null): void {
-  if (pendingPopoverReconcileRaf !== null) {
-    const id = pendingPopoverReconcileRaf;
-    pendingPopoverReconcileRaf = null;
-    win?.cancelAnimationFrame?.(id);
-  }
-}
-
-function scheduleModelPopoverReconcile(win: WebWindowLike, doc: WebDocumentLike): void {
-  if (typeof win.requestAnimationFrame !== "function") {
-    reconcileModelPopovers(win, doc);
-    return;
-  }
-  if (pendingPopoverReconcileRaf !== null) return;
-  pendingPopoverReconcileRaf = win.requestAnimationFrame(() => {
-    pendingPopoverReconcileRaf = null;
-    reconcileModelPopovers(win, doc);
-  });
-}
-
-function syncPopoverStyleObserver(
-  win: WebWindowLike,
-  doc: WebDocumentLike,
-  inst: ModelPopoverGuardInstance,
-  shouldWatch: boolean,
-): void {
-  const target = inst.container ?? inst.node;
-  if (!shouldWatch || typeof win.MutationObserver !== "function") {
-    detachPopoverObserver(inst);
-    return;
-  }
-  if (inst.observer && inst.observedTarget === target) return;
-  detachPopoverObserver(inst);
-  const observer = new win.MutationObserver(() => {
-    scheduleModelPopoverReconcile(win, doc);
-  });
-  observer.observe(target, { attributes: true, attributeFilter: ["style"] });
-  inst.observer = observer;
-  inst.observedTarget = target;
-}
-
-function getVisibleModelPillRects(win: WebWindowLike, doc: WebDocumentLike): WebRectLike[] {
-  const nodes = doc.querySelectorAll?.('[data-cindy-model-pill="1"]');
-  if (!nodes || nodes.length === 0) return [];
-  const vw = win.innerWidth && win.innerWidth > 0 ? win.innerWidth : 1440;
-  const vh = win.innerHeight && win.innerHeight > 0 ? win.innerHeight : 900;
-  const rects: WebRectLike[] = [];
-  for (let i = 0; i < nodes.length; i += 1) {
-    const marker = nodes[i];
-    if (!marker) continue;
-    const anchor = marker.closest?.('button, [role="button"]') ?? marker;
-    const rect = anchor.getBoundingClientRect();
-    if (
-      rect.width > 0 &&
-      rect.height > 0 &&
-      rect.right > 0 &&
-      rect.left < vw &&
-      rect.bottom > 0 &&
-      rect.top < vh
-    ) {
-      rects.push(rect);
-    }
-  }
-  return rects;
-}
-
-function distanceToNearestPill(rect: WebRectLike, pills: readonly WebRectLike[]): number {
-  let best = Number.POSITIVE_INFINITY;
-  for (const pill of pills) {
-    const hGap = Math.max(0, pill.left - rect.right, rect.left - pill.right);
-    const vGap = Math.min(Math.abs(pill.top - rect.bottom), Math.abs(rect.top - pill.bottom));
-    const leftAlignPenalty = Math.abs(rect.left - pill.left) * 0.25;
-    const score = hGap + vGap + leftAlignPenalty;
-    if (score < best) best = score;
-  }
-  return best;
-}
-
-function pickWinningPopover<T extends { rect: WebRectLike }>(
-  pool: readonly T[],
-  win: WebWindowLike,
-  doc: WebDocumentLike,
-): T {
-  if (pool.length === 1) return pool[0]!;
-  const sized = pool.filter((m) => m.rect.width > 0 && m.rect.height > 0);
-  const candidates = sized.length > 0 ? sized : pool;
-  if (candidates.length === 1) return candidates[0]!;
-
-  const pills = getVisibleModelPillRects(win, doc);
-  if (pills.length > 0) {
-    let best = candidates[candidates.length - 1]!;
-    let bestScore = distanceToNearestPill(best.rect, pills);
-    for (let i = candidates.length - 2; i >= 0; i -= 1) {
-      const item = candidates[i]!;
-      const score = distanceToNearestPill(item.rect, pills);
-      if (score + 12 < bestScore) {
-        best = item;
-        bestScore = score;
-      }
-    }
-    return best;
-  }
-  return candidates[candidates.length - 1]!;
-}
-
-function reconcileModelPopovers(
-  win: WebWindowLike,
-  doc: WebDocumentLike,
-): { count: number; singleAnchored: boolean } {
-  const instByNode = new Map<WebElementLike, ModelPopoverGuardInstance>();
-  for (const inst of Array.from(modelPopoverInstances)) {
-    if (inst.node.isConnected === false) {
-      detachPopoverObserver(inst);
-      if (inst.container) restoreGhostPopoverStyle(inst.container);
-      restoreGhostPopoverStyle(inst.node);
-      modelPopoverInstances.delete(inst);
-      continue;
-    }
-    instByNode.set(inst.node, inst);
-  }
-
-  const orderedNodes: WebElementLike[] = [];
-  const seenNodes = new Set<WebElementLike>();
-  const domNodes = doc.querySelectorAll?.(`[${MODEL_POPOVER_ATTR}="1"]`);
-  if (domNodes) {
-    for (let i = 0; i < domNodes.length; i += 1) {
-      const node = domNodes[i];
-      if (!node || node.isConnected === false || seenNodes.has(node)) continue;
-      seenNodes.add(node);
-      orderedNodes.push(node);
-    }
-  }
-  for (const inst of modelPopoverInstances) {
-    if (!seenNodes.has(inst.node)) {
-      seenNodes.add(inst.node);
-      orderedNodes.push(inst.node);
-    }
-  }
-
-  if (orderedNodes.length <= 1) {
-    for (const inst of modelPopoverInstances) {
-      syncPopoverStyleObserver(win, doc, inst, false);
-    }
-    for (const el of Array.from(ghostSavedStyles.keys())) {
-      restoreGhostPopoverStyle(el);
-    }
-    if (orderedNodes.length === 0) {
-      cancelPendingPopoverReconcile(win);
-      return { count: 0, singleAnchored: false };
-    }
-    const onlyNode = orderedNodes[0]!;
-    const onlyInst = instByNode.get(onlyNode) ?? null;
-    const onlyContainer = findModelPopoverContainer(win, doc, onlyNode) ?? onlyNode;
-    if (onlyInst) {
-      onlyInst.container = onlyContainer;
-    }
-    const rect = onlyContainer.getBoundingClientRect();
-    return { count: 1, singleAnchored: !isTopLeftGhostOrigin(rect) };
-  }
-
-  const measured = orderedNodes.map((node) => {
-    const inst = instByNode.get(node) ?? null;
-    const container = findModelPopoverContainer(win, doc, node) ?? node;
-    if (inst) {
-      inst.container = container;
-    }
-    const rect = container.getBoundingClientRect();
-    return {
-      node,
-      inst,
-      container,
-      rect,
-      isGhostOrigin: isTopLeftGhostOrigin(rect),
-    };
-  });
-
-  // Only suppress true ghost-origin / unpositioned popovers so two legitimate split-pane
-  // anchored popovers are never mistakenly hidden.
-  const anchored = measured.filter((m) => !m.isGhostOrigin);
-  const hiddenTargets = new Set<WebElementLike>();
-  if (anchored.length > 0) {
-    const anchoredContainers = new Set(anchored.map((m) => m.container));
-    for (const m of measured) {
-      if (m.isGhostOrigin && !anchoredContainers.has(m.container)) {
-        hiddenTargets.add(m.container);
-      }
-    }
-  } else {
-    const winner = pickWinningPopover(measured, win, doc);
-    for (const m of measured) {
-      if (m.container !== winner.container) {
-        hiddenTargets.add(m.container);
-      }
-    }
-  }
-
-  for (const el of Array.from(ghostSavedStyles.keys())) {
-    if (el.isConnected === false || !hiddenTargets.has(el)) {
-      restoreGhostPopoverStyle(el);
-    }
-  }
-
-  const hasHiddenGhosts = hiddenTargets.size > 0;
-  for (const m of measured) {
-    const shouldHide = hiddenTargets.has(m.container);
-    if (shouldHide) {
-      applyGhostPopoverHidden(m.container, m.inst?.observer);
-    } else {
-      restoreGhostPopoverStyle(m.container, m.inst?.observer);
-    }
-    if (m.inst) {
-      syncPopoverStyleObserver(win, doc, m.inst, hasHiddenGhosts);
-    }
-  }
-  return { count: orderedNodes.length, singleAnchored: false };
-}
-
-/**
- * Per-popover pre-paint guard for Cindy's composer-pill model picker on Paseo Desktop/Web.
- * Hides any duplicate unanchored ghost popover mounted at the top-left (0, 0) fallback origin
- * (never hiding legitimate anchored split-pane popovers), and avoids unnecessary delayed retry
- * timers once a single popover is cleanly anchored (Paseo 0.19.0+ default). No-op on native.
- */
-export function guardDuplicateCindyModelPopover(
-  rootOrNull: unknown,
-  fallbackId: string,
-): () => void {
-  const win = getWebWindow();
-  const doc = win?.document;
-  if (!win || !doc?.body || !win.getComputedStyle) return () => {};
-
-  const hostNode: WebElementLike | null = isWebElement(rootOrNull)
-    ? rootOrNull
-    : fallbackId
-      ? doc.getElementById(fallbackId)
-      : null;
-  if (!hostNode) return () => {};
-
-  const inst: ModelPopoverGuardInstance = {
-    node: hostNode,
-    container: null,
-    observer: null,
-    observedTarget: null,
-  };
-  modelPopoverInstances.add(inst);
-
-  let disposed = false;
-  let raf1: number | null = null;
-  let delayedTimers: Array<ReturnType<typeof setTimeout>> = [];
-
-  const clearDelayedTimers = () => {
-    for (const id of delayedTimers) {
-      clearTimeout(id);
-    }
-    delayedTimers = [];
-  };
-
-  const run = () => {
-    if (disposed) return { count: 0, singleAnchored: false };
-    const status = reconcileModelPopovers(win, doc);
-    if (status.singleAnchored && delayedTimers.length > 0) {
-      clearDelayedTimers();
-    }
-    return status;
-  };
-
-  const scheduleFallbackRetries = () => {
-    if (disposed || delayedTimers.length > 0) return;
-    delayedTimers = [
-      setTimeout(() => {
-        run();
-      }, 45),
-      setTimeout(() => {
-        run();
-      }, 140),
-      setTimeout(() => {
-        run();
-      }, 300),
-    ];
-  };
-
-  run();
-  void Promise.resolve().then(() => {
-    run();
-  });
-  if (win.requestAnimationFrame) {
-    raf1 = win.requestAnimationFrame(() => {
-      raf1 = null;
-      const status = run();
-      // Only attach delayed fallback checks if multiple popovers exist or layout is still at origin.
-      if (!disposed && !status.singleAnchored && status.count > 0) {
-        scheduleFallbackRetries();
-      }
-    });
-  } else {
-    const status = run();
-    if (!status.singleAnchored && status.count > 0) {
-      scheduleFallbackRetries();
-    }
-  }
-  const onResize = () => {
-    run();
-  };
-  win.addEventListener("resize", onResize);
-
-  const dispose = () => {
-    if (disposed) return;
-    disposed = true;
-    modelPopoverGuardDisposers.delete(dispose);
-    clearDelayedTimers();
-    if (raf1 !== null && win.cancelAnimationFrame) win.cancelAnimationFrame(raf1);
-    win.removeEventListener("resize", onResize);
-    detachPopoverObserver(inst);
-    if (inst.container) restoreGhostPopoverStyle(inst.container);
-    restoreGhostPopoverStyle(inst.node);
-    modelPopoverInstances.delete(inst);
-
-    if (modelPopoverInstances.size === 0) {
-      for (const el of Array.from(ghostSavedStyles.keys())) {
-        if (el.isConnected === false) {
-          restoreGhostPopoverStyle(el);
-        }
-      }
-      if (ghostSavedStyles.size > 0) {
-        scheduleModelPopoverReconcile(win, doc);
-      } else {
-        cancelPendingPopoverReconcile(win);
-      }
-    } else {
-      // Defer reconciliation by 1 animation frame during unmount so a hidden top-left ghost
-      // never flashes for a frame while both popovers tear down on close.
-      scheduleModelPopoverReconcile(win, doc);
-    }
-  };
-
-  modelPopoverGuardDisposers.add(dispose);
-  return dispose;
-}
-
-function disposeAllCindyModelPopoverGuards(): void {
-  const win = getWebWindow();
-  for (const dispose of Array.from(modelPopoverGuardDisposers)) {
-    try {
-      dispose();
-    } catch {
-      // Ignore individual guard cleanup errors during plugin unload.
-    }
-  }
-  modelPopoverGuardDisposers.clear();
-  cancelPendingPopoverReconcile(win);
-  for (const inst of Array.from(modelPopoverInstances)) {
-    detachPopoverObserver(inst);
-  }
-  modelPopoverInstances.clear();
-  for (const el of Array.from(ghostSavedStyles.keys())) {
-    restoreGhostPopoverStyle(el);
-  }
-  ghostSavedStyles.clear();
-}
-
-/**
- * One-shot popover shell width unblocker scoped strictly to the given popover root element
- * (never querying globally via `querySelector`, which could target a hidden duplicate ghost).
+ * One-shot popover shell width unblocker scoped strictly to the given popover root element.
  */
 export function expandCindyModelPopoverShell(
   rootOrNull: unknown,
@@ -2145,10 +1565,7 @@ export function expandCindyModelPopoverShell(
 
       if (cs.position === "fixed" || cs.position === "absolute") {
         const updatedRect = el.getBoundingClientRect();
-        if (
-          el.getAttribute(GHOST_POPOVER_ATTR) !== "1" &&
-          updatedRect.left + desiredMax > vw - 12
-        ) {
+        if (updatedRect.left + desiredMax > vw - 12) {
           const prevLeft = el.style.getPropertyValue("left");
           const prevLeftPrio = el.style.getPropertyPriority?.("left") ?? "";
           const clampedLeft = Math.max(12, vw - desiredMax - 12);
@@ -2480,9 +1897,16 @@ export function openNativeModelPickerForActiveComposer(): boolean {
     if (popovers) {
       for (let i = 0; i < popovers.length; i += 1) {
         const pop = popovers[i];
-        if (!pop || pop.getAttribute(GHOST_POPOVER_ATTR) === "1") continue;
+        if (!pop || pop.isConnected === false) continue;
         const r = pop.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0 && !isTopLeftGhostOrigin(r)) {
+        if (
+          r.width > 0 &&
+          r.height > 0 &&
+          r.right > 0 &&
+          r.left < vw &&
+          r.bottom > 0 &&
+          r.top < vh
+        ) {
           popoverRect = r;
           break;
         }
@@ -2635,7 +2059,6 @@ export function openNativeModelPickerForActiveComposer(): boolean {
 export function disposeAllCindyWebResources(): void {
   disposeCindyContextMenu();
   disposeNativeModelPickerReveal();
-  disposeAllCindyModelPopoverGuards();
   for (const el of Array.from(agentInputRefCounts.keys())) {
     el.removeAttribute(AGENT_INPUT_ATTR);
   }
@@ -2656,7 +2079,6 @@ export function disposeAllCindyWebResources(): void {
       PILL_PRESENT_ATTR,
       NATIVE_REVEAL_ATTR,
       DELETED_ROW_ATTR,
-      GHOST_POPOVER_ATTR,
     ]) {
       const taggedNodes = doc.querySelectorAll?.(`[${attr}]`);
       if (taggedNodes) {

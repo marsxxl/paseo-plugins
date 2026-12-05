@@ -30,7 +30,12 @@ import {
   type SynthesizedStage,
   synthesizeStagesFromActivities,
 } from "./progress-parser";
-import { isWebDocumentHidden, subscribeWebVisibilityChange } from "./web";
+import {
+  isWebDocumentHidden,
+  readCachedWorkProgressSettings,
+  subscribeWebVisibilityChange,
+  writeCachedWorkProgressSettings,
+} from "./web";
 
 export interface TrackedStep extends ProgressStep {
   callId?: string;
@@ -282,7 +287,9 @@ export class WorkProgressStore {
   private readonly workspaceListeners = new Map<string, Set<() => void>>();
   private readonly settingsListeners = new Set<() => void>();
 
-  private settings: WorkProgressSettingsValues = DEFAULT_WORK_PROGRESS_SETTINGS;
+  private settings: WorkProgressSettingsValues;
+  private lastCachedSettingsJson: string | null;
+  private hasLiveUpdate = false;
   private agentListSub: OwnedAgentListSubscription | null = null;
   private agentListObserverUnsub: (() => void) | null = null;
   private agentUpdateUnsub: (() => void) | null = null;
@@ -295,6 +302,9 @@ export class WorkProgressStore {
 
   constructor(client: PluginClientContext) {
     this.client = client;
+    const cached = readCachedWorkProgressSettings();
+    this.settings = cached ?? DEFAULT_WORK_PROGRESS_SETTINGS;
+    this.lastCachedSettingsJson = cached ? JSON.stringify(cached) : null;
   }
 
   getSettings(): WorkProgressSettingsValues {
@@ -309,7 +319,18 @@ export class WorkProgressStore {
     return resolveLocale(this.settings.language, this.client.i18n.locale);
   }
 
+  hydrateFromSettings(next: WorkProgressSettingsValues): void {
+    if (this.disposed || this.hasLiveUpdate) return;
+    this.applySettings(next);
+  }
+
   updateSettings(next: WorkProgressSettingsValues): void {
+    if (this.disposed) return;
+    this.hasLiveUpdate = true;
+    this.applySettings(next);
+  }
+
+  private applySettings(next: WorkProgressSettingsValues): void {
     const prev = this.settings;
     if (
       prev.timelineMode === next.timelineMode &&
@@ -325,6 +346,11 @@ export class WorkProgressStore {
 
     const prevLocale = this.getLocale();
     this.settings = next;
+    const serialized = JSON.stringify(next);
+    if (serialized !== this.lastCachedSettingsJson) {
+      this.lastCachedSettingsJson = serialized;
+      writeCachedWorkProgressSettings(next);
+    }
     const nextLocale = this.getLocale();
     const localeChanged = prevLocale !== nextLocale;
     const pillVisibilityChanged =

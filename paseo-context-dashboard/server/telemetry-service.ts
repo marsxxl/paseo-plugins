@@ -29,13 +29,6 @@ import {
   type ParsedSessionLog,
 } from "./adapters/common.js";
 import {
-  buildContextInspectorForAgent,
-  clearInspectorCache,
-  evictInspectorCache,
-  readContextItemPreview,
-} from "./context-inspector.js";
-import { getTodayAndMonthSummary } from "./global-analytics.js";
-import {
   backfillTtftFromTimeline,
   getLiveSpeedSnapshot,
   hasBackfilledTimelineFor,
@@ -47,6 +40,80 @@ import {
 } from "./live-tracker.js";
 import { estimateCacheSavingsUsd, estimateCostUsd, formatModelLabel, resolveModelSpec } from "./model-catalog.js";
 import { getQuotaForProvider, invalidateQuotaCache } from "./quota-service.js";
+
+type ContextInspectorModule = typeof import("./context-inspector.js");
+type GlobalAnalyticsModule = typeof import("./global-analytics.js");
+
+let contextInspectorMod: ContextInspectorModule | null = null;
+let contextInspectorPromise: Promise<ContextInspectorModule> | null = null;
+let contextInspectorEpoch = 0;
+
+function loadContextInspector(): Promise<ContextInspectorModule> {
+  if (contextInspectorMod) return Promise.resolve(contextInspectorMod);
+  if (!contextInspectorPromise) {
+    const epoch = contextInspectorEpoch;
+    const pending = import("./context-inspector.js").then(
+      (mod) => {
+        if (epoch === contextInspectorEpoch) {
+          contextInspectorMod = mod;
+        }
+        return mod;
+      },
+      (err) => {
+        if (contextInspectorPromise === pending) {
+          contextInspectorPromise = null;
+        }
+        throw err;
+      },
+    );
+    contextInspectorPromise = pending;
+  }
+  return contextInspectorPromise;
+}
+
+let globalAnalyticsMod: GlobalAnalyticsModule | null = null;
+let globalAnalyticsPromise: Promise<GlobalAnalyticsModule> | null = null;
+let globalAnalyticsEpoch = 0;
+
+export function getLoadedGlobalAnalytics(): GlobalAnalyticsModule | null {
+  return globalAnalyticsMod;
+}
+
+export function loadGlobalAnalytics(): Promise<GlobalAnalyticsModule> {
+  if (globalAnalyticsMod) return Promise.resolve(globalAnalyticsMod);
+  if (!globalAnalyticsPromise) {
+    const epoch = globalAnalyticsEpoch;
+    const pending = import("./global-analytics.js").then(
+      (mod) => {
+        if (epoch === globalAnalyticsEpoch) {
+          mod.initGlobalAnalytics();
+          globalAnalyticsMod = mod;
+        }
+        return mod;
+      },
+      (err) => {
+        if (globalAnalyticsPromise === pending) {
+          globalAnalyticsPromise = null;
+        }
+        throw err;
+      },
+    );
+    globalAnalyticsPromise = pending;
+  }
+  return globalAnalyticsPromise;
+}
+
+export async function disposeLoadedGlobalAnalytics(): Promise<void> {
+  const disposeEpoch = ++globalAnalyticsEpoch;
+  const loaded = globalAnalyticsMod;
+  const pending = globalAnalyticsPromise;
+  globalAnalyticsMod = null;
+  globalAnalyticsPromise = null;
+  const mod = loaded ?? (pending ? await pending.catch(() => null) : null);
+  if (mod && disposeEpoch === globalAnalyticsEpoch) {
+    await mod.disposeGlobalAnalytics();
+  }
+}
 
 const MAX_AGENT_CACHE_ENTRIES = 256;
 const MAX_MODEL_CACHE_ENTRIES = 128;
@@ -459,6 +526,13 @@ export function disposeTelemetryService(): void {
   observedAgentMaxTokens.clear();
   observedModelMaxTokens.clear();
   invalidateAllCaches();
+  contextInspectorEpoch += 1;
+  const pendingInspector = contextInspectorMod ? null : contextInspectorPromise;
+  contextInspectorMod = null;
+  contextInspectorPromise = null;
+  if (pendingInspector) {
+    void pendingInspector.then((mod) => mod.clearInspectorCache()).catch(() => {});
+  }
 }
 
 function positiveInt(val: unknown): number | null {
@@ -496,7 +570,7 @@ export function invalidateAllCaches(): void {
   invalidateAntigravityPathCaches();
   invalidateClaudePathCaches();
   invalidateCodexPathCaches();
-  clearInspectorCache();
+  contextInspectorMod?.clearInspectorCache();
 }
 
 export function evictAgentTelemetryState(
@@ -526,7 +600,7 @@ export function evictAgentTelemetryState(
   evictAntigravityAgentCache(agentId);
   evictClaudeAgentCache(agentId);
   evictCodexAgentCache(agentId);
-  evictInspectorCache(agentId);
+  contextInspectorMod?.evictInspectorCache(agentId);
 }
 
 function extractPersistenceIds(agent: Record<string, unknown>): {
@@ -659,13 +733,17 @@ export async function getAgentTelemetry(
       forceRefresh,
       allowProviderUsageQuery: opts.allowQuotaFetch === true,
     }),
-    getTodayAndMonthSummary({
-      forceRefresh: opts.allowRecentDiscovery === true && forceRefresh,
-      forceActiveFileRefresh: forceRefresh,
-      isActiveTurn: status === "running" || isTurnActive(agentId),
-      activeFile: parsed ? { provider, path: parsed.logPath } : null,
-      allowRecentDiscovery: opts.allowRecentDiscovery === true,
-    }).catch(() => ({
+    loadGlobalAnalytics()
+      .then((mod) =>
+        mod.getTodayAndMonthSummary({
+          forceRefresh: opts.allowRecentDiscovery === true && forceRefresh,
+          forceActiveFileRefresh: forceRefresh,
+          isActiveTurn: status === "running" || isTurnActive(agentId),
+          activeFile: parsed ? { provider, path: parsed.logPath } : null,
+          allowRecentDiscovery: opts.allowRecentDiscovery === true,
+        }),
+      )
+      .catch(() => ({
       dateKey: "",
       computedAtMs: 0,
       todayCostUsd: 0,
@@ -1020,6 +1098,7 @@ export async function getAgentContextInspector(
   const fallbackUsedTokens =
     cachedTel?.context.usedTokens ?? positiveInt(lastUsage?.contextWindowUsedTokens) ?? 0;
 
+  const { buildContextInspectorForAgent } = await loadContextInspector();
   return buildContextInspectorForAgent({
     agentId,
     provider,
@@ -1045,6 +1124,7 @@ export async function getAgentContextItemPreview(input: {
   byteLength: number;
   filePath?: string | null;
 }) {
+  const { readContextItemPreview } = await loadContextInspector();
   return readContextItemPreview(input);
 }
 

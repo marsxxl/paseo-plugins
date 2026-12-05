@@ -10,6 +10,6 @@
   },
   "media": [],
   "requirements": {
-    "paseo": ">=0.17.6"
+    "paseo": ">=0.19.0"
   }
 }

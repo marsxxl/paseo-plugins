@@ -8,7 +8,6 @@ import { SegmentedBar } from "./charts.js";
 import { ACCENT, getTypeScale, ProviderDotLabel, TABULAR_NUMS, TactileButton } from "./design.js";
 import { formatCountdown, formatPct } from "./format.js";
 import { getStrings } from "./i18n.js";
-import { PopoverGuard } from "./popover-guard.js";
 import type { GlobalDashboardOpener } from "./speed-popover.js";
 import { useAgentTelemetry, useDashboardPreferences } from "./use-telemetry.js";
 
@@ -270,16 +269,14 @@ export function createQuotaPopover(openGlobalDashboard: GlobalDashboardOpener) {
   return function QuotaPopover(props: PluginButtonContentProps) {
     if (props.context !== "agent") return null;
     return (
-      <PopoverGuard>
-        <QuotaPopoverBody
-          agentId={props.agentId}
-          workspaceId={props.workspaceId}
-          theme={props.theme}
-          compact={props.layout.compact}
-          close={props.close}
-          openGlobalDashboard={openGlobalDashboard}
-        />
-      </PopoverGuard>
+      <QuotaPopoverBody
+        agentId={props.agentId}
+        workspaceId={props.workspaceId}
+        theme={props.theme}
+        compact={props.layout.compact}
+        close={props.close}
+        openGlobalDashboard={openGlobalDashboard}
+      />
     );
   };
 }

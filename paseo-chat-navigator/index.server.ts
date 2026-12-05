@@ -10,12 +10,35 @@ import {
   type ChatNavigatorSettingsValues,
 } from "./shared/contracts";
 import { BookmarksService } from "./server/bookmarks-service";
-import { SearchService } from "./server/search-service";
+import type { SearchService } from "./server/search-service";
 
 export default function contribute(server: PluginServerContext) {
   const settingsHandle = server.registerSettings(chatNavigatorSettings);
   const bookmarksService = new BookmarksService();
-  const searchService = new SearchService();
+  let searchService: SearchService | null = null;
+  let searchServiceLoading: Promise<SearchService> | null = null;
+  let disposed = false;
+
+  const getSearchService = async (): Promise<SearchService> => {
+    if (searchService) return searchService;
+    if (!searchServiceLoading) {
+      searchServiceLoading = import("./server/search-service")
+        .then(({ SearchService: SearchServiceCtor }) => {
+          const instance = new SearchServiceCtor();
+          if (disposed) {
+            instance.dispose();
+            throw new Error("Plugin disposed");
+          }
+          searchService = instance;
+          return instance;
+        })
+        .catch((err) => {
+          searchServiceLoading = null;
+          throw err;
+        });
+    }
+    return searchServiceLoading;
+  };
 
   let currentSettings: ChatNavigatorSettingsValues = DEFAULT_CHAT_NAVIGATOR_SETTINGS;
   let hasLiveSettingsUpdate = false;
@@ -44,12 +67,15 @@ export default function contribute(server: PluginServerContext) {
   server.handle(deleteBookmarkRpc, async (input) => bookmarksService.delete(input));
 
   server.handle(searchHistoryRpc, async (input, { paseo }) => {
-    await settingsReady;
-    return searchService.search(input, paseo, currentSettings);
+    const [, svc] = await Promise.all([settingsReady, getSearchService()]);
+    return svc.search(input, paseo, currentSettings);
   });
 
   return () => {
+    disposed = true;
     unsubSettings();
-    searchService.dispose();
+    searchService?.dispose();
+    searchService = null;
+    searchServiceLoading = null;
   };
 }

@@ -16,7 +16,6 @@ import {
 import { formatCompactTokens, formatMoney, formatPct } from "./format.js";
 import { getStrings } from "./i18n.js";
 import { TOKEN_DB_ICON } from "./icons.js";
-import { PopoverGuard } from "./popover-guard.js";
 import type { GlobalDashboardOpener } from "./speed-popover.js";
 import { useAgentTelemetry, useDashboardPreferences } from "./use-telemetry.js";
 
@@ -502,16 +501,14 @@ export function createTokenPopover(openGlobalDashboard: GlobalDashboardOpener) {
   return function TokenPopover(props: PluginButtonContentProps) {
     if (props.context !== "agent") return null;
     return (
-      <PopoverGuard>
-        <TokenPopoverBody
-          agentId={props.agentId}
-          workspaceId={props.workspaceId}
-          theme={props.theme}
-          compact={props.layout.compact}
-          close={props.close}
-          openGlobalDashboard={openGlobalDashboard}
-        />
-      </PopoverGuard>
+      <TokenPopoverBody
+        agentId={props.agentId}
+        workspaceId={props.workspaceId}
+        theme={props.theme}
+        compact={props.layout.compact}
+        close={props.close}
+        openGlobalDashboard={openGlobalDashboard}
+      />
     );
   };
 }

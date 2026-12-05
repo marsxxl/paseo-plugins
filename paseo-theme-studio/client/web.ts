@@ -922,11 +922,7 @@ export function openNativeColorPicker(
 // Font Centering, Pointer Focus Ring & Window Frame
 // ---------------------------------------------------------------------------
 
-export interface ChromeRailProvider {
-  id: string;
-  label: string;
-  status: "ready" | "loading" | "error" | "unavailable";
-  iconSvg?: string;
+export interface ChromeProviderModels {
   models: Array<{
     label: string;
     thinking: Array<{ label: string; description?: string; isDefault: boolean }>;
@@ -947,55 +943,13 @@ export interface ChromeEngineConfig {
   locale: ResolvedLocale;
 }
 
-const filledSvg = (viewBox: string, body: string) =>
-  `<svg viewBox="${viewBox}" fill="currentColor">${body}</svg>`;
-
-const PROVIDER_ICONS: Record<string, string> = {
-  claude: filledSvg(
-    "0 0 24 24",
-    '<path fill-rule="evenodd" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/>',
-  ),
-  codex: filledSvg(
-    "0 0 24 24",
-    '<path fill-rule="evenodd" d="M21.55 10.004a5.416 5.416 0 00-.478-4.501c-1.217-2.09-3.662-3.166-6.05-2.66A5.59 5.59 0 0010.831 1C8.39.995 6.224 2.546 5.473 4.838A5.553 5.553 0 001.76 7.496a5.487 5.487 0 00.691 6.5 5.416 5.416 0 00.477 4.502c1.217 2.09 3.662 3.165 6.05 2.66A5.586 5.586 0 0013.168 23c2.443.006 4.61-1.546 5.361-3.84a5.553 5.553 0 003.715-2.66 5.488 5.488 0 00-.693-6.497v.001zm-8.381 11.558a4.199 4.199 0 01-2.675-.954c.034-.018.093-.05.132-.074l4.44-2.53a.71.71 0 00.364-.623v-6.176l1.877 1.069c.02.01.033.029.036.05v5.115c-.003 2.274-1.87 4.118-4.174 4.123zM4.192 17.78a4.059 4.059 0 01-.498-2.763c.032.02.09.055.131.078l4.44 2.53c.225.13.504.13.73 0l5.42-3.088v2.138a.068.068 0 01-.027.057L9.9 19.288c-1.999 1.136-4.552.46-5.707-1.51h-.001zM3.023 8.216A4.15 4.15 0 015.198 6.41l-.002.151v5.06a.711.711 0 00.364.624l5.42 3.087-1.876 1.07a.067.067 0 01-.063.005l-4.489-2.559c-1.995-1.14-2.679-3.658-1.53-5.63h.001zm15.417 3.54l-5.42-3.088L14.896 7.6a.067.067 0 01.063-.006l4.489 2.557c1.998 1.14 2.683 3.662 1.529 5.633a4.163 4.163 0 01-2.174 1.807V12.38a.71.71 0 00-.363-.623zm1.867-2.773a6.04 6.04 0 00-.132-.078l-4.44-2.53a.731.731 0 00-.729 0l-5.42 3.088V7.325a.068.068 0 01.027-.057L14.1 4.713c2-1.137 4.555-.46 5.707 1.513.487.833.664 1.809.499 2.757h.001zm-11.741 3.81l-1.877-1.068a.065.065 0 01-.036-.051V6.559c.001-2.277 1.873-4.122 4.181-4.12.976 0 1.92.338 2.671.954-.034.018-.092.05-.131.073l-4.44 2.53a.71.71 0 00-.365.623l-.003 6.173v.002zm1.02-2.168L12 9.25l2.414 1.375v2.75L12 14.75l-2.415-1.375v-2.75z"/>',
-  ),
-  copilot: filledSvg(
-    "0 0 512 416",
-    '<path d="M181.33 266.143c0-11.497 9.32-20.818 20.818-20.818 11.498 0 20.819 9.321 20.819 20.818v38.373c0 11.497-9.321 20.818-20.819 20.818-11.497 0-20.818-9.32-20.818-20.818v-38.373zM308.807 245.325c-11.477 0-20.798 9.321-20.798 20.818v38.373c0 11.497 9.32 20.818 20.798 20.818 11.497 0 20.818-9.32 20.818-20.818v-38.373c0-11.497-9.32-20.818-20.818-20.818z"/><path d="M512.002 246.393v57.384c-.02 7.411-3.696 14.638-9.67 19.011C431.767 374.444 344.695 416 256 416c-98.138 0-196.379-56.542-246.33-93.21-5.975-4.374-9.65-11.6-9.671-19.012v-57.384a35.347 35.347 0 016.857-20.922l15.583-21.085c8.336-11.312 20.757-14.31 33.980-14.31 4.988-56.953 16.794-97.604 45.024-127.354C155.194 5.770 226.560 0 256 0c29.441 0 100.807 5.770 154.557 62.722 28.190 29.750 40.036 70.401 45.025 127.354 13.263 0 25.602 2.936 33.958 14.310l15.583 21.127c4.476 6.077 6.878 13.345 6.878 20.880zm-97.666-26.075c-.677-13.058-11.292-18.19-22.338-21.824-11.64 7.309-25.848 10.183-39.46 10.183-14.454 0-41.432-3.47-63.872-25.869-5.667-5.625-9.527-14.454-12.155-24.247a212.902 212.902 0 00-20.469-1.088c-6.098 0-13.099.349-20.551 1.088-2.628 9.793-6.509 18.622-12.155 24.247-22.4 22.4-49.418 25.87-63.872 25.87-13.612 0-27.86-2.855-39.501-10.184-11.005 3.613-21.558 8.828-22.277 21.824-1.17 24.555-1.272 49.11-1.375 73.645-.041 12.318-.082 24.658-.288 36.976.062 7.166 4.374 13.818 10.882 16.774 52.97 24.124 103.045 36.278 149.137 36.278 46.01 0 96.085-12.154 149.014-36.278 6.508-2.956 10.84-9.608 10.881-16.774.637-36.832.124-73.809-1.642-110.62h.041zM107.521 168.97c8.643 8.623 24.966 14.392 42.56 14.392 13.448 0 39.03-2.874 60.156-24.329 9.28-8.951 15.05-31.35 14.413-54.079-.657-18.231-5.769-33.28-13.448-39.665-8.315-7.371-27.203-10.574-48.33-8.644-22.399 2.238-41.267 9.588-50.875 19.833-20.798 22.728-16.323 80.317-4.476 92.492zm130.556-56.008c.637 3.51.965 7.35 1.273 11.517 0 2.875 0 5.77-.308 8.952 6.406-.636 11.847-.636 16.959-.636s10.553 0 16.959.636c-.329-3.182-.329-6.077-.329-8.952.329-4.167.657-8.007 1.294-11.517-6.735-.637-12.812-.965-17.924-.965s-11.21.328-17.924.965zm49.275-8.008c-.637 22.728 5.133 45.128 14.413 54.08 21.105 21.454 46.708 24.328 60.155 24.328 17.596 0 33.918-5.769 42.561-14.392 11.847-12.175 16.322-69.764-4.476-92.492-9.608-10.245-28.476-17.595-50.875-19.833-21.127-1.93-40.015 1.273-48.33 8.644-7.679 6.385-12.791 21.434-13.448 39.665z"/>',
-  ),
-  opencode: filledSvg(
-    "96 64 288 384",
-    '<path d="M320 224V352H192V224H320Z" opacity="0.4"/><path fill-rule="evenodd" clip-rule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z"/>',
-  ),
-  pi: filledSvg(
-    "100 100 600 600",
-    '<path fill-rule="evenodd" d="M165.29 165.29 H517.36 V400 H400 V517.36 H282.65 V634.72 H165.29 Z M282.65 282.65 V400 H400 V282.65 Z"/><path d="M517.36 400 H634.72 V634.72 H517.36 Z"/>',
-  ),
-  omp: filledSvg("4 4 56 56", '<path d="M10 14h44v9H43v33h-9V23h-9v22h-9V23H10z"/>'),
-};
-
-const strokeSvg = (paths: string) =>
-  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
-const BOT_ICON = strokeSvg(
-  '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
-);
-const BOOKMARK_ICON = strokeSvg('<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>');
-const LOADER_ICON = strokeSvg('<path d="M21 12a9 9 0 1 1-6.219-8.56"/>');
-const ALERT_ICON = strokeSvg(
-  '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
-);
-
 const MONO_FALLBACK = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const CLEAR_BG = "rgba(0, 0, 0, 0)";
 const POP_SEL = '[data-testid="combobox-desktop-container"]';
-const MODEL_POP_SEL = `${POP_SEL}[${TS_PICKER_ATTR}="models"]`;
 const PROJECT_TRIGGER_SEL = '[data-testid="new-workspace-project-picker-trigger"]';
 const PROJECT_SEARCH_PLACEHOLDER_RE = /search\s+projects|搜索项目|搜索\s*project/i;
 const SHORTCUT_KEYCAP_CHAR_RE = /[⌘⌥⇧⌃⏎⌫⎋]/;
-const MODEL_ROW_SEL = '[data-testid^="model-row-"]';
-const PICKER_ROW_SEL = `:is([data-combobox-option-index] > button, ${MODEL_ROW_SEL})`;
-const BACK_SEL = '[data-testid="sheet-header-back"]';
-const SETTINGS_BTN_SEL = '[data-testid^="selector-header-settings-"]';
+const PICKER_ROW_SEL = '[data-combobox-option-index] > button';
 const CHIPS_SEL =
   '[data-testid="combined-model-selector"], [data-testid="agent-thinking-selector"], [data-testid="mode-control"]';
 const PILL_EXCLUDE_ANCESTOR_SEL =
@@ -1113,7 +1067,6 @@ const PICKER_TS_ATTRS = [
   "data-ts-project-row",
   "data-ts-picked",
   "data-ts-described",
-  "data-ts-count",
 ] as const;
 const WINDOW_TS_ATTRS = [
   TS_WIN_ATTR,
@@ -1416,22 +1369,6 @@ function promoteSoleBadgeSlot(badge: WebElement, row: WebElement): WebElement {
   return slot;
 }
 
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] ?? ch);
-}
-
-function safeInlineSvg(svg?: string): string | undefined {
-  return svg &&
-    /^<svg[\s>]/.test(svg) &&
-    !/<(?:script|foreignObject|iframe)(?:[\s/>]|$)|\son\w+\s*=|javascript\s*:/i.test(svg)
-    ? svg
-    : undefined;
-}
-
-function iconForProvider(p: ChromeRailProvider): string {
-  return PROVIDER_ICONS[p.id] ?? safeInlineSvg(p.iconSvg) ?? BOT_ICON;
-}
-
 function withinRoots(roots: WebElement[], selector: string): WebElement[] {
   const out: WebElement[] = [];
   for (const root of roots) {
@@ -1631,7 +1568,6 @@ const SURFACE_PARTS: Array<[string, (el: WebElement) => WebElement | null | unde
     "menu",
   ],
   [BG_PANEL_SEL, (el) => el, "menu"],
-  [`${MODEL_ROW_SEL} > div > div:nth-child(2)`, (el) => el, "model-text"],
   // Universal Paseo dialogs + Add Project & Usage modal internal sections/controls
   [DIALOG_SEL, (el) => el, "dialog"],
   [
@@ -1727,7 +1663,7 @@ const WINDOW_PARTS: Array<[string, (el: WebElement) => WebElement | null | undef
 
 export interface ThemeChromeController {
   updateConfig(config: ChromeEngineConfig): void;
-  setProviders(providers: ChromeRailProvider[]): void;
+  setProviders(providers: ChromeProviderModels[]): void;
   dispose(): void;
 }
 
@@ -1795,7 +1731,7 @@ function isSameChromeConfig(a: ChromeEngineConfig, b: ChromeEngineConfig): boole
 
 export interface ThemeChromeOptions {
   onThemeChange?: () => void;
-  onNeedLegacyProviders?: () => void;
+  onNeedThinkingProviders?: () => void;
 }
 
 export function installThemeChromeEngine(
@@ -1817,8 +1753,8 @@ export function installThemeChromeEngine(
   }
 
   let config: ChromeEngineConfig = { ...initialConfig };
-  let railProviders: ChromeRailProvider[] = [];
-  let legacyProvidersRequested = false;
+  let providerModels: ChromeProviderModels[] = [];
+  let thinkingProvidersRequested = false;
   let disposed = false;
   const startedAt = Date.now();
   let preseededPluginThemeId: string | null = null;
@@ -1826,10 +1762,10 @@ export function installThemeChromeEngine(
   let initVarsFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let themeSyncMicrotaskQueued = false;
 
-  const ensureLegacyProviders = () => {
-    if (legacyProvidersRequested || disposed) return;
-    legacyProvidersRequested = true;
-    options?.onNeedLegacyProviders?.();
+  const ensureThinkingProviders = () => {
+    if (thinkingProvidersRequested || disposed) return;
+    thinkingProvidersRequested = true;
+    options?.onNeedThinkingProviders?.();
   };
 
   const enqueueMicrotask = (cb: () => void) => {
@@ -1840,27 +1776,21 @@ export function installThemeChromeEngine(
     }
   };
 
-  const railHtmlMap = new WeakMap<WebElement, string>();
-  const scrolledPops = new WeakSet<WebElement>();
   let checkedSettings = new WeakSet<WebElement>();
   let walkedPanels = new WeakSet<WebElement>();
   const slashObservers = new Map<
     WebElement,
     { observer: WebResizeObserver; timer?: ReturnType<typeof setTimeout>; frame?: number | null }
   >();
-  const popListenerCleanups = new Map<WebElement, () => void>();
-  const seenComposerChips = new WeakMap<WebElement, { model: string; thinking: string }>();
 
   let clickedThinking: { chip: WebElement; at: number } | undefined;
   let openedChip: WebElement | undefined;
-  let pickedModelAt = 0;
   let clickedModeAt = 0;
   let clickedProjectAt = 0;
   let clickedPillAt = 0;
   let lastWindowStyle: WindowStyle | null = null;
   let lastThemeColorSig = "";
   let lastUiFontFamily = readHostAppearance().uiFontFamily;
-  let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let flushFrameId: number | null = null;
   let themeSyncFrameId: number | null = null;
   let domObserver: WebMutationObserver | null = null;
@@ -1907,33 +1837,7 @@ export function installThemeChromeEngine(
     trackedFrames.delete(id);
   };
 
-  const copyTextFor = (
-    key: "profiles" | "default" | "newChatsOnly",
-    arg?: Record<string, string | number>,
-  ): string => {
-    const zh = config.locale === "zh";
-    if (key === "profiles") return zh ? "配置文件" : "Profiles";
-    if (key === "default") return zh ? "默认" : "Default";
-    if (key === "newChatsOnly") return zh ? "仅新对话可切换" : "New chats only";
-    return String(arg ?? "");
-  };
-
-  const formatModelCount = (count: number): string =>
-    config.locale === "zh"
-      ? `${count} 个模型`
-      : count === 1
-        ? "1 model"
-        : `${count} models`;
-
-  const formatProviderLocked = (provider: string, target: string): string =>
-    config.locale === "zh"
-      ? `当前对话固定使用 ${provider}，新建对话后可切换到 ${target}。`
-      : `This chat stays on ${provider}. Start a new chat to use ${target}.`;
-
-  const formatThinkingFallback = (before: string, model: string, now: string): string =>
-    config.locale === "zh"
-      ? `${model} 不支持「${before}」，已切换为「${now}」`
-      : `${model} has no ${before} level; switched to ${now}`;
+  const defaultBadgeText = (): string => (config.locale === "zh" ? "默认" : "Default");
 
   const applyThemeVarsToRoot = (host: HostAppearanceSnapshot, entry: CachedThemeVarsEntry) => {
     const rootStyle = doc.documentElement.style;
@@ -2093,7 +1997,7 @@ export function installThemeChromeEngine(
     elemProto.animate = patchedAnimateFn;
   }
 
-  // 3. Helper functions for Model / Thinking / Mode Pickers.
+  // 3. Helper functions for Thinking / Mode / Project Pickers.
   const normLevel = (s: string) =>
     s
       .toLowerCase()
@@ -2103,16 +2007,8 @@ export function installThemeChromeEngine(
   const chipText = (scope: WebElement, testId: string) =>
     scope.querySelector(`[data-testid="${testId}"]`)?.textContent?.trim() ?? "";
 
-  const thinkingChipText = (scope: WebElement) => {
-    const aria = scope
-      .querySelector('[data-testid="agent-thinking-selector"]')
-      ?.getAttribute("aria-label");
-    const match = aria ? /\((.+)\)$/.exec(aria) : null;
-    return match?.[1] ?? chipText(scope, "agent-thinking-selector");
-  };
-
   const findModel = (label: string, thinkingCount?: number) => {
-    const named = railProviders.flatMap((p) => p.models).filter((m) => m.label === label);
+    const named = providerModels.flatMap((p) => p.models).filter((m) => m.label === label);
     return (
       named.find((m) => thinkingCount === undefined || m.thinking.length === thinkingCount) ??
       named[0]
@@ -2125,249 +2021,17 @@ export function installThemeChromeEngine(
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
       if (!row) continue;
-      const picked = row.matches(MODEL_ROW_SEL)
-        ? row.getAttribute("aria-selected") === "true"
-        : isProjects
-          ? row.getAttribute("aria-selected") === "true" ||
-            (row.hasAttribute("data-ts-project-row") &&
-              (row.children.length > 2 || Boolean(row.querySelector("svg"))))
-          : row.children.length > 2;
+      const picked = isProjects
+        ? row.getAttribute("aria-selected") === "true" ||
+          (row.hasAttribute("data-ts-project-row") &&
+            (row.children.length > 2 || Boolean(row.querySelector("svg"))))
+        : row.children.length > 2;
       toggleBoolAttr(row, "data-ts-picked", picked);
     }
   };
 
-  const cleanupProviderRailListeners = (onlyDisconnected = false) => {
-    for (const [pop, remove] of Array.from(popListenerCleanups.entries())) {
-      if (onlyDisconnected && pop.isConnected !== false) continue;
-      remove();
-      popListenerCleanups.delete(pop);
-    }
-  };
-
-  const wireProviderRail = (pop: WebElement, rail: WebElement) => {
-    cleanupProviderRailListeners(true);
-    popListenerCleanups.get(pop)?.();
-    popListenerCleanups.delete(pop);
-
-    const tip = doc.createElement("div");
-    tip.setAttribute("data-ts-tip", "");
-    tip.setAttribute("data-ts-ignore", "");
-    pop.appendChild(tip);
-
-    const itemOf = (target: unknown) =>
-      (target as WebElement | null)?.closest?.("[data-ts-provider]") ?? null;
-
-    rail.addEventListener("click", (event) => {
-      const item = itemOf(event.target);
-      if (
-        !item ||
-        item.getAttribute("aria-disabled") === "true" ||
-        item.getAttribute("aria-current") === "true"
-      ) {
-        return;
-      }
-      const id = item.getAttribute("data-ts-provider");
-      if (!id) return;
-      pop.querySelector(BACK_SEL)?.click();
-      if (id === "profiles") return;
-      let tries = 0;
-      const openProvider = () => {
-        if (disposed || pop.isConnected === false) return;
-        const row = pop.querySelector(`[data-testid="model-provider-${id}"]`);
-        if (row) {
-          row.click();
-        } else if (tries < 30) {
-          tries += 1;
-          scheduleFrame(openProvider);
-        }
-      };
-      openProvider();
-    });
-
-    rail.addEventListener("mouseover", (event) => {
-      const item = itemOf(event.target);
-      if (!item || item.getAttribute("aria-disabled") !== "true") {
-        tip.style.setProperty("display", "none");
-        return;
-      }
-      const curId = pop
-        .querySelector('[data-ts-provider][aria-current="true"]')
-        ?.getAttribute("data-ts-provider");
-      const curProvider = railProviders.find((p) => p.id === curId);
-      const targetName = item.textContent?.trim() ?? "";
-      tip.innerHTML = `<b>${escapeHtml(copyTextFor("newChatsOnly"))}</b>${escapeHtml(
-        formatProviderLocked(curProvider?.label ?? "this provider", targetName),
-      )}`;
-      const box = pop.getBoundingClientRect();
-      const at = item.getBoundingClientRect();
-      tip.style.setProperty("left", `${Math.max(8, at.right - box.left - 24)}px`);
-      tip.style.setProperty("top", `${at.bottom - box.top + 4}px`);
-      tip.style.setProperty("display", "block");
-    });
-
-    rail.addEventListener("mouseleave", () => {
-      tip.style.setProperty("display", "none");
-    });
-
-    const onPopMouseOver = (event: WebEvent) => {
-      if (disposed || !config.enhancedPickers || tip.isConnected === false) return;
-      const target = event.target as WebElement | null;
-      const row = target?.closest?.(MODEL_ROW_SEL);
-      if (!row && target?.closest?.("[data-ts-rail]")) return;
-      const textWrap = row?.querySelector('[data-ts-part="model-text"]');
-      const parts = textWrap ? Array.from(textWrap.children) : [];
-      if (!row || !parts.some((el) => el.scrollWidth > el.clientWidth)) {
-        tip.style.setProperty("display", "none");
-        return;
-      }
-      const [name = "", desc = ""] = parts.map((el) => el.textContent ?? "");
-      tip.innerHTML = `<b>${escapeHtml(name)}</b>${escapeHtml(desc)}`;
-      const box = pop.getBoundingClientRect();
-      const at = row.getBoundingClientRect();
-      tip.style.setProperty("left", `${at.left - box.left + 8}px`);
-      tip.style.setProperty("display", "block");
-      const tipH = tip.getBoundingClientRect().height;
-      const fitsBelow = at.bottom + 4 + tipH <= box.bottom;
-      tip.style.setProperty(
-        "top",
-        `${fitsBelow ? at.bottom - box.top + 4 : at.top - box.top - 4 - tipH}px`,
-      );
-    };
-
-    const onPopMouseLeave = () => {
-      tip.style.setProperty("display", "none");
-    };
-
-    pop.addEventListener("mouseover", onPopMouseOver);
-    pop.addEventListener("mouseleave", onPopMouseLeave);
-    popListenerCleanups.set(pop, () => {
-      pop.removeEventListener("mouseover", onPopMouseOver);
-      pop.removeEventListener("mouseleave", onPopMouseLeave);
-    });
-  };
-
-  const decorateModelPopover = (pop: WebElement) => {
-    const currentProvider = pop
-      .querySelector(SETTINGS_BTN_SEL)
-      ?.getAttribute("data-testid")
-      ?.slice("selector-header-settings-".length);
-    const canSwitchProvider = Boolean(
-      pop.querySelector(`${BACK_SEL}, [data-testid="compact-provider-list"]`),
-    );
-
-    const topChildren = Array.from(pop.firstElementChild?.children ?? []);
-    for (const el of topChildren) {
-      setAttrIfDiff(el, "data-ts-part", el.querySelector("input") ? "search" : "header");
-    }
-    for (const el of Array.from(pop.querySelectorAll('[data-ts-part="header"] > div'))) {
-      if (el.querySelector(":scope > svg")) setAttrIfDiff(el, "data-ts-part", "icon");
-    }
-    for (const el of Array.from(pop.querySelectorAll('[data-testid^="model-provider-"]'))) {
-      const listWrap = el.parentElement?.parentElement?.parentElement;
-      if (listWrap) setAttrIfDiff(listWrap, "data-ts-part", "providers");
-    }
-    const modelRows = Array.from(pop.querySelectorAll(MODEL_ROW_SEL));
-    for (const row of modelRows) {
-      if (row.parentElement) setAttrIfDiff(row.parentElement, "data-ts-part", "rows");
-    }
-    const listChild = pop.children[1]?.firstElementChild;
-    if (listChild) setAttrIfDiff(listChild, "data-ts-part", "model-list");
-
-    // Provider title + model count badge
-    let titleEl = pop.querySelector(SETTINGS_BTN_SEL);
-    while (titleEl && titleEl.parentElement?.getAttribute("data-ts-part") !== "header") {
-      titleEl = titleEl.parentElement;
-    }
-    titleEl = titleEl?.previousElementSibling ?? null;
-    if (titleEl) {
-      setAttrIfDiff(titleEl, "data-ts-part", "title");
-      const searchVal = (pop.querySelector("input")?.value ?? "").trim();
-      if (modelRows.length > 0 && !searchVal) {
-        setAttrIfDiff(titleEl, "data-ts-count", formatModelCount(modelRows.length));
-      } else if (titleEl.hasAttribute("data-ts-count")) {
-        titleEl.removeAttribute("data-ts-count");
-      }
-    }
-
-    // Trim redundant "<Model Name> · " prefix in descriptions
-    for (const textWrap of Array.from(
-      pop.querySelectorAll(`${MODEL_ROW_SEL} > div > div:nth-child(2)`),
-    )) {
-      const [nameEl, descEl] = Array.from(textWrap.children);
-      const firstNode = descEl?.firstChild;
-      const prefix = `${nameEl?.textContent ?? ""} · `;
-      if (firstNode?.nodeValue?.startsWith(prefix)) {
-        firstNode.nodeValue = firstNode.nodeValue.slice(prefix.length);
-      }
-    }
-
-    // Inject / update left provider rail
-    let rail = Array.from(pop.children).find((el) => el.hasAttribute("data-ts-rail"));
-    const opening = !rail;
-    if (!rail) {
-      rail = doc.createElement("div");
-      rail.setAttribute("data-ts-rail", "");
-      rail.setAttribute("data-ts-ignore", "");
-      const inputEl = pop.querySelector("input");
-      if (inputEl) {
-        rail.style.setProperty("font-family", getComputedStyle(inputEl).fontFamily);
-      }
-      wireProviderRail(pop, rail);
-      pop.appendChild(rail);
-    }
-
-    const renderBtn = (id: string, label: string, icon: string, statusHtml = "") => {
-      const isCurrent = id === (currentProvider ?? "profiles");
-      const disabledAttr = !canSwitchProvider && id !== currentProvider ? ' aria-disabled="true"' : "";
-      return `<button type="button" data-ts-provider="${escapeHtml(id)}" aria-current="${isCurrent}"${disabledAttr}><span data-ts-icon>${icon}</span><span data-ts-label title="${escapeHtml(label)}">${escapeHtml(label)}</span>${statusHtml}</button>`;
-    };
-
-    const statusBadge = (p: ChromeRailProvider) =>
-      p.status === "loading"
-        ? `<span data-ts-icon data-ts-status="loading">${LOADER_ICON}</span>`
-        : p.status === "error" || p.status === "unavailable"
-          ? `<span data-ts-icon data-ts-status="error">${ALERT_ICON}</span>`
-          : "";
-
-    const html = [
-      canSwitchProvider ? `${renderBtn("profiles", copyTextFor("profiles"), BOOKMARK_ICON)}<hr>` : "",
-      ...railProviders.map((p) => renderBtn(p.id, p.label, iconForProvider(p), statusBadge(p))),
-    ].join("");
-
-    if (railHtmlMap.get(rail) !== html) {
-      rail.innerHTML = html;
-      railHtmlMap.set(rail, html);
-    }
-
-    if (opening) {
-      const activeBtn = rail.querySelector('[aria-current="true"]');
-      if (activeBtn) {
-        const offset = activeBtn.getBoundingClientRect().top - rail.getBoundingClientRect().top;
-        if (offset > rail.getBoundingClientRect().height - 36) {
-          rail.scrollTop += offset - 120;
-        }
-      }
-    }
-
-    // Auto-scroll active model into view once when opening
-    if (!scrolledPops.has(pop)) {
-      const pickedRow = modelRows.find((r) => Boolean(r.querySelector(":scope > div > div:last-child svg")));
-      if (pickedRow) {
-        scrolledPops.add(pop);
-        scheduleFrame(() => {
-          if (disposed || pop.isConnected === false) return;
-          const list = pop.querySelector('[data-ts-part="model-list"]');
-          if (!list) return;
-          const at = pickedRow.getBoundingClientRect().top - list.getBoundingClientRect().top;
-          if (at > list.clientHeight - 36) {
-            list.scrollTop += at - list.clientHeight / 2;
-          }
-        });
-      }
-    }
-  };
-
   const decorateThinkingPopover = (pop: WebElement, chip: WebElement) => {
+    ensureThinkingProviders();
     const composer = chip.closest('[data-testid="message-input-root"]') ?? doc.documentElement;
     const labels = Array.from(pop.querySelectorAll("button > div:nth-child(2)"));
     const model = findModel(chipText(composer, "combined-model-selector"), labels.length);
@@ -2393,7 +2057,7 @@ export function installThemeChromeEngine(
         const badge = doc.createElement("span");
         badge.setAttribute("data-ts-default", "");
         badge.setAttribute("data-ts-ignore", "");
-        badge.textContent = copyTextFor("default");
+        badge.textContent = defaultBadgeText();
         el.appendChild(badge);
       }
       if (opt.description) {
@@ -2492,15 +2156,11 @@ export function installThemeChromeEngine(
     for (const pop of pops) {
       if (pop.querySelector('[data-testid="model-picker"]')) {
         // Paseo v0.18.2+ ships a native two-pane DesktopModelPicker inside combobox-desktop-container.
-        // Mark it explicitly so neither legacy dual-column DOM injection nor generic MENU_PICKER CSS interferes.
+        // Mark it explicitly so generic MENU_PICKER CSS does not interfere.
         setAttrIfDiff(pop, TS_PICKER_ATTR, "models-native");
         continue;
       }
-      if (pop.querySelector('[data-testid="compact-model-list"], [data-testid="compact-provider-list"]')) {
-        ensureLegacyProviders();
-        setAttrIfDiff(pop, TS_PICKER_ATTR, "models");
-        decorateModelPopover(pop);
-      } else if (pop.getAttribute(TS_PICKER_ATTR) === "projects") {
+      if (pop.getAttribute(TS_PICKER_ATTR) === "projects") {
         decorateProjectPopover(pop);
       } else if (clickedThinking && Date.now() - clickedThinking.at < 2000) {
         decorateThinkingPopover(pop, clickedThinking.chip);
@@ -2513,53 +2173,6 @@ export function installThemeChromeEngine(
       if (pop.hasAttribute(TS_PICKER_ATTR)) {
         markPickedRows(pop);
       }
-    }
-  };
-
-  const snapshotComposerChips = () => {
-    if (!config.enhancedPickers) return;
-    for (const composer of Array.from(doc.querySelectorAll('[data-testid="message-input-root"]'))) {
-      seenComposerChips.set(composer, {
-        model: chipText(composer, "combined-model-selector"),
-        thinking: composer.querySelector('[data-testid="agent-thinking-selector"]')
-          ? thinkingChipText(composer)
-          : "",
-      });
-    }
-  };
-
-  const checkThinkingFallback = () => {
-    if (!config.enhancedPickers) return;
-    for (const composer of Array.from(doc.querySelectorAll('[data-testid="message-input-root"]'))) {
-      const now = {
-        model: chipText(composer, "combined-model-selector"),
-        thinking: composer.querySelector('[data-testid="agent-thinking-selector"]')
-          ? thinkingChipText(composer)
-          : "",
-      };
-      const before = seenComposerChips.get(composer);
-      seenComposerChips.set(composer, now);
-      if (
-        !before ||
-        before.model === now.model ||
-        !before.thinking ||
-        !now.thinking ||
-        before.thinking === now.thinking
-      ) {
-        continue;
-      }
-      if (Date.now() - pickedModelAt > 3000) continue;
-      const model = findModel(now.model);
-      if (!model || model.thinking.some((t) => normLevel(t.label) === normLevel(before.thinking))) {
-        continue;
-      }
-      composer.querySelector("[data-ts-hint]")?.remove();
-      const hint = doc.createElement("div");
-      hint.setAttribute("data-ts-hint", "");
-      hint.setAttribute("data-ts-ignore", "");
-      hint.textContent = formatThinkingFallback(before.thinking, now.model, now.thinking);
-      composer.appendChild(hint);
-      scheduleTimeout(() => hint.remove(), 5500);
     }
   };
 
@@ -3784,57 +3397,51 @@ export function installThemeChromeEngine(
   };
 
   const tagSurfaceParts = (roots: WebElement[]) => {
-    if (!config.uiSurfaceSkin && !config.enhancedPickers) return;
-    if (config.uiSurfaceSkin) {
-      for (const [selector, parentOf, part] of SURFACE_PARTS) {
-        for (const el of withinRoots(roots, selector)) {
-          const target = parentOf(el);
-          if (target && !target.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) {
-            setAttrIfDiff(target, "data-ts-part", part);
-          }
+    if (!config.uiSurfaceSkin) return;
+    for (const [selector, parentOf, part] of SURFACE_PARTS) {
+      for (const el of withinRoots(roots, selector)) {
+        const target = parentOf(el);
+        if (target && !target.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) {
+          setAttrIfDiff(target, "data-ts-part", part);
         }
-      }
-      tagSettingsSidebar(roots);
-      tagPermissionActions(roots);
-      tagComposerControls(roots);
-      tagComposerPills(roots);
-      tagPluginPopovers(roots);
-      tagSettingsPane(roots);
-      tagHostMenus(roots);
-      tagMenuSurfaces(roots);
-      tagRouteGates(roots, true);
-      syncExpandedDisclosures(roots);
-      for (const el of withinRoots(roots, SURFACE_SELECTOR)) {
-        if (el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) continue;
-        setAttrIfDiff(el, TS_SURFACE_ATTR, "");
-        if (el.matches(POP_SEL) && el.querySelector('[data-testid="model-picker"]')) {
-          setAttrIfDiff(el, TS_PICKER_ATTR, "models-native");
-        }
-      }
-      for (const mp of withinRoots(roots, '[data-testid="model-picker"]')) {
-        const pop = mp.closest(POP_SEL);
-        if (pop) setAttrIfDiff(pop, TS_PICKER_ATTR, "models-native");
-      }
-      for (const card of withinRoots(roots, `${SLASH_SEL} > div`)) {
-        watchSlashCard(card);
-      }
-      for (const root of roots) {
-        if (root.parentElement?.matches(`${SLASH_SEL} > div`)) {
-          tagSlashList(root.parentElement);
-        }
-      }
-      const bgPanels = new Set<WebElement>();
-      for (const panel of withinRoots(roots, BG_PANEL_SEL)) bgPanels.add(panel);
-      for (const root of roots) {
-        const inside = root.closest(BG_PANEL_SEL);
-        if (inside) bgPanels.add(inside);
-      }
-      for (const panel of bgPanels) tagBackgroundWorkPanel(panel);
-    } else if (config.enhancedPickers) {
-      for (const el of withinRoots(roots, `${MODEL_ROW_SEL} > div > div:nth-child(2)`)) {
-        setAttrIfDiff(el, "data-ts-part", "model-text");
       }
     }
+    tagSettingsSidebar(roots);
+    tagPermissionActions(roots);
+    tagComposerControls(roots);
+    tagComposerPills(roots);
+    tagPluginPopovers(roots);
+    tagSettingsPane(roots);
+    tagHostMenus(roots);
+    tagMenuSurfaces(roots);
+    tagRouteGates(roots, true);
+    syncExpandedDisclosures(roots);
+    for (const el of withinRoots(roots, SURFACE_SELECTOR)) {
+      if (el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) continue;
+      setAttrIfDiff(el, TS_SURFACE_ATTR, "");
+      if (el.matches(POP_SEL) && el.querySelector('[data-testid="model-picker"]')) {
+        setAttrIfDiff(el, TS_PICKER_ATTR, "models-native");
+      }
+    }
+    for (const mp of withinRoots(roots, '[data-testid="model-picker"]')) {
+      const pop = mp.closest(POP_SEL);
+      if (pop) setAttrIfDiff(pop, TS_PICKER_ATTR, "models-native");
+    }
+    for (const card of withinRoots(roots, `${SLASH_SEL} > div`)) {
+      watchSlashCard(card);
+    }
+    for (const root of roots) {
+      if (root.parentElement?.matches(`${SLASH_SEL} > div`)) {
+        tagSlashList(root.parentElement);
+      }
+    }
+    const bgPanels = new Set<WebElement>();
+    for (const panel of withinRoots(roots, BG_PANEL_SEL)) bgPanels.add(panel);
+    for (const root of roots) {
+      const inside = root.closest(BG_PANEL_SEL);
+      if (inside) bgPanels.add(inside);
+    }
+    for (const panel of bgPanels) tagBackgroundWorkPanel(panel);
   };
 
   // 5. Window Chrome Tagger (floating / flat frame, header, sidebar, Explorer indent guides & status letters).
@@ -4341,9 +3948,6 @@ export function installThemeChromeEngine(
     if (config.uiSurfaceSkin && findClickedComposerPill(target)) {
       clickedPillAt = Date.now();
     }
-    if (config.enhancedPickers && target?.closest?.(`${CHIPS_SEL}, ${MODEL_ROW_SEL}`)) {
-      snapshotComposerChips();
-    }
   };
 
   const onDocumentClick = (event: WebEvent) => {
@@ -4377,12 +3981,9 @@ export function installThemeChromeEngine(
     const thinkingChip = target?.closest?.('[data-testid="agent-thinking-selector"]');
     if (thinkingChip) {
       clickedThinking = { chip: thinkingChip, at: Date.now() };
+      ensureThinkingProviders();
     } else if (!target?.closest?.(POP_SEL)) {
       clickedThinking = undefined;
-    }
-
-    if (target?.closest?.(`${MODEL_POP_SEL} ${MODEL_ROW_SEL}`)) {
-      pickedModelAt = Date.now();
     }
 
     if (target?.closest?.('[data-testid="mode-control"]')) {
@@ -4519,12 +4120,7 @@ export function installThemeChromeEngine(
         cancelCssGuardFrame(CHROME_PICKER_STYLE_ID);
         doc.getElementById(CHROME_PICKER_STYLE_ID)?.remove();
         if (!isInit) {
-          cleanupProviderRailListeners(false);
-          for (const el of Array.from(
-            doc.querySelectorAll(
-              "[data-ts-rail], [data-ts-tip], [data-ts-default], [data-ts-desc], [data-ts-hint]",
-            ),
-          )) {
+          for (const el of Array.from(doc.querySelectorAll("[data-ts-default], [data-ts-desc]"))) {
             el.remove();
           }
           stripAttributes(PICKER_TS_ATTRS);
@@ -4586,7 +4182,7 @@ export function installThemeChromeEngine(
         if (disposed) return;
         const roots = [doc.body];
         try {
-          if (config.uiSurfaceSkin || config.enhancedPickers) {
+          if (config.uiSurfaceSkin) {
             tagSurfaceParts(roots);
           }
           if (config.windowStyle !== "paseo") {
@@ -4633,20 +4229,11 @@ export function installThemeChromeEngine(
 
     if (uiSurfaceChanged && config.uiSurfaceSkin) {
       tagSurfaceParts(bodyArr);
-    } else if (
-      (pickersChanged && config.enhancedPickers && !config.uiSurfaceSkin) ||
-      (uiSurfaceChanged && !config.uiSurfaceSkin && config.enhancedPickers)
-    ) {
-      tagSurfaceParts(bodyArr);
     }
 
     if (pickersChanged && config.enhancedPickers) {
       decorateProjectTriggers(bodyArr);
       decoratePopovers(bodyArr);
-    } else if (localeChanged && config.enhancedPickers) {
-      for (const pop of Array.from(doc.querySelectorAll(MODEL_POP_SEL))) {
-        decorateModelPopover(pop);
-      }
     }
 
     if (windowStyleChanged && config.windowStyle !== "paseo") {
@@ -4698,7 +4285,6 @@ export function installThemeChromeEngine(
     lastDetachedPruneAt = now;
     if (openedChip && openedChip.isConnected === false) openedChip = undefined;
     if (clickedThinking && clickedThinking.chip.isConnected === false) clickedThinking = undefined;
-    cleanupProviderRailListeners(true);
     for (const [card, entry] of Array.from(slashObservers.entries())) {
       if (card.isConnected === false) {
         entry.observer.disconnect();
@@ -4840,19 +4426,6 @@ export function installThemeChromeEngine(
     }
 
     pruneDetachedReferences();
-
-    if (
-      config.enhancedPickers &&
-      pickedModelAt > 0 &&
-      Date.now() - pickedModelAt <= 3500 &&
-      (added.length > 0 || composerTargets.length > 0) &&
-      settleTimer === null
-    ) {
-      settleTimer = scheduleTimeout(() => {
-        settleTimer = null;
-        if (!disposed) checkThinkingFallback();
-      }, 220);
-    }
   };
 
   const scheduleFlush = () => {
@@ -5194,8 +4767,6 @@ export function installThemeChromeEngine(
       themeSyncFrameId = null;
       cancelTrackedTimeout(initVarsFallbackTimer);
       initVarsFallbackTimer = null;
-      cancelTrackedTimeout(settleTimer);
-      settleTimer = null;
       cancelTrackedTimeout(zhPruneTimer);
       zhPruneTimer = null;
       cancelCssGuardFrame(CHROME_SURFACE_STYLE_ID);
@@ -5227,7 +4798,6 @@ export function installThemeChromeEngine(
     safeCleanup(() => doc.removeEventListener("click", onDocumentClick, true));
     safeCleanup(restoreZhUiPatch);
     safeCleanup(clearSlashObservers);
-    safeCleanup(() => cleanupProviderRailListeners(false));
     safeCleanup(() => {
       if (elemProto && typeof origAnimate === "function" && elemProto.animate === patchedAnimateFn) {
         elemProto.animate = origAnimate;
@@ -5259,11 +4829,7 @@ export function installThemeChromeEngine(
       doc.documentElement.removeAttribute(HIDDEN_DOC_ATTR);
     });
     safeCleanup(() => {
-      for (const el of Array.from(
-        doc.querySelectorAll(
-          "[data-ts-rail], [data-ts-tip], [data-ts-default], [data-ts-desc], [data-ts-hint]",
-        ),
-      )) {
+      for (const el of Array.from(doc.querySelectorAll("[data-ts-default], [data-ts-desc]"))) {
         el.remove();
       }
     });
@@ -5294,12 +4860,26 @@ export function installThemeChromeEngine(
       config = { ...next };
       syncChromeStylesAndPass(prev);
     },
-    setProviders(providers: ChromeRailProvider[]) {
+    setProviders(providers: ChromeProviderModels[]) {
       if (disposed) return;
-      railProviders = providers;
-      if (!config.enhancedPickers) return;
-      for (const pop of Array.from(doc.querySelectorAll(MODEL_POP_SEL))) {
-        decorateModelPopover(pop);
+      providerModels = providers;
+      if (
+        !config.enhancedPickers ||
+        !clickedThinking ||
+        clickedThinking.chip.isConnected === false ||
+        Date.now() - clickedThinking.at >= 5000
+      ) {
+        return;
+      }
+      for (const pop of Array.from(doc.querySelectorAll(POP_SEL))) {
+        if (pop.querySelector('[data-testid="model-picker"]')) continue;
+        const kind = pop.getAttribute(TS_PICKER_ATTR);
+        if (kind && kind !== "thinking") continue;
+        if (!kind && isProjectPickerPopover(pop)) continue;
+        decorateThinkingPopover(pop, clickedThinking.chip);
+        if (pop.hasAttribute(TS_PICKER_ATTR)) {
+          markPickedRows(pop);
+        }
       }
     },
     dispose,
