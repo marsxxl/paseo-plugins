@@ -1,6 +1,6 @@
 # Theme Studio
 
-Theme Studio provides a curated gallery of 6 light and dark themes (Ivory, Codex, and Claude pairs) for Paseo, a visual custom theme editor supporting all 14 Paseo theme color tokens, real-time workbench previews, WCAG contrast checks, JSON theme import and export, typography controls, non-invasive UI chrome polish, native Markdown typography presets, and Chinese UI chrome localization.
+Theme Studio provides a curated gallery of 8 light and dark themes (Ivory, Codex, Claude, and Porcelain pairs) for Paseo, a visual custom theme editor supporting all 14 Paseo theme color tokens, real-time workbench previews, WCAG contrast checks, JSON theme import and export, typography controls, non-invasive UI chrome polish, native Markdown typography presets, and Chinese UI chrome localization.
 
 ## How it works
 

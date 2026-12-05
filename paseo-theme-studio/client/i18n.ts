@@ -1,4 +1,4 @@
-import type { ColorToken } from "../shared/presets";
+import { CURATED_PRESETS, type ColorToken } from "../shared/presets";
 import type { LanguagePref } from "../shared/contracts";
 
 export type ResolvedLocale = "zh" | "en";
@@ -206,7 +206,7 @@ const ZH_STRINGS: StudioStrings = {
   actionCopyJson: "复制 JSON",
   actionImportJson: "导入 JSON",
   actionClose: "关闭",
-  sectionCurated: "精选预设主题（6 套）",
+  sectionCurated: `精选预设主题（${CURATED_PRESETS.length} 套）`,
   sectionCuratedHint: "全部通过 Paseo 原生 addTheme 注册，桌面端点击即可切换，移动端可在 设置 → 外观 中选用",
   sectionCustom: "我的自定义主题",
   sectionCustomHint: "支持保存多套个人主题并同步至当前 Daemon 下的全部客户端",
@@ -215,7 +215,7 @@ const ZH_STRINGS: StudioStrings = {
   emptyCustomHint: "还没有自定义主题。点击任意预设卡片的「派生定制」或上方「新建主题」即可开始调色。",
   mobileSwitchHint: "移动端暂不支持插件自动刷新切主题，请在「设置 → 外观 → 主题」中选择已注册的主题名。",
   editorEmptyTitle: "选择或新建一套自定义主题",
-  editorEmptyBody: "内置 6 套预设（Ivory / Codex / Claude）保持只读；点击下方按钮即可基于象牙白或深色预设快速派生一套属于你的主题。",
+  editorEmptyBody: `内置 ${CURATED_PRESETS.length} 套预设（Ivory / Codex / Claude / Porcelain）保持只读；点击下方按钮即可基于象牙白或深色预设快速派生一套属于你的主题。`,
   editorCreateFromIvory: "基于 Ivory 象牙白创建",
   editorCreateFromDark: "基于 Claude Dark 创建",
   editorThemeName: "主题名称",
@@ -331,7 +331,7 @@ const ZH_STRINGS: StudioStrings = {
   cmdOpenStudio: "打开主题工坊 (Theme Studio)",
   cmdSwitchPrefix: "切换主题",
   slashDescription: "打开主题工坊，或输入关键词快速切换主题（如 /theme ivory）",
-  slashArgHint: "[主题名，如 ivory / codex / claude]",
+  slashArgHint: "[主题名，如 ivory / codex / claude / porcelain]",
   tokenLabels: {
     background: { title: "background", role: "主画布背景 (surface0)" },
     foreground: { title: "foreground", role: "主要文字颜色" },
@@ -384,7 +384,7 @@ const EN_STRINGS: StudioStrings = {
   actionCopyJson: "Copy JSON",
   actionImportJson: "Import JSON",
   actionClose: "Close",
-  sectionCurated: "Curated Presets (6)",
+  sectionCurated: `Curated Presets (${CURATED_PRESETS.length})`,
   sectionCuratedHint: "Registered natively via Paseo addTheme. One-click apply on Desktop/Web; also selectable in Settings → Appearance on mobile.",
   sectionCustom: "My Custom Themes",
   sectionCustomHint: "Synced through your Paseo daemon settings across every connected client.",
@@ -393,7 +393,7 @@ const EN_STRINGS: StudioStrings = {
   emptyCustomHint: "No custom themes yet. Fork any preset below or click New Theme to start crafting your own palette.",
   mobileSwitchHint: "Select any registered theme under Settings → Appearance → Theme on iOS/Android.",
   editorEmptyTitle: "Pick or create a custom theme",
-  editorEmptyBody: "Built-in presets (Ivory / Codex / Claude) stay read-only. Create a new theme derived from Ivory or Claude Dark to start customizing.",
+  editorEmptyBody: `Built-in ${CURATED_PRESETS.length} presets (Ivory / Codex / Claude / Porcelain) stay read-only. Create a new theme derived from Ivory or Claude Dark to start customizing.`,
   editorCreateFromIvory: "Start from Ivory (Light)",
   editorCreateFromDark: "Start from Claude Dark",
   editorThemeName: "Theme name",
@@ -509,7 +509,7 @@ const EN_STRINGS: StudioStrings = {
   cmdOpenStudio: "Open Theme Studio",
   cmdSwitchPrefix: "Switch theme",
   slashDescription: "Open Theme Studio or switch theme by keyword (e.g. /theme ivory)",
-  slashArgHint: "[theme keyword, e.g. ivory / codex / claude]",
+  slashArgHint: "[theme keyword, e.g. ivory / codex / claude / porcelain]",
   tokenLabels: {
     background: { title: "background", role: "Main app canvas (surface0)" },
     foreground: { title: "foreground", role: "Primary text color" },

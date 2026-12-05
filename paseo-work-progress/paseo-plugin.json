@@ -8,7 +8,11 @@
       "description": "Tracks live agent plan steps and turn progress locally across the timeline, composer pill, and sidebar badge."
     }
   },
-  "media": [],
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/cover.png",
+    "assets/detail.png"
+  ],
   "requirements": {
     "paseo": ">=0.19.0"
   }

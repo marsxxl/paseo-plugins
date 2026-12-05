@@ -1,6 +1,131 @@
 import { Platform } from "react-native";
 import type { TrackedProvider } from "../shared/contracts.js";
+import { DashboardSettingsSchema, type DashboardSettings } from "../shared/settings.js";
 import type { ReceiptBgPreset, ReceiptRenderModel } from "./receipt-presets.js";
+
+interface WebStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+declare const localStorage: WebStorage | undefined;
+
+export interface CachedPillSummary {
+  speedVal: number | null;
+  speedEstimated: boolean;
+  totalTokens: number;
+  cacheHitRatePct: number | null;
+  ctxUsedPct: number;
+  ctxCompacted: boolean;
+  quotaAvailable: boolean;
+  quotaFiveRem: number | null;
+  quotaWeekRem: number | null;
+  savedAtMs: number;
+}
+
+const PREFS_CACHE_KEY = "paseo-context-dashboard:prefs-v1";
+const PILL_SUMMARY_CACHE_KEY = "paseo-context-dashboard:pills-v1";
+const MAX_CACHED_PILL_SUMMARIES = 60;
+const PILL_SUMMARY_TTL_MS = 14 * 24 * 60 * 60_000;
+
+function asFiniteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function readCachedDashboardPrefs(): DashboardSettings | null {
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") {
+    return null;
+  }
+  try {
+    const raw = localStorage.getItem(PREFS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = DashboardSettingsSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedDashboardPrefs(prefs: DashboardSettings): void {
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    const serialized = JSON.stringify(prefs);
+    if (localStorage.getItem(PREFS_CACHE_KEY) === serialized) return;
+    localStorage.setItem(PREFS_CACHE_KEY, serialized);
+  } catch {
+    // Ignore storage quota or restricted-context errors.
+  }
+}
+
+export function readCachedPillSummaries(): Map<string, CachedPillSummary> {
+  const out = new Map<string, CachedPillSummary>();
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") {
+    return out;
+  }
+  try {
+    const raw = localStorage.getItem(PILL_SUMMARY_CACHE_KEY);
+    if (!raw) return out;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+    const now = Date.now();
+    const valid: Array<[string, CachedPillSummary]> = [];
+    for (const [agentId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!agentId || !value || typeof value !== "object" || Array.isArray(value)) continue;
+      const rec = value as Record<string, unknown>;
+      const savedAtMs = asFiniteOrNull(rec.savedAtMs);
+      if (savedAtMs === null || savedAtMs < 0 || now - savedAtMs > PILL_SUMMARY_TTL_MS) continue;
+      const totalTokens = asFiniteOrNull(rec.totalTokens);
+      const ctxUsedPct = asFiniteOrNull(rec.ctxUsedPct);
+      if (totalTokens === null || totalTokens < 0 || ctxUsedPct === null || ctxUsedPct < 0) continue;
+      valid.push([
+        agentId,
+        {
+          speedVal: asFiniteOrNull(rec.speedVal),
+          speedEstimated: rec.speedEstimated === true,
+          totalTokens,
+          cacheHitRatePct: asFiniteOrNull(rec.cacheHitRatePct),
+          ctxUsedPct: Math.min(100, ctxUsedPct),
+          ctxCompacted: rec.ctxCompacted === true,
+          quotaAvailable: rec.quotaAvailable === true,
+          quotaFiveRem: asFiniteOrNull(rec.quotaFiveRem),
+          quotaWeekRem: asFiniteOrNull(rec.quotaWeekRem),
+          savedAtMs,
+        },
+      ]);
+    }
+    valid.sort((a, b) => b[1].savedAtMs - a[1].savedAtMs);
+    for (const [agentId, entry] of valid.slice(0, MAX_CACHED_PILL_SUMMARIES)) {
+      out.set(agentId, entry);
+    }
+  } catch {
+    // Ignore corrupt cache or restricted-context errors.
+  }
+  return out;
+}
+
+export function writeCachedPillSummaries(entries: ReadonlyMap<string, CachedPillSummary>): void {
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    const now = Date.now();
+    const ranked = [...entries.entries()]
+      .filter(([, entry]) => now - entry.savedAtMs <= PILL_SUMMARY_TTL_MS)
+      .sort((a, b) => b[1].savedAtMs - a[1].savedAtMs)
+      .slice(0, MAX_CACHED_PILL_SUMMARIES);
+    const payload: Record<string, CachedPillSummary> = {};
+    for (const [agentId, entry] of ranked) {
+      payload[agentId] = entry;
+    }
+    const serialized = JSON.stringify(payload);
+    if (localStorage.getItem(PILL_SUMMARY_CACHE_KEY) === serialized) return;
+    localStorage.setItem(PILL_SUMMARY_CACHE_KEY, serialized);
+  } catch {
+    // Ignore storage quota or restricted-context errors.
+  }
+}
 
 // Minimal structural web types so tsconfig never needs "DOM".
 interface WebElement {

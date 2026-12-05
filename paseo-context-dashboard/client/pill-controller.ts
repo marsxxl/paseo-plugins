@@ -6,7 +6,11 @@ import type {
   PluginSvgIcon,
 } from "@getpaseo/plugin/client";
 import type { ContextTrendPoint, SessionTelemetry } from "../shared/contracts.js";
-import { syncAgentSnapshotRpc, watchAgentTelemetrySub } from "../shared/contracts.js";
+import {
+  isAntigravityProvider,
+  syncAgentSnapshotRpc,
+  watchAgentTelemetrySub,
+} from "../shared/contracts.js";
 import {
   DEFAULT_DASHBOARD_SETTINGS,
   DashboardSettingsSchema,
@@ -30,6 +34,13 @@ import {
   subscribeAnyAgentTelemetry,
   subscribePreferenceChanges,
 } from "./use-telemetry.js";
+import {
+  type CachedPillSummary,
+  readCachedDashboardPrefs,
+  readCachedPillSummaries,
+  writeCachedDashboardPrefs,
+  writeCachedPillSummaries,
+} from "./web.js";
 
 interface AppliedPillState {
   speedLabel: string;
@@ -55,8 +66,11 @@ interface AgentPillBundle {
   agentId: string;
   safeAgentId: string;
   workspaceId: string;
+  provider: string;
   status: string;
   lastActivityMs: number;
+  rawSnapshot: Record<string, unknown> | null;
+  rawSnapshotSig: string | null;
   speedReg: PluginButtonRegistration | null;
   tokenReg: PluginButtonRegistration | null;
   quotaReg: PluginButtonRegistration | null;
@@ -64,6 +78,7 @@ interface AgentPillBundle {
   unifiedReg: PluginButtonRegistration | null;
   sub: PluginSubscriptionHandle | null;
   latest: SessionTelemetry | null;
+  cachedSummary: CachedPillSummary | null;
   applied: AppliedPillState;
 }
 
@@ -154,13 +169,178 @@ function sanitizeButtonIdPart(raw: string): string {
   return `${slug}-${(hash >>> 0).toString(36)}`;
 }
 
+function formatTokenSummaryLabel(
+  totalTokens: number,
+  cacheHitRatePct: number | null,
+  prefs: DashboardSettings,
+): string {
+  if (totalTokens <= 0) return "--";
+  const totalStr = formatCompactTokens(totalTokens);
+  const hitStr = cacheHitRatePct !== null ? formatPct(cacheHitRatePct) : null;
+  if (prefs.cacheDisplayMode === "total_only") return totalStr;
+  if (prefs.cacheDisplayMode === "hit_only") return hitStr ?? totalStr;
+  return hitStr ? `${totalStr} · ${hitStr}` : totalStr;
+}
+
+function formatQuotaSummaryLabel(
+  quotaAvailable: boolean,
+  fiveHourRemainingPct: number | null,
+  weeklyRemainingPct: number | null,
+  prefs: DashboardSettings,
+): string {
+  if (!quotaAvailable) return "--";
+  const parts: string[] = [];
+  if (fiveHourRemainingPct !== null) {
+    parts.push(`5h ${Math.round(fiveHourRemainingPct)}%`);
+  }
+  if (weeklyRemainingPct !== null) {
+    const wkLabel = prefs.language === "en" ? "wk" : "周";
+    parts.push(`${wkLabel} ${Math.round(weeklyRemainingPct)}%`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : "--";
+}
+
+function formatUnifiedSummaryLabel(summary: CachedPillSummary): string {
+  const parts: string[] = [`${Math.round(summary.ctxUsedPct)}%`];
+  if (summary.totalTokens > 0) {
+    parts.push(formatCompactTokens(summary.totalTokens));
+  }
+  if (summary.quotaAvailable && summary.quotaFiveRem !== null) {
+    parts.push(`5h ${Math.round(summary.quotaFiveRem)}%`);
+  }
+  if (summary.speedVal !== null) {
+    parts.push(`${Math.round(summary.speedVal)}/s`);
+  }
+  return parts.join(" · ");
+}
+
+function makeContextIconFromFlag(
+  usedPct: number,
+  recentlyCompacted: boolean,
+  iconStyle: ContextIconStyle,
+): PluginSvgIcon {
+  const tone = resolveVialTone(usedPct, recentlyCompacted);
+  if (iconStyle === "ring") {
+    return makeRingSvg(usedPct, ringColorForTone(tone));
+  }
+  return makeMiniVialSvg(usedPct, tone);
+}
+
+function buildSummaryFromTelemetry(data: SessionTelemetry): CachedPillSummary | null {
+  if (data.dataSource === "empty" && data.tokens.totalTokens === 0 && data.context.usedTokens === 0) {
+    return null;
+  }
+  const speedVal = data.speed.liveTokPerSec ?? data.speed.lastTurnTokPerSec ?? data.speed.avgTokPerSec;
+  const allowQuota = !isAntigravityProvider(data.provider) && Boolean(data.quota.available);
+  return {
+    speedVal: typeof speedVal === "number" && Number.isFinite(speedVal) ? speedVal : null,
+    speedEstimated: Boolean(data.speed.estimated),
+    totalTokens: data.tokens.totalTokens,
+    cacheHitRatePct: data.tokens.cacheHitRatePct,
+    ctxUsedPct: data.context.usedPct,
+    ctxCompacted: isRecentlyCompacted(data.context.trend, data.context.usedPct),
+    quotaAvailable: allowQuota,
+    quotaFiveRem: allowQuota ? data.quota.fiveHourRemainingPct : null,
+    quotaWeekRem: allowQuota ? data.quota.weeklyRemainingPct : null,
+    savedAtMs: Date.now(),
+  };
+}
+
+function buildFallbackSummaryFromLastUsage(
+  lastUsage: Record<string, unknown> | null | undefined,
+): CachedPillSummary | null {
+  if (!lastUsage || typeof lastUsage !== "object") return null;
+  const inTok = typeof lastUsage.inputTokens === "number" && Number.isFinite(lastUsage.inputTokens) ? lastUsage.inputTokens : 0;
+  const cachedTok =
+    typeof lastUsage.cachedInputTokens === "number" && Number.isFinite(lastUsage.cachedInputTokens)
+      ? lastUsage.cachedInputTokens
+      : 0;
+  const outTok = typeof lastUsage.outputTokens === "number" && Number.isFinite(lastUsage.outputTokens) ? lastUsage.outputTokens : 0;
+  const usedRaw =
+    typeof lastUsage.contextWindowUsedTokens === "number" && Number.isFinite(lastUsage.contextWindowUsedTokens)
+      ? lastUsage.contextWindowUsedTokens
+      : inTok > 0
+        ? inTok + outTok
+        : 0;
+  const maxRaw =
+    typeof lastUsage.contextWindowMaxTokens === "number" && Number.isFinite(lastUsage.contextWindowMaxTokens)
+      ? lastUsage.contextWindowMaxTokens
+      : 0;
+  const uncachedIn = Math.max(0, inTok - cachedTok);
+  const totalTokens = cachedTok + uncachedIn + outTok;
+  if (totalTokens <= 0 && usedRaw <= 0) return null;
+  const ctxUsedPct = maxRaw > 0 ? Math.min(100, Math.round((usedRaw / maxRaw) * 1000) / 10) : 0;
+  const cacheDenom = cachedTok + uncachedIn;
+  const cacheHitRatePct =
+    cacheDenom > 0 && cachedTok > 0 ? Math.round((cachedTok / cacheDenom) * 1000) / 10 : null;
+  return {
+    speedVal: null,
+    speedEstimated: false,
+    totalTokens,
+    cacheHitRatePct,
+    ctxUsedPct,
+    ctxCompacted: false,
+    quotaAvailable: false,
+    quotaFiveRem: null,
+    quotaWeekRem: null,
+    savedAtMs: Date.now(),
+  };
+}
+
 export function startPillController(
   client: PluginClientContext,
   openGlobalDashboard: GlobalDashboardOpener,
   openSettings: () => void,
 ): () => void {
   let disposed = false;
-  let currentPrefs: DashboardSettings = DEFAULT_DASHBOARD_SETTINGS;
+  let currentPrefs: DashboardSettings = readCachedDashboardPrefs() ?? DEFAULT_DASHBOARD_SETTINGS;
+  const cachedPillSummaries = readCachedPillSummaries();
+  const MAX_CACHED_SUMMARIES = 60;
+  let pillCacheTimer: ReturnType<typeof setTimeout> | null = null;
+  let pillCacheDirty = false;
+  const flushPillSummaryCache = () => {
+    if (!pillCacheDirty) return;
+    pillCacheDirty = false;
+    writeCachedPillSummaries(cachedPillSummaries);
+  };
+  const schedulePillSummaryCacheFlush = () => {
+    if (disposed) return;
+    pillCacheDirty = true;
+    if (pillCacheTimer !== null) return;
+    pillCacheTimer = setTimeout(() => {
+      pillCacheTimer = null;
+      flushPillSummaryCache();
+    }, 800);
+  };
+  const rememberPillSummary = (agentId: string, data: SessionTelemetry) => {
+    const summary = buildSummaryFromTelemetry(data);
+    if (!summary) return;
+    const bundle = bundles.get(agentId);
+    if (bundle) bundle.cachedSummary = summary;
+    const prev = cachedPillSummaries.get(agentId);
+    if (
+      prev &&
+      prev.speedVal === summary.speedVal &&
+      prev.speedEstimated === summary.speedEstimated &&
+      prev.totalTokens === summary.totalTokens &&
+      prev.cacheHitRatePct === summary.cacheHitRatePct &&
+      prev.ctxUsedPct === summary.ctxUsedPct &&
+      prev.ctxCompacted === summary.ctxCompacted &&
+      prev.quotaAvailable === summary.quotaAvailable &&
+      prev.quotaFiveRem === summary.quotaFiveRem &&
+      prev.quotaWeekRem === summary.quotaWeekRem
+    ) {
+      return;
+    }
+    if (cachedPillSummaries.has(agentId)) {
+      cachedPillSummaries.delete(agentId);
+    } else if (cachedPillSummaries.size >= MAX_CACHED_SUMMARIES) {
+      const oldest = cachedPillSummaries.keys().next().value;
+      if (oldest !== undefined) cachedPillSummaries.delete(oldest);
+    }
+    cachedPillSummaries.set(agentId, summary);
+    schedulePillSummaryCacheFlush();
+  };
   const bundles = new Map<string, AgentPillBundle>();
   const workspaceHeaderButtons = new Map<string, { reg: PluginButtonRegistration; title: string }>();
 
@@ -301,7 +481,9 @@ export function startPillController(
     }
 
     if (wantQuota && !bundle.quotaReg) {
-      const initialQuotaVis = Boolean(bundle.latest?.quota.available);
+      const initialQuotaVis =
+        !isAntigravityProvider(bundle.provider) &&
+        Boolean(bundle.latest ? bundle.latest.quota.available : bundle.cachedSummary?.quotaAvailable);
       bundle.quotaReg = client.addComposerPill({
         id: `ctx-dash-quota-${safeAgentId}`,
         workspaceId,
@@ -353,13 +535,17 @@ export function startPillController(
   const applyBundlePresentation = (bundle: AgentPillBundle) => {
     ensureBundleRegistrations(bundle);
     const d = bundle.latest;
+    const c = d ? null : bundle.cachedSummary;
     const prev = bundle.applied;
     const isSeparate = currentPrefs.pillLayout === "separate";
     const isMerged = currentPrefs.pillLayout === "merged";
 
     if (bundle.speedReg) {
-      const speedVal = d ? (d.speed.liveTokPerSec ?? d.speed.lastTurnTokPerSec ?? d.speed.avgTokPerSec) : null;
-      const speedLabel = speedVal !== null ? `${formatSpeed(speedVal)}/s${d?.speed.estimated ? "≈" : ""}` : "--";
+      const speedVal = d
+        ? (d.speed.liveTokPerSec ?? d.speed.lastTurnTokPerSec ?? d.speed.avgTokPerSec)
+        : (c?.speedVal ?? null);
+      const speedEst = d ? d.speed.estimated : Boolean(c?.speedEstimated);
+      const speedLabel = speedVal !== null ? `${formatSpeed(speedVal)}/s${speedEst ? "≈" : ""}` : "--";
       const speedVisible = isSeparate && currentPrefs.showSpeedPill;
       if (
         (prev.speedVisible || speedVisible) &&
@@ -374,7 +560,11 @@ export function startPillController(
     const t = getStrings(currentPrefs.language);
 
     if (bundle.tokenReg) {
-      const tokenLabel = formatTokenPillLabel(d, currentPrefs);
+      const tokenLabel = d
+        ? formatTokenPillLabel(d, currentPrefs)
+        : c
+          ? formatTokenSummaryLabel(c.totalTokens, c.cacheHitRatePct, currentPrefs)
+          : "--";
       const tokenVisible = isSeparate && currentPrefs.showTokenPill;
       const tokenIcon = TOKEN_DB_ICON;
       const tokenTitle = t.tokenCacheTitle;
@@ -400,10 +590,16 @@ export function startPillController(
 
     // Quota pill ONLY appears when provider supplies native quota (Claude / Codex); never for Antigravity
     if (bundle.quotaReg) {
-      const quotaVisible = isSeparate && currentPrefs.showQuotaPill && Boolean(d?.quota.available);
+      const allowQuota = !isAntigravityProvider(d?.provider ?? bundle.provider);
+      const hasQuota = allowQuota && Boolean(d ? d.quota.available : c?.quotaAvailable);
+      const quotaVisible = isSeparate && currentPrefs.showQuotaPill && hasQuota;
       if (prev.quotaVisible || quotaVisible) {
-        const quotaRem = d?.quota.available ? d.quota.fiveHourRemainingPct : null;
-        const quotaLabel = formatQuotaPillLabel(d, currentPrefs);
+        const quotaRem = hasQuota ? (d ? d.quota.fiveHourRemainingPct : (c?.quotaFiveRem ?? null)) : null;
+        const quotaLabel = d
+          ? formatQuotaPillLabel(d, currentPrefs)
+          : c
+            ? formatQuotaSummaryLabel(hasQuota, c.quotaFiveRem, c.quotaWeekRem, currentPrefs)
+            : "--";
         const quotaIcon = makeRingSvg(quotaRem ?? 0, ringColorForRemainingPct(quotaRem));
         if (
           quotaLabel !== prev.quotaLabel ||
@@ -421,18 +617,20 @@ export function startPillController(
     let computedCtxIcon: PluginSvgIcon | null = null;
     const getCtxIcon = () => {
       if (!computedCtxIcon) {
-        computedCtxIcon = makeContextIcon(
-          d?.context.usedPct ?? 0,
-          d?.context.trend ?? [],
-          currentPrefs.contextIconStyle,
-        );
+        computedCtxIcon = d
+          ? makeContextIcon(d.context.usedPct, d.context.trend, currentPrefs.contextIconStyle)
+          : makeContextIconFromFlag(
+              c?.ctxUsedPct ?? 0,
+              Boolean(c?.ctxCompacted),
+              currentPrefs.contextIconStyle,
+            );
       }
       return computedCtxIcon;
     };
 
     if (bundle.contextReg) {
-      const ctxPct = d?.context.usedPct ?? 0;
-      const ctxLabel = !d ? "--" : `${Math.round(ctxPct)}%`;
+      const ctxPct = d ? d.context.usedPct : (c?.ctxUsedPct ?? 0);
+      const ctxLabel = !d && !c ? "--" : `${Math.round(ctxPct)}%`;
       const ctxVisible = isSeparate && currentPrefs.showContextPill;
       const ctxIcon = getCtxIcon();
       const ctxTitle = t.contextWindowTitle;
@@ -457,7 +655,11 @@ export function startPillController(
     }
 
     if (bundle.unifiedReg) {
-      const unifiedLabel = formatUnifiedPillLabel(d);
+      const unifiedLabel = d
+        ? formatUnifiedPillLabel(d)
+        : c
+          ? formatUnifiedSummaryLabel(c)
+          : "--";
       const unifiedVisible = isMerged;
       const unifiedIcon = getCtxIcon();
       const unifiedTitle = currentPrefs.language === "en" ? "Usage & Context" : "用量与上下文";
@@ -491,10 +693,10 @@ export function startPillController(
   const reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const reconnectAttempts = new Map<string, number>();
   let staggerTimer: ReturnType<typeof setTimeout> | null = null;
-  const MAX_ACTIVE_LIVE_SUBS = 12;
-  const IMMEDIATE_SUB_LIMIT = 4;
-  const STAGGER_BATCH_SIZE = 3;
-  const STAGGER_DELAY_MS = 80;
+  const MAX_ACTIVE_LIVE_SUBS = 16;
+  const IMMEDIATE_SUB_LIMIT = 6;
+  const STAGGER_BATCH_SIZE = 4;
+  const STAGGER_DELAY_MS = 35;
   const MAX_RECONNECT_ATTEMPTS = 4;
 
   const isAnyPillEnabled = (): boolean => {
@@ -555,14 +757,19 @@ export function startPillController(
     if (!bundle || bundle.sub) return;
     clearReconnectTimer(agentId);
     setAgentControllerWatched(agentId, true);
+    if (bundle.rawSnapshotSig) {
+      snapshotSyncLastSig.set(agentId, bundle.rawSnapshotSig);
+    }
     const handle = client.subscribe(
       watchAgentTelemetrySub,
-      { agentId },
+      bundle.rawSnapshot ? { agentId, initialSnapshot: bundle.rawSnapshot } : { agentId },
       (event) => {
         if (disposed) return;
         reconnectAttempts.delete(agentId);
         bundle.latest = event;
+        if (event.provider) bundle.provider = event.provider;
         if (event.status) bundle.status = event.status;
+        rememberPillSummary(agentId, event);
         publishAgentTelemetry(agentId, event);
         applyBundlePresentation(bundle);
       },
@@ -706,17 +913,38 @@ export function startPillController(
   const attachOrUpdateAgent = (
     agentId: string,
     workspaceId: string,
-    meta: { status?: string | null; lastActivityMs?: number },
+    meta: {
+      provider?: string | null;
+      status?: string | null;
+      lastActivityMs?: number;
+      rawSnapshot?: Record<string, unknown> | null;
+      rawSnapshotSig?: string | null;
+      lastUsage?: Record<string, unknown> | null;
+    },
     reconcileNow = true,
   ) => {
     if (disposed) return;
     const existing = bundles.get(agentId);
     if (existing) {
+      if (typeof meta.provider === "string" && meta.provider) {
+        existing.provider = meta.provider;
+      }
       if (typeof meta.status === "string" && meta.status) {
         existing.status = meta.status;
       }
       if (typeof meta.lastActivityMs === "number" && meta.lastActivityMs > existing.lastActivityMs) {
         existing.lastActivityMs = meta.lastActivityMs;
+      }
+      if (meta.rawSnapshot) {
+        existing.rawSnapshot = meta.rawSnapshot;
+        existing.rawSnapshotSig = meta.rawSnapshotSig ?? null;
+      }
+      if (!existing.latest && !existing.cachedSummary && meta.lastUsage) {
+        const fallback = buildFallbackSummaryFromLastUsage(meta.lastUsage);
+        if (fallback) {
+          existing.cachedSummary = fallback;
+          applyBundlePresentation(existing);
+        }
       }
       if (reconcileNow) {
         reconcileSubscriptions();
@@ -724,16 +952,59 @@ export function startPillController(
       return;
     }
 
-    const initialRing = makeRingSvg(0, "#2563EB");
-    const initialCtxIcon = makeContextIcon(0, [], currentPrefs.contextIconStyle);
+    const provider = typeof meta.provider === "string" && meta.provider ? meta.provider : "";
+    const persistedSummary = cachedPillSummaries.get(agentId) ?? null;
+    const initialSummary = persistedSummary
+      ? isAntigravityProvider(provider) && persistedSummary.quotaAvailable
+        ? { ...persistedSummary, quotaAvailable: false, quotaFiveRem: null, quotaWeekRem: null }
+        : persistedSummary
+      : buildFallbackSummaryFromLastUsage(meta.lastUsage);
+
+    const t = getStrings(currentPrefs.language);
+    const allowQuota = !isAntigravityProvider(provider) && Boolean(initialSummary?.quotaAvailable);
+    const initialQuotaRem = allowQuota ? (initialSummary?.quotaFiveRem ?? null) : null;
+    const initialRing = makeRingSvg(
+      initialQuotaRem ?? 0,
+      allowQuota ? ringColorForRemainingPct(initialQuotaRem) : "#2563EB",
+    );
+    const initialCtxPct = initialSummary?.ctxUsedPct ?? 0;
+    const initialCtxIcon = makeContextIconFromFlag(
+      initialCtxPct,
+      Boolean(initialSummary?.ctxCompacted),
+      currentPrefs.contextIconStyle,
+    );
+    const initialSpeedLabel =
+      initialSummary?.speedVal !== null && initialSummary?.speedVal !== undefined
+        ? `${formatSpeed(initialSummary.speedVal)}/s${initialSummary.speedEstimated ? "≈" : ""}`
+        : "--";
+    const initialTokenLabel = initialSummary
+      ? formatTokenSummaryLabel(initialSummary.totalTokens, initialSummary.cacheHitRatePct, currentPrefs)
+      : "--";
+    const initialQuotaLabel = initialSummary
+      ? formatQuotaSummaryLabel(
+          allowQuota,
+          initialSummary.quotaFiveRem,
+          initialSummary.quotaWeekRem,
+          currentPrefs,
+        )
+      : "--";
+    const initialCtxLabel = initialSummary ? `${Math.round(initialCtxPct)}%` : "--";
+    const initialUnifiedLabel = initialSummary
+      ? formatUnifiedSummaryLabel(
+          allowQuota ? initialSummary : { ...initialSummary, quotaAvailable: false },
+        )
+      : "--";
     const safeAgentId = sanitizeButtonIdPart(agentId);
 
     const bundle: AgentPillBundle = {
       agentId,
       safeAgentId,
       workspaceId,
+      provider,
       status: typeof meta.status === "string" && meta.status ? meta.status : "idle",
       lastActivityMs: meta.lastActivityMs ?? 0,
+      rawSnapshot: meta.rawSnapshot ?? null,
+      rawSnapshotSig: meta.rawSnapshotSig ?? null,
       speedReg: null,
       tokenReg: null,
       quotaReg: null,
@@ -741,24 +1012,25 @@ export function startPillController(
       unifiedReg: null,
       sub: null,
       latest: null,
+      cachedSummary: initialSummary,
       applied: {
-        speedLabel: "--",
+        speedLabel: initialSpeedLabel,
         speedVisible: false,
-        tokenLabel: "--",
+        tokenLabel: initialTokenLabel,
         tokenVisible: false,
         tokenIcon: TOKEN_DB_ICON,
-        tokenTitle: "Token · 缓存",
-        quotaLabel: "--",
+        tokenTitle: t.tokenCacheTitle,
+        quotaLabel: initialQuotaLabel,
         quotaVisible: false,
         quotaIcon: initialRing,
-        ctxLabel: "--",
+        ctxLabel: initialCtxLabel,
         ctxVisible: false,
         ctxIcon: initialCtxIcon,
-        ctxTitle: "上下文窗口",
-        unifiedLabel: "--",
+        ctxTitle: t.contextWindowTitle,
+        unifiedLabel: initialUnifiedLabel,
         unifiedVisible: false,
         unifiedIcon: initialCtxIcon,
-        unifiedTitle: "用量与上下文",
+        unifiedTitle: currentPrefs.language === "en" ? "Usage & Context" : "用量与上下文",
       },
     };
 
@@ -794,6 +1066,8 @@ export function startPillController(
     const bundle = bundles.get(agentId);
     if (!bundle || bundle.latest === data) return;
     bundle.latest = data;
+    if (data.provider) bundle.provider = data.provider;
+    rememberPillSummary(agentId, data);
     applyBundlePresentation(bundle);
   });
 
@@ -805,6 +1079,7 @@ export function startPillController(
       const parsed = DashboardSettingsSchema.safeParse(res.values);
       if (parsed.success) {
         currentPrefs = parsed.data;
+        writeCachedDashboardPrefs(parsed.data);
         notifyPreferenceChanges(parsed.data);
       }
     })
@@ -814,6 +1089,7 @@ export function startPillController(
 
   const unsubPrefs = subscribePreferenceChanges((next) => {
     currentPrefs = next;
+    writeCachedDashboardPrefs(next);
     for (const b of bundles.values()) applyBundlePresentation(b);
     reconcileSubscriptions();
     reconcileWorkspaceHeaderButtons();
@@ -839,11 +1115,11 @@ export function startPillController(
     persistence?: Record<string, unknown> | null;
     runtimeInfo?: Record<string, unknown> | null;
   };
-  const scheduleWatchedSnapshotSync = (agent: RawAgentEntry) => {
+  const buildSnapshotPayload = (
+    agent: RawAgentEntry,
+  ): { patch: Record<string, unknown>; sig: string } | null => {
     const id = agent.id;
-    if (disposed || !id) return;
-    const bundle = bundles.get(id);
-    if (!bundle || !bundle.sub) return;
+    if (!id) return null;
     const patch: Record<string, unknown> = { id };
     if (agent.workspaceId !== undefined) patch.workspaceId = agent.workspaceId;
     if (agent.provider !== undefined) patch.provider = agent.provider;
@@ -875,6 +1151,19 @@ export function startPillController(
       agent.persistence?.nativeHandle ?? null,
       agent.runtimeInfo?.sessionId ?? null,
     ]);
+    return { patch, sig };
+  };
+  const scheduleWatchedSnapshotSync = (
+    agent: RawAgentEntry,
+    precomputed?: { patch: Record<string, unknown>; sig: string } | null,
+  ) => {
+    const id = agent.id;
+    if (disposed || !id) return;
+    const bundle = bundles.get(id);
+    if (!bundle || !bundle.sub) return;
+    const built = precomputed ?? buildSnapshotPayload(agent);
+    if (!built) return;
+    const { patch, sig } = built;
     if (snapshotSyncLastSig.get(id) === sig) return;
     snapshotSyncLastSig.set(id, sig);
 
@@ -894,12 +1183,23 @@ export function startPillController(
     const liveIds = new Set<string>();
     for (const entry of entries) {
       const a = entry.agent ?? entry;
+      if (a.id && a.archivedAt && cachedPillSummaries.delete(a.id)) {
+        schedulePillSummaryCacheFlush();
+      }
       if (!a.id || !a.workspaceId || a.archivedAt || a.background || a.status === "closed") continue;
       liveIds.add(a.id);
+      const snap = buildSnapshotPayload(a);
       attachOrUpdateAgent(
         a.id,
         a.workspaceId,
-        { status: a.status, lastActivityMs: parseActivityMs(a) },
+        {
+          provider: a.provider,
+          status: a.status,
+          lastActivityMs: parseActivityMs(a),
+          rawSnapshot: snap?.patch ?? null,
+          rawSnapshotSig: snap?.sig ?? null,
+          lastUsage: a.lastUsage,
+        },
         false,
       );
     }
@@ -911,7 +1211,13 @@ export function startPillController(
   };
 
   void client.paseo.agents
-    .list({ subscribe: {} })
+    .list({
+      scope: "active",
+      includeBackground: false,
+      sort: [{ key: "updated_at", direction: "desc" }],
+      page: { limit: 100 },
+      subscribe: {},
+    })
     .then((result) => {
       if (disposed) {
         void result.subscription?.release().catch(() => {});
@@ -939,6 +1245,9 @@ export function startPillController(
     const agent = raw.agent;
     if (agent?.id) {
       if (agent.archivedAt || agent.background || !agent.workspaceId || agent.status === "closed") {
+        if (agent.archivedAt && cachedPillSummaries.delete(agent.id)) {
+          schedulePillSummaryCacheFlush();
+        }
         detachAgent(agent.id);
       } else {
         const existing = bundles.get(agent.id);
@@ -946,16 +1255,27 @@ export function startPillController(
           detachAgent(agent.id, false);
         }
         const activityMs = parseActivityMs(agent) || Date.now();
+        const snap = buildSnapshotPayload(agent);
         attachOrUpdateAgent(
           agent.id,
           agent.workspaceId,
-          { status: agent.status, lastActivityMs: activityMs },
+          {
+            provider: agent.provider,
+            status: agent.status,
+            lastActivityMs: activityMs,
+            rawSnapshot: snap?.patch ?? null,
+            rawSnapshotSig: snap?.sig ?? null,
+            lastUsage: agent.lastUsage,
+          },
           true,
         );
-        scheduleWatchedSnapshotSync(agent);
+        scheduleWatchedSnapshotSync(agent, snap);
       }
     } else if (raw.kind === "remove" && raw.agentId) {
       const hadSub = Boolean(bundles.get(raw.agentId)?.sub);
+      if (cachedPillSummaries.delete(raw.agentId)) {
+        schedulePillSummaryCacheFlush();
+      }
       detachAgent(raw.agentId);
       if (hadSub) {
         void client.rpc(syncAgentSnapshotRpc, { agentId: raw.agentId, removed: true }).catch(() => {});
@@ -964,6 +1284,11 @@ export function startPillController(
   });
 
   return () => {
+    if (pillCacheTimer !== null) {
+      clearTimeout(pillCacheTimer);
+      pillCacheTimer = null;
+    }
+    flushPillSummaryCache();
     disposed = true;
     for (const t of reconnectTimers.values()) clearTimeout(t);
     reconnectTimers.clear();
@@ -987,5 +1312,6 @@ export function startPillController(
     for (const id of [...bundles.keys()]) {
       detachAgent(id, false);
     }
+    cachedPillSummaries.clear();
   };
 }

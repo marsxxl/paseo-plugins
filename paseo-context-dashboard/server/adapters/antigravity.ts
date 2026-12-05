@@ -46,6 +46,8 @@ const NEGATIVE_PATH_TTL_MS = 5_000;
 const IO_CONCURRENCY = 8;
 
 const parsedCache = new Map<string, { mtimeMs: number; size: number; parsed: ParsedSessionLog }>();
+const parsedInFlight = new Map<string, Promise<ParsedSessionLog | null>>();
+let cacheEpoch = 0;
 
 interface AntigravityTranscriptEntry {
   path: string;
@@ -77,6 +79,7 @@ export function evictAntigravityAgentCache(agentId: string): void {
 }
 
 export function invalidateAntigravityPathCaches(): void {
+  cacheEpoch += 1;
   brainListCache = null;
   agentPathCache.clear();
   parsedCache.clear();
@@ -103,6 +106,7 @@ export interface SkillsOverheadEntry {
 }
 
 const skillsOverheadCache = new Map<string, SkillsOverheadEntry>();
+const skillsOverheadInFlight = new Map<string, Promise<SkillsOverheadEntry>>();
 
 function antigravityBrainRoot(): string {
   return join(homedir(), ".gemini", "antigravity-cli", "brain");
@@ -115,94 +119,135 @@ export async function estimateLocalAntigravityConfigTokens(cwd: string): Promise
   if (cached && now - cached.at < 60_000) {
     return cached;
   }
+  const existing = skillsOverheadInFlight.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
 
-  let skillsTokens = 0;
-  let rulesTokens = 0;
-  const mcpTokens = 2_800; // Paseo MCP tool definitions baseline
-  const pluginsTokens = 1_200; // Built-in slash/plugin instructions baseline
-  const items: LocalConfigItem[] = [];
-  const seenFiles = new Set<string>();
+  const epoch = cacheEpoch;
+  const job = (async (): Promise<SkillsOverheadEntry> => {
+    const mcpTokens = 2_800; // Paseo MCP tool definitions baseline
+    const pluginsTokens = 1_200; // Built-in slash/plugin instructions baseline
+    const items: LocalConfigItem[] = [];
+    const seenFiles = new Set<string>();
 
-  const skillDirs: Array<{ dir: string; scope: string }> = [
-    { dir: join(homedir(), ".gemini", "config", "skills"), scope: "用户技能" },
-    { dir: join(homedir(), ".agents", "skills"), scope: "Agent 技能" },
-    { dir: join(homedir(), ".gemini", "antigravity-cli", "builtin", "skills"), scope: "内置技能" },
-  ];
-  for (const { dir, scope } of skillDirs) {
-    try {
-      const entries = await fs.readdir(dir, { withFileTypes: true });
+    const skillDirs: Array<{ dir: string; scope: string }> = [
+      { dir: join(homedir(), ".gemini", "config", "skills"), scope: "用户技能" },
+      { dir: join(homedir(), ".agents", "skills"), scope: "Agent 技能" },
+      { dir: join(homedir(), ".gemini", "antigravity-cli", "builtin", "skills"), scope: "内置技能" },
+    ];
+    const dirListings = await Promise.all(
+      skillDirs.map(async ({ dir, scope }) => {
+        try {
+          const entries = await fs.readdir(dir, { withFileTypes: true });
+          return { dir, scope, entries };
+        } catch {
+          return { dir, scope, entries: [] };
+        }
+      }),
+    );
+
+    const skillTargets: Array<{ name: string; skillPath: string; scope: string }> = [];
+    for (const { dir, scope, entries } of dirListings) {
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
         const skillPath = join(dir, entry.name, "SKILL.md");
         if (seenFiles.has(skillPath)) continue;
-        const skillMd = await safeReadText(skillPath);
-        if (skillMd) {
-          seenFiles.add(skillPath);
-          const fmMatch = /^---\s*\n([\s\S]*?)\n---/.exec(skillMd);
-          const snippet = fmMatch ? fmMatch[1]! : skillMd.slice(0, 260);
-          const tok = estimateTokensFromText(snippet);
-          skillsTokens += tok;
-          items.push({
-            label: `${entry.name} / SKILL.md`,
-            detail: scope,
-            filePath: skillPath,
-            kind: "skill",
-            tokens: tok,
-            charLength: skillMd.length,
-            byteLength: Buffer.byteLength(skillMd, "utf8"),
-          });
-        }
+        seenFiles.add(skillPath);
+        skillTargets.push({ name: entry.name, skillPath, scope });
       }
-    } catch {
-      // Directory absent
     }
-  }
 
-  const ruleFiles: Array<{ file: string; scope: string }> = [
-    { file: join(homedir(), ".gemini", "GEMINI.md"), scope: "全局规则" },
-    ...(cacheKey
-      ? [
-          { file: join(cacheKey, "AGENTS.md"), scope: "项目规则" },
-          { file: join(cacheKey, "CLAUDE.md"), scope: "项目规则" },
-          { file: join(cacheKey, "GEMINI.md"), scope: "项目规则" },
-        ]
-      : []),
-  ];
-  for (const { file, scope } of ruleFiles) {
-    if (seenFiles.has(file)) continue;
-    const content = await safeReadText(file);
-    if (content) {
-      seenFiles.add(file);
+    const ruleCandidates: Array<{ file: string; scope: string }> = [
+      { file: join(homedir(), ".gemini", "config", "GEMINI.md"), scope: "全局规则" },
+      { file: join(homedir(), ".gemini", "config", "AGENTS.md"), scope: "全局规则" },
+      { file: join(homedir(), ".gemini", "GEMINI.md"), scope: "全局规则" },
+      ...(cacheKey
+        ? [
+            { file: join(cacheKey, "AGENTS.md"), scope: "项目规则" },
+            { file: join(cacheKey, "CLAUDE.md"), scope: "项目规则" },
+            { file: join(cacheKey, "GEMINI.md"), scope: "项目规则" },
+          ]
+        : []),
+    ];
+    const ruleTargets: Array<{ file: string; scope: string }> = [];
+    for (const candidate of ruleCandidates) {
+      if (seenFiles.has(candidate.file)) continue;
+      seenFiles.add(candidate.file);
+      ruleTargets.push(candidate);
+    }
+
+    const [skillContents, ruleContents] = await Promise.all([
+      Promise.all(skillTargets.map((t) => safeReadText(t.skillPath))),
+      Promise.all(ruleTargets.map((t) => safeReadText(t.file))),
+    ]);
+
+    let skillsTokens = 0;
+    for (let i = 0; i < skillTargets.length; i += 1) {
+      const skillMd = skillContents[i];
+      if (!skillMd) continue;
+      const target = skillTargets[i]!;
+      const fmMatch = /^---\s*\n([\s\S]*?)\n---/.exec(skillMd);
+      const snippet = fmMatch ? fmMatch[1]! : skillMd.slice(0, 260);
+      const tok = estimateTokensFromText(snippet);
+      skillsTokens += tok;
+      items.push({
+        label: `${target.name} / SKILL.md`,
+        detail: target.scope,
+        filePath: target.skillPath,
+        kind: "skill",
+        tokens: tok,
+        charLength: skillMd.length,
+        byteLength: Buffer.byteLength(skillMd, "utf8"),
+      });
+    }
+
+    let rulesTokens = 0;
+    for (let i = 0; i < ruleTargets.length; i += 1) {
+      const content = ruleContents[i];
+      if (!content) continue;
+      const target = ruleTargets[i]!;
       const tok = estimateTokensFromText(content);
       rulesTokens += tok;
       items.push({
-        label: basename(file),
-        detail: scope,
-        filePath: file,
+        label: basename(target.file),
+        detail: target.scope,
+        filePath: target.file,
         kind: "rule",
         tokens: tok,
         charLength: content.length,
         byteLength: Buffer.byteLength(content, "utf8"),
       });
     }
-  }
 
-  items.sort((a, b) => b.tokens - a.tokens);
+    items.sort((a, b) => b.tokens - a.tokens);
 
-  const entry: SkillsOverheadEntry = {
-    at: now,
-    skillsTokens,
-    rulesTokens,
-    mcpTokens,
-    pluginsTokens,
-    items,
-  };
-  skillsOverheadCache.set(cacheKey, entry);
-  if (skillsOverheadCache.size > 64) {
-    const oldestKey = skillsOverheadCache.keys().next().value;
-    if (oldestKey !== undefined) skillsOverheadCache.delete(oldestKey);
+    const entry: SkillsOverheadEntry = {
+      at: Date.now(),
+      skillsTokens,
+      rulesTokens,
+      mcpTokens,
+      pluginsTokens,
+      items,
+    };
+    if (epoch === cacheEpoch) {
+      skillsOverheadCache.set(cacheKey, entry);
+      if (skillsOverheadCache.size > 64) {
+        const oldestKey = skillsOverheadCache.keys().next().value;
+        if (oldestKey !== undefined) skillsOverheadCache.delete(oldestKey);
+      }
+    }
+    return entry;
+  })();
+
+  skillsOverheadInFlight.set(cacheKey, job);
+  try {
+    return await job;
+  } finally {
+    if (skillsOverheadInFlight.get(cacheKey) === job) {
+      skillsOverheadInFlight.delete(cacheKey);
+    }
   }
-  return entry;
 }
 
 async function listAntigravityTranscripts(force = false): Promise<AntigravityTranscriptEntry[]> {
@@ -336,8 +381,14 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
   }
   const verified: VerifiedCandidate[] = [];
 
-  for (const candidate of candidates.slice(0, 12)) {
-    const head = await safeReadHead(candidate.path, 32_768);
+  const topCandidates = candidates.slice(0, 12);
+  const candidateHeads = await Promise.all(
+    topCandidates.map((candidate) => safeReadHead(candidate.path, 32_768)),
+  );
+
+  for (let idx = 0; idx < topCandidates.length; idx += 1) {
+    const candidate = topCandidates[idx]!;
+    const head = candidateHeads[idx];
     if (!head) continue;
 
     const fileCreated = extractFirstJsonTimestampMs(head);
@@ -431,6 +482,30 @@ export async function parseAntigravityTranscript(
     return cached.parsed;
   }
 
+  const inFlightKey = `${filePath}:${st.mtimeMs}:${st.size}`;
+  const existingJob = parsedInFlight.get(inFlightKey);
+  if (existingJob) {
+    return existingJob;
+  }
+
+  const epoch = cacheEpoch;
+  const job = parseAntigravityTranscriptUncached(filePath, cwd, st, epoch);
+  parsedInFlight.set(inFlightKey, job);
+  try {
+    return await job;
+  } finally {
+    if (parsedInFlight.get(inFlightKey) === job) {
+      parsedInFlight.delete(inFlightKey);
+    }
+  }
+}
+
+async function parseAntigravityTranscriptUncached(
+  filePath: string,
+  cwd: string,
+  st: { mtimeMs: number; size: number },
+  epoch: number,
+): Promise<ParsedSessionLog | null> {
   const configBaseline = await estimateLocalAntigravityConfigTokens(cwd);
 
   let modelId: string | null = null;
@@ -779,7 +854,9 @@ export async function parseAntigravityTranscript(
     ...speedSummary,
   };
 
-  setBoundedCache(parsedCache, filePath, { mtimeMs: st.mtimeMs, size: st.size, parsed }, MAX_PARSED_CACHE_ENTRIES);
+  if (epoch === cacheEpoch) {
+    setBoundedCache(parsedCache, filePath, { mtimeMs: st.mtimeMs, size: st.size, parsed }, MAX_PARSED_CACHE_ENTRIES);
+  }
   return parsed;
 }
 

@@ -8,7 +8,11 @@
       "description": "Real-time context window usage, token throughput, cache hit rate, activity heatmap, one-click manual /compact, and shareable usage receipts."
     }
   },
-  "media": [],
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/cover.png",
+    "assets/detail.png"
+  ],
   "requirements": {
     "paseo": ">=0.19.0"
   }

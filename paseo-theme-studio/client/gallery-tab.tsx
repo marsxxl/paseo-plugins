@@ -875,7 +875,7 @@ export function GalleryTab({
         </View>
       ) : null}
 
-      {/* Curated Presets Section (Symmetrical 3x2 Desktop Grid) */}
+      {/* Curated Presets Section (Responsive 3-Column Desktop Grid) */}
       {visiblePresets.length > 0 ? (
         <View style={{ gap: 12 }}>
           <View

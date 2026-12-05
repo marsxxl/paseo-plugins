@@ -217,7 +217,22 @@ export default function contribute(client: PluginClientContext) {
         id: "open-theme-studio",
         title: strings.cmdOpenStudio,
         icon: "Palette",
-        keywords: ["theme", "color", "ivory", "dark", "light", "css", "主题", "配色", "外观"],
+        keywords: [
+          "theme",
+          "color",
+          "ivory",
+          "porcelain",
+          "sky",
+          "obsidian",
+          "dark",
+          "light",
+          "css",
+          "主题",
+          "配色",
+          "外观",
+          "白瓷",
+          "曜石",
+        ],
         context: "global",
         onSelect({ openScreen }) {
           openScreen({ screenId: STUDIO_SCREEN_ID });

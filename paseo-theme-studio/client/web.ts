@@ -240,6 +240,7 @@ const POLISH_SLICE_SPECS: ReadonlyArray<{
   guardPositionals: boolean;
 }> = [
   { key: "explorerBg", id: "paseo-theme-studio-explorer-bg", guardPositionals: false },
+  { key: "porcelainMaterial", id: "paseo-theme-studio-porcelain", guardPositionals: false },
   { key: "strongLightInk", id: "paseo-theme-studio-light-ink", guardPositionals: false },
   { key: "subpixel", id: "paseo-theme-studio-subpixel", guardPositionals: false },
   { key: "boldSidebar", id: "paseo-theme-studio-bold-sidebar", guardPositionals: true },

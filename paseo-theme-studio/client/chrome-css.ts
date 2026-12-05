@@ -120,28 +120,28 @@ ${SURFACE_SELECTOR}:is([hidden], [aria-hidden="true"], [data-state="closed"], [s
 ${SURFACE_SELECTOR} {
   border-radius: 12px !important;
   border-color: var(--colors-border) !important;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42) !important;
+  box-shadow: var(--ts-pop-shadow, 0 10px 28px rgba(0, 0, 0, 0.42)) !important;
   background-color: var(--ts-control) !important;
 }
 :root:is(.light, .pluginLight) ${SURFACE_SELECTOR} {
   background-color: var(--ts-raised) !important;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+  box-shadow: var(--ts-pop-shadow-light, 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06)) !important;
 }
 /* Plugin popover outer shells (addComposerPill behavior: popover): frame, shadow & corners only.
    Intentionally never tagged with data-ts-surface so plugin-owned inner controls stay untouched. */
 [data-ts-part="plugin-popover"] {
   border-radius: 12px !important;
   border-color: var(--colors-border) !important;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42) !important;
+  box-shadow: var(--ts-pop-shadow, 0 10px 28px rgba(0, 0, 0, 0.42)) !important;
 }
 :root:is(.light, .pluginLight) [data-ts-part="plugin-popover"] {
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+  box-shadow: var(--ts-pop-shadow-light, 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06)) !important;
 }
 [data-ts-setting-menu] {
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2) !important;
+  box-shadow: var(--ts-pop-shadow-sm, 0 6px 18px rgba(0, 0, 0, 0.2)) !important;
 }
 :root:is(.light, .pluginLight) [data-ts-setting-menu] {
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12) !important;
+  box-shadow: var(--ts-pop-shadow-sm-light, 0 6px 18px rgba(0, 0, 0, 0.12)) !important;
 }
 
 /* Clean cursor & rounded interactive rows inside popovers/menus (cursor inherits cleanly without '*' bucket). */

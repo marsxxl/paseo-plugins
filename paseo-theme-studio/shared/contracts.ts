@@ -114,7 +114,14 @@ export const ThemeStudioSettingsSchema = z.object({
   favoriteThemeIds: z
     .array(z.string())
     .max(16)
-    .default(["preset-ivory", "preset-ivory-ink", "preset-codex-dark", "preset-claude-dark"]),
+    .default([
+      "preset-ivory",
+      "preset-ivory-ink",
+      "preset-codex-dark",
+      "preset-claude-dark",
+      "preset-porcelain-sky",
+      "preset-porcelain-obsidian",
+    ]),
   sidebarPlacement: SidebarPlacementSchema.default("sidebar_footer"),
   language: LanguagePrefSchema.default("auto"),
   polish: PolishOptionsSchema.prefault({}),
@@ -212,6 +219,7 @@ export function makeCustomThemeId(name: string, existingIds: ReadonlySet<string>
 
 export interface StudioPolishCssSlices {
   explorerBg: string;
+  porcelainMaterial: string;
   strongLightInk: string;
   subpixel: string;
   boldSidebar: string;
@@ -220,15 +228,86 @@ export interface StudioPolishCssSlices {
   customCss: string;
 }
 
+const PORCELAIN_SKY_CATALOG_ID = themeCatalogId("preset-porcelain-sky");
+const PORCELAIN_OBSIDIAN_CATALOG_ID = themeCatalogId("preset-porcelain-obsidian");
+
 /** Build feature-scoped desktop/web polish stylesheets so toggling one switch never rewrites unrelated CSS. */
 export function buildStudioPolishCssSlices(
   polish: PolishOptions,
   activeThemeHasSidebar: boolean,
+  activePluginThemeId: string | null = null,
 ): StudioPolishCssSlices {
   const explorerBg =
     polish.syncExplorerSidebarBg && activeThemeHasSidebar
       ? '[data-testid="workspace-explorer-sidebar"] [data-testid="workspace-tabs-row"] { background-color: var(--colors-surface-sidebar) !important; }'
       : "";
+
+  let porcelainMaterial = "";
+  if (polish.uiSurfaceSkin && activePluginThemeId === PORCELAIN_SKY_CATALOG_ID) {
+    porcelainMaterial = `:root.pluginLight {
+  --colors-status-success: #12b886 !important;
+  --colors-status-warning: #d99b26 !important;
+  --colors-status-danger: #d95f59 !important;
+  --ts-pop-shadow-light: 0 10px 26px rgba(24, 58, 108, 0.11), 0 1px 3px rgba(24, 58, 108, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --ts-pop-shadow-sm-light: 0 6px 18px rgba(24, 58, 108, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+:root.pluginLight[data-ts-window="floating"] [data-ts-win="panel"] {
+  box-shadow: 0 1px 3px rgba(24, 58, 108, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+:root.pluginLight [data-ts-part="composer"] {
+  background-color: #ffffff !important;
+  border-color: #d5e1f2 !important;
+  box-shadow: 0 3px 12px rgba(24, 58, 108, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+:root.pluginLight [data-ts-part="composer"]:focus-within {
+  border-color: #9dc1fb !important;
+}
+:root.pluginLight [data-testid="composer-fullscreen"] [data-ts-part="composer"] {
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+:root.pluginLight [data-testid="user-message"] {
+  background-image: linear-gradient(148deg, #f3f8ff 0%, #e6f0fe 100%);
+  border-color: #cfe0f9 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+:root.pluginLight ::selection {
+  background-color: rgba(47, 124, 246, 0.18);
+  color: #111824;
+}`;
+  } else if (polish.uiSurfaceSkin && activePluginThemeId === PORCELAIN_OBSIDIAN_CATALOG_ID) {
+    porcelainMaterial = `:root.pluginDark {
+  --colors-status-success: #20c997 !important;
+  --colors-status-warning: #e5ad3c !important;
+  --colors-status-danger: #e4716a !important;
+  --ts-pop-shadow: 0 12px 30px rgba(4, 8, 15, 0.48), inset 0 1px 0 rgba(205, 222, 248, 0.1);
+  --ts-pop-shadow-sm: 0 6px 18px rgba(4, 8, 15, 0.36), inset 0 1px 0 rgba(205, 222, 248, 0.09);
+}
+:root.pluginDark[data-ts-window="floating"] [data-ts-win="panel"] {
+  box-shadow: 0 2px 6px rgba(4, 8, 15, 0.34), inset 0 1px 0 rgba(205, 222, 248, 0.08);
+}
+:root.pluginDark [data-ts-part="composer"] {
+  background-color: #18202f !important;
+  border-color: #2b3a52 !important;
+  box-shadow: 0 4px 14px rgba(4, 8, 15, 0.28), inset 0 1px 0 rgba(205, 222, 248, 0.09);
+}
+:root.pluginDark [data-ts-part="composer"]:focus-within {
+  border-color: rgba(104, 164, 255, 0.46) !important;
+}
+:root.pluginDark [data-testid="composer-fullscreen"] [data-ts-part="composer"] {
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+:root.pluginDark [data-testid="user-message"] {
+  background-image: linear-gradient(150deg, #21324e 0%, #19263c 100%);
+  border-color: rgba(140, 186, 255, 0.24) !important;
+  box-shadow: inset 0 1px 0 rgba(205, 222, 248, 0.11);
+}
+:root.pluginDark ::selection {
+  background-color: rgba(104, 164, 255, 0.26);
+  color: #f4f7fc;
+}`;
+  }
 
   const strongLightInk = polish.strongLightInk
     ? `:root.light,
@@ -607,6 +686,7 @@ ${MD} a {
 
   return {
     explorerBg,
+    porcelainMaterial,
     strongLightInk,
     subpixel,
     boldSidebar,
@@ -617,8 +697,12 @@ ${MD} a {
 }
 
 /** Build the combined optional desktop/web reading-contrast & custom CSS stylesheet. */
-export function buildStudioPolishCss(polish: PolishOptions, activeThemeHasSidebar: boolean): string {
-  const slices = buildStudioPolishCssSlices(polish, activeThemeHasSidebar);
+export function buildStudioPolishCss(
+  polish: PolishOptions,
+  activeThemeHasSidebar: boolean,
+  activePluginThemeId: string | null = null,
+): string {
+  const slices = buildStudioPolishCssSlices(polish, activeThemeHasSidebar, activePluginThemeId);
   return Object.values(slices)
     .filter(Boolean)
     .join("\n\n");

@@ -282,7 +282,7 @@ const ZH: CindyStrings = {
   archivedCappedHint: (limit) => `仅显示最近 ${limit} 条已归档对话`,
 
   modelPillFallback: "选择模型",
-  modelPillTitle: "Cindy 统一模型与推理参数面板",
+  modelPillTitle: "切换模型",
   tabAll: "全部",
   tabRecent: "最近",
   tabFavorites: "收藏",
@@ -476,7 +476,7 @@ const EN: CindyStrings = {
   archivedCappedHint: (limit) => `Showing most recent ${limit} archived conversations`,
 
   modelPillFallback: "Select model",
-  modelPillTitle: "Cindy Unified Model & Effort Picker",
+  modelPillTitle: "Switch model",
   tabAll: "All",
   tabRecent: "Recent",
   tabFavorites: "Favorites",

@@ -382,6 +382,7 @@ export const watchAgentTelemetrySub = defineSubscription({
   name: "telemetry.watch-agent",
   input: z.object({
     agentId: z.string(),
+    initialSnapshot: z.record(z.string(), z.unknown()).optional(),
   }),
   event: SessionTelemetrySchema,
 });

@@ -1,8 +1,33 @@
 import { Platform } from "react-native";
 import {
+  type ProgressSource,
+  ProgressSourceSchema,
+  type StepStatus,
+  StepStatusSchema,
   WorkProgressSettingsSchema,
   type WorkProgressSettingsValues,
 } from "../shared/contracts";
+
+export interface CachedTrackedStep {
+  id: string;
+  title: string;
+  activeLabel?: string;
+  status: StepStatus;
+  startedAtMs?: number;
+  completedAtMs?: number;
+}
+
+export interface CachedAgentProgressEntry {
+  source: ProgressSource;
+  steps: CachedTrackedStep[];
+  planNote: string | null;
+  turnStartedAtMs: number | null;
+  turnEndedAtMs: number | null;
+  stepsStartedAtMs: number | null;
+  stepsEndedAtMs: number | null;
+  lastTurnOutcome: "completed" | "failed" | "canceled" | null;
+  savedAtMs: number;
+}
 
 // Minimal structural web types kept strictly inside client/web.ts so tsconfig stays DOM-free.
 interface WebStyleDecl {
@@ -77,6 +102,10 @@ declare const localStorage: WebStorage | undefined;
 declare const navigator: WebNavigator | undefined;
 
 const SETTINGS_CACHE_KEY = "paseo-work-progress:settings-v1";
+const SNAPSHOTS_CACHE_KEY = "paseo-work-progress:snapshots-v1";
+const MAX_CACHED_PROGRESS_AGENTS = 30;
+const MAX_CACHED_STEPS_PER_AGENT = 24;
+const CACHED_PROGRESS_TTL_MS = 14 * 24 * 60 * 60_000;
 const SPINNER_STYLE_ID = "pwp-spinner-styles";
 const HIDDEN_ROOT_ATTR = "data-pwp-hidden";
 const SPINNER_CSS =
@@ -109,6 +138,113 @@ export function writeCachedWorkProgressSettings(values: WorkProgressSettingsValu
     const serialized = JSON.stringify(values);
     if (localStorage.getItem(SETTINGS_CACHE_KEY) === serialized) return;
     localStorage.setItem(SETTINGS_CACHE_KEY, serialized);
+  } catch {
+    // Ignore storage quota or restricted-context errors.
+  }
+}
+
+function asOptionalFiniteMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function asNullableFiniteMs(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export function readCachedAgentProgressMap(): Map<string, CachedAgentProgressEntry> {
+  const result = new Map<string, CachedAgentProgressEntry>();
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") {
+    return result;
+  }
+  try {
+    const raw = localStorage.getItem(SNAPSHOTS_CACHE_KEY);
+    if (!raw) return result;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
+    const now = Date.now();
+    const validEntries: Array<[string, CachedAgentProgressEntry]> = [];
+    for (const [agentId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!agentId || !value || typeof value !== "object" || Array.isArray(value)) continue;
+      const rec = value as Record<string, unknown>;
+      const savedAtMs = asOptionalFiniteMs(rec.savedAtMs);
+      if (savedAtMs === undefined || now - savedAtMs > CACHED_PROGRESS_TTL_MS) continue;
+      const sourceParsed = ProgressSourceSchema.safeParse(rec.source);
+      if (!sourceParsed.success) continue;
+      if (!Array.isArray(rec.steps) || rec.steps.length === 0) continue;
+      const steps: CachedTrackedStep[] = [];
+      for (const rawStep of rec.steps.slice(0, MAX_CACHED_STEPS_PER_AGENT)) {
+        if (!rawStep || typeof rawStep !== "object" || Array.isArray(rawStep)) continue;
+        const s = rawStep as Record<string, unknown>;
+        if (typeof s.id !== "string" || !s.id || typeof s.title !== "string" || !s.title) continue;
+        const statusParsed = StepStatusSchema.safeParse(s.status);
+        if (!statusParsed.success) continue;
+        const startedAtMs = asOptionalFiniteMs(s.startedAtMs);
+        const completedAtMs = asOptionalFiniteMs(s.completedAtMs);
+        steps.push({
+          id: s.id,
+          title: s.title.slice(0, 200),
+          ...(typeof s.activeLabel === "string" && s.activeLabel
+            ? { activeLabel: s.activeLabel.slice(0, 200) }
+            : {}),
+          status: statusParsed.data,
+          ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+          ...(completedAtMs !== undefined ? { completedAtMs } : {}),
+        });
+      }
+      if (steps.length === 0) continue;
+      const outcome =
+        rec.lastTurnOutcome === "completed" ||
+        rec.lastTurnOutcome === "failed" ||
+        rec.lastTurnOutcome === "canceled"
+          ? rec.lastTurnOutcome
+          : null;
+      validEntries.push([
+        agentId,
+        {
+          source: sourceParsed.data,
+          steps,
+          planNote: typeof rec.planNote === "string" ? rec.planNote.slice(0, 240) : null,
+          turnStartedAtMs: asNullableFiniteMs(rec.turnStartedAtMs),
+          turnEndedAtMs: asNullableFiniteMs(rec.turnEndedAtMs),
+          stepsStartedAtMs: asNullableFiniteMs(rec.stepsStartedAtMs),
+          stepsEndedAtMs: asNullableFiniteMs(rec.stepsEndedAtMs),
+          lastTurnOutcome: outcome,
+          savedAtMs,
+        },
+      ]);
+    }
+    validEntries.sort((a, b) => b[1].savedAtMs - a[1].savedAtMs);
+    for (const [agentId, entry] of validEntries.slice(0, MAX_CACHED_PROGRESS_AGENTS)) {
+      result.set(agentId, entry);
+    }
+  } catch {
+    // Ignore corrupt cache or restricted-context errors.
+  }
+  return result;
+}
+
+export function writeCachedAgentProgressMap(
+  entries: ReadonlyMap<string, CachedAgentProgressEntry>,
+): void {
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    const now = Date.now();
+    const ranked = [...entries.entries()]
+      .filter(([, entry]) => entry.steps.length > 0 && now - entry.savedAtMs <= CACHED_PROGRESS_TTL_MS)
+      .sort((a, b) => b[1].savedAtMs - a[1].savedAtMs)
+      .slice(0, MAX_CACHED_PROGRESS_AGENTS);
+    const payload: Record<string, CachedAgentProgressEntry> = {};
+    for (const [agentId, entry] of ranked) {
+      payload[agentId] = {
+        ...entry,
+        steps: entry.steps.slice(0, MAX_CACHED_STEPS_PER_AGENT),
+      };
+    }
+    const serialized = JSON.stringify(payload);
+    if (localStorage.getItem(SNAPSHOTS_CACHE_KEY) === serialized) return;
+    localStorage.setItem(SNAPSHOTS_CACHE_KEY, serialized);
   } catch {
     // Ignore storage quota or restricted-context errors.
   }

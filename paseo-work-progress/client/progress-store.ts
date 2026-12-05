@@ -1,6 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import {
   DEFAULT_WORK_PROGRESS_SETTINGS,
+  type ProgressMilestoneData,
   type ProgressSource,
   type ProgressStep,
   type StepStatus,
@@ -31,9 +32,12 @@ import {
   synthesizeStagesFromActivities,
 } from "./progress-parser";
 import {
+  type CachedAgentProgressEntry,
   isWebDocumentHidden,
+  readCachedAgentProgressMap,
   readCachedWorkProgressSettings,
   subscribeWebVisibilityChange,
+  writeCachedAgentProgressMap,
   writeCachedWorkProgressSettings,
 } from "./web";
 
@@ -132,6 +136,10 @@ interface InternalAgentState {
   hydrated: boolean;
   hydrating: boolean;
   pendingRehydrate: boolean;
+  seededFromCache: boolean;
+  seededMilestoneTsMs: number | null;
+  seededMilestoneScore: number;
+  seededHasReplace: boolean;
   frozenActionCallIds: Set<string>;
   timelineSub: PaseoAgentTimelineSubscription | null;
   idleReleaseTimer: ReturnType<typeof setTimeout> | null;
@@ -149,8 +157,12 @@ interface InternalAgentState {
 const MAX_RECENT_ACTIONS = 80;
 const MAX_TRACKED_STATES = 250;
 const MAX_ARCHIVED_AGENT_IDS = 500;
+const MAX_PENDING_MILESTONE_SEEDS = 30;
+const MAX_CACHED_PROGRESS_ENTRIES = 30;
+const PROGRESS_CACHE_PERSIST_DELAY_MS = 1_000;
+const FOREGROUND_HYDRATE_DEBOUNCE_MS = 120;
 const HYDRATE_CONCURRENCY = 3;
-const EARLIER_PLAN_BACKFILL_LIMIT = 20;
+const EARLIER_PLAN_BACKFILL_LIMIT = 50;
 const IDLE_UNSUBSCRIBE_MS = 45_000;
 const FINALIZE_FALLBACK_MS = 650;
 const RESUBSCRIBE_BASE_MS = 1000;
@@ -273,6 +285,16 @@ export class WorkProgressStore {
   private readonly workspaceAgents = new Map<string, Set<string>>();
   private readonly pendingFetches = new Set<string>();
   private readonly archivedAgentIds = new Set<string>();
+  private readonly cachedProgressMap: Map<string, CachedAgentProgressEntry>;
+  private readonly pendingMilestoneSeeds = new Map<
+    string,
+    { data: ProgressMilestoneData; timestampMs: number; score: number }
+  >();
+  private persistCacheTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistCacheDirty = false;
+  private foregroundHydrateTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingForegroundAgentId: string | null = null;
+  private lastForegroundAgentId: string | null = null;
   private readonly hydrateQueue: Array<{
     state: InternalAgentState;
     attempt: number;
@@ -305,6 +327,7 @@ export class WorkProgressStore {
     const cached = readCachedWorkProgressSettings();
     this.settings = cached ?? DEFAULT_WORK_PROGRESS_SETTINGS;
     this.lastCachedSettingsJson = cached ? JSON.stringify(cached) : null;
+    this.cachedProgressMap = readCachedAgentProgressMap();
   }
 
   getSettings(): WorkProgressSettingsValues {
@@ -568,6 +591,257 @@ export class WorkProgressStore {
     this.ensureTracked(agentId, { explicitOpen: true });
   }
 
+  /**
+   * Hydrate the single agent tab currently opened/focused by the user in the foreground
+   * (debounced so rapid sidebar switching only reads the session the user stops on).
+   * Safe for Antigravity: Paseo itself has already opened this foreground session on screen,
+   * and unopened/background sessions are never fetched.
+   */
+  scheduleForegroundHydrate(agentId: string): void {
+    if (this.disposed || !agentId || this.archivedAgentIds.has(agentId)) return;
+    this.lastForegroundAgentId = agentId;
+    const existing = this.states.get(agentId);
+    if (existing) {
+      if (existing.hydrated || existing.hydrating) return;
+      if (isAgentActiveStatus(existing.agentStatus)) {
+        this.ensureTracked(agentId);
+        return;
+      }
+      // If restored from localStorage with exact timings for the same updatedAt, skip refetch.
+      const cachedEndMs = Math.max(existing.turnEndedAtMs ?? 0, existing.stepsEndedAtMs ?? 0);
+      if (
+        existing.seededFromCache &&
+        existing.steps.length > 0 &&
+        (existing.turnStartedAtMs !== null || existing.stepsStartedAtMs !== null) &&
+        cachedEndMs > 0 &&
+        existing.lastUpdatedAtMs <= cachedEndMs + 5_000
+      ) {
+        return;
+      }
+    }
+    if (this.pendingForegroundAgentId === agentId && this.foregroundHydrateTimer !== null) {
+      return;
+    }
+    if (this.foregroundHydrateTimer !== null) {
+      clearTimeout(this.foregroundHydrateTimer);
+    }
+    this.pendingForegroundAgentId = agentId;
+    this.foregroundHydrateTimer = setTimeout(() => {
+      const targetId = this.pendingForegroundAgentId;
+      this.foregroundHydrateTimer = null;
+      this.pendingForegroundAgentId = null;
+      if (!this.disposed && targetId && !this.archivedAgentIds.has(targetId)) {
+        this.ensureTracked(targetId, { explicitOpen: true });
+      }
+    }, FOREGROUND_HYDRATE_DEBOUNCE_MS);
+  }
+
+  /**
+   * Purely local fallback recovery for idle/historical sessions after reload or restart:
+   * consumes the milestone data already rendered by Paseo in the active timeline without
+   * triggering any background `timeline.refetch()` call (fully honoring Antigravity Safety Guard).
+   */
+  seedFromMilestone(
+    agentId: string,
+    data: ProgressMilestoneData,
+    timestamp?: Date | number | string | null,
+  ): void {
+    if (this.disposed || !agentId) return;
+    const rawTs =
+      timestamp instanceof Date
+        ? timestamp.getTime()
+        : typeof timestamp === "number"
+          ? timestamp
+          : typeof timestamp === "string"
+            ? Date.parse(timestamp)
+            : NaN;
+    const timestampMs = Number.isFinite(rawTs) && rawTs > 0 ? rawTs : 0;
+
+    const existing = this.states.get(agentId);
+    if (!existing) {
+      if (!data.deltaAction && data.steps.length > 0) {
+        const stats = computeStepStats(data.steps);
+        const score = (stats.done + stats.skipped + stats.failed) * 100 + stats.total;
+        const prev = this.pendingMilestoneSeeds.get(agentId);
+        if (
+          !prev ||
+          timestampMs > prev.timestampMs ||
+          (timestampMs === prev.timestampMs && score >= prev.score)
+        ) {
+          if (this.pendingMilestoneSeeds.has(agentId)) {
+            this.pendingMilestoneSeeds.delete(agentId);
+          } else if (this.pendingMilestoneSeeds.size >= MAX_PENDING_MILESTONE_SEEDS) {
+            const oldest = this.pendingMilestoneSeeds.keys().next().value;
+            if (oldest !== undefined) this.pendingMilestoneSeeds.delete(oldest);
+          }
+          this.pendingMilestoneSeeds.set(agentId, { data, timestampMs, score });
+        }
+      }
+      this.ensureTracked(agentId);
+      return;
+    }
+
+    if (this.applyMilestoneSeedToState(existing, data, timestampMs)) {
+      this.rebuildSnapshot(existing);
+      this.emitAgent(existing);
+      this.recordCachedProgress(existing);
+    }
+    this.ensureTracked(agentId);
+  }
+
+  private applyMilestoneSeedToState(
+    state: InternalAgentState,
+    data: ProgressMilestoneData,
+    timestampMs: number,
+  ): boolean {
+    if (state.hydrated || isAgentActiveStatus(state.agentStatus)) return false;
+
+    if (!data.deltaAction && data.steps.length > 0) {
+      // Preserve a richer persisted snapshot (with exact per-step timings) unless this
+      // rendered milestone comes from a strictly newer turn/timestamp.
+      if (state.seededFromCache && state.steps.length > 0 && state.seededMilestoneTsMs === null) {
+        const cachedEndMs = state.stepsEndedAtMs ?? state.turnEndedAtMs ?? 0;
+        if (cachedEndMs > 0 && (timestampMs === 0 || timestampMs <= cachedEndMs)) {
+          return false;
+        }
+      }
+
+      const stats = computeStepStats(data.steps);
+      const score = (stats.done + stats.skipped + stats.failed) * 100 + stats.total;
+      const prevTs = state.seededMilestoneTsMs ?? -1;
+      if (
+        state.seededHasReplace &&
+        (timestampMs < prevTs || (timestampMs === prevTs && score < state.seededMilestoneScore))
+      ) {
+        return false;
+      }
+
+      const nextSteps: TrackedStep[] = data.steps.map((step) => ({
+        id: step.id,
+        callId: data.callId,
+        title: step.title,
+        ...(step.activeLabel ? { activeLabel: step.activeLabel } : {}),
+        status:
+          state.agentStatus === "error" && step.status === "in_progress" ? "failed" : step.status,
+      }));
+      const unchanged =
+        state.source === data.source &&
+        state.planNote === (data.note ?? null) &&
+        sameTrackedSteps(state.steps, nextSteps);
+      state.seededMilestoneTsMs = timestampMs;
+      state.seededMilestoneScore = score;
+      state.seededHasReplace = true;
+      if (unchanged) return false;
+
+      state.seededFromCache = false;
+      state.source = data.source;
+      state.steps = nextSteps;
+      state.planNote = data.note ?? null;
+      state.turnStartedAtMs = null;
+      state.turnEndedAtMs = null;
+      state.stepsStartedAtMs = null;
+      state.stepsEndedAtMs = timestampMs > 0 ? timestampMs : null;
+      if (state.agentStatus === "error") {
+        state.lastTurnOutcome = "failed";
+      } else if (stats.allDone || stats.allSkipped) {
+        state.lastTurnOutcome = "completed";
+      }
+      if (timestampMs > state.lastUpdatedAtMs) {
+        state.lastUpdatedAtMs = timestampMs;
+      }
+      return true;
+    }
+
+    if (data.deltaAction && !state.seededHasReplace && !state.seededFromCache) {
+      if (data.deltaAction.kind === "create" && data.steps.length > 0) {
+        const incoming = data.steps[0];
+        if (state.steps.some((s) => s.id === incoming.id)) return false;
+        state.source = data.source;
+        state.steps = [
+          ...state.steps,
+          {
+            id: incoming.id,
+            callId: data.callId,
+            title: incoming.title,
+            ...(incoming.activeLabel ? { activeLabel: incoming.activeLabel } : {}),
+            status: incoming.status,
+          },
+        ];
+        if (timestampMs > state.lastUpdatedAtMs) {
+          state.lastUpdatedAtMs = timestampMs;
+        }
+        return true;
+      }
+      if (data.deltaAction.kind === "update" && data.deltaAction.status) {
+        const title = data.deltaAction.title;
+        const nextStatus = data.deltaAction.status;
+        let updated = false;
+        const nextSteps = state.steps.map((s) => {
+          if (s.title === title || `#${s.id}` === title) {
+            if (s.status !== nextStatus) {
+              updated = true;
+              return { ...s, status: nextStatus };
+            }
+          }
+          return s;
+        });
+        if (updated) {
+          state.steps = nextSteps;
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  private recordCachedProgress(state: InternalAgentState): void {
+    if (this.disposed || isAgentActiveStatus(state.agentStatus)) return;
+    if (state.steps.length === 0 || !state.source) return;
+    const entry: CachedAgentProgressEntry = {
+      source: state.source,
+      steps: state.steps.slice(0, 24).map((s) => ({
+        id: s.id,
+        title: s.title,
+        ...(s.activeLabel ? { activeLabel: s.activeLabel } : {}),
+        status: s.status,
+        ...(s.startedAtMs !== undefined ? { startedAtMs: s.startedAtMs } : {}),
+        ...(s.completedAtMs !== undefined ? { completedAtMs: s.completedAtMs } : {}),
+      })),
+      planNote: state.planNote,
+      turnStartedAtMs: state.turnStartedAtMs,
+      turnEndedAtMs: state.turnEndedAtMs,
+      stepsStartedAtMs: state.stepsStartedAtMs,
+      stepsEndedAtMs: state.stepsEndedAtMs,
+      lastTurnOutcome: state.lastTurnOutcome,
+      savedAtMs: Date.now(),
+    };
+    if (this.cachedProgressMap.has(state.agentId)) {
+      this.cachedProgressMap.delete(state.agentId);
+    } else if (this.cachedProgressMap.size >= MAX_CACHED_PROGRESS_ENTRIES) {
+      const oldest = this.cachedProgressMap.keys().next().value;
+      if (oldest !== undefined) this.cachedProgressMap.delete(oldest);
+    }
+    this.cachedProgressMap.set(state.agentId, entry);
+    this.schedulePersistCachedProgress();
+  }
+
+  private schedulePersistCachedProgress(): void {
+    if (this.disposed) return;
+    this.persistCacheDirty = true;
+    if (this.persistCacheTimer !== null) return;
+    this.persistCacheTimer = setTimeout(() => {
+      this.persistCacheTimer = null;
+      this.flushCachedProgress();
+    }, PROGRESS_CACHE_PERSIST_DELAY_MS);
+  }
+
+  private flushCachedProgress(): void {
+    if (!this.persistCacheDirty) return;
+    this.persistCacheDirty = false;
+    writeCachedAgentProgressMap(this.cachedProgressMap);
+  }
+
   private async refreshAgentStatus(agentId: string): Promise<void> {
     if (this.disposed || this.pendingFetches.has(agentId)) return;
     this.pendingFetches.add(agentId);
@@ -587,6 +861,17 @@ export class WorkProgressStore {
   }
 
   dispose(): void {
+    if (this.foregroundHydrateTimer !== null) {
+      clearTimeout(this.foregroundHydrateTimer);
+      this.foregroundHydrateTimer = null;
+    }
+    this.pendingForegroundAgentId = null;
+    this.lastForegroundAgentId = null;
+    if (this.persistCacheTimer !== null) {
+      clearTimeout(this.persistCacheTimer);
+      this.persistCacheTimer = null;
+    }
+    this.flushCachedProgress();
     this.disposed = true;
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
@@ -606,6 +891,8 @@ export class WorkProgressStore {
     this.states.clear();
     this.workspaceAgents.clear();
     this.archivedAgentIds.clear();
+    this.pendingMilestoneSeeds.clear();
+    this.cachedProgressMap.clear();
     this.hydrateQueue.length = 0;
     this.hydrateQueued.clear();
     this.pendingFetches.clear();
@@ -667,7 +954,7 @@ export class WorkProgressStore {
 
     if (!result.pageInfo.hasMore) {
       for (const [agentId, state] of [...this.states.entries()]) {
-        if (!seenIds.has(agentId)) {
+        if (!seenIds.has(agentId) && agentId !== this.lastForegroundAgentId) {
           this.removeState(agentId, state);
           this.emitAgentById(agentId, state.workspaceId);
         }
@@ -715,6 +1002,7 @@ export class WorkProgressStore {
   private removeState(agentId: string, state: InternalAgentState): void {
     this.detachTimeline(state);
     this.states.delete(agentId);
+    this.pendingMilestoneSeeds.delete(agentId);
     this.unindexWorkspaceAgent(state.workspaceId, agentId);
   }
 
@@ -747,6 +1035,20 @@ export class WorkProgressStore {
   }
 
   private markArchivedAgent(agentId: string): void {
+    if (this.lastForegroundAgentId === agentId) {
+      this.lastForegroundAgentId = null;
+    }
+    if (this.pendingForegroundAgentId === agentId) {
+      this.pendingForegroundAgentId = null;
+      if (this.foregroundHydrateTimer !== null) {
+        clearTimeout(this.foregroundHydrateTimer);
+        this.foregroundHydrateTimer = null;
+      }
+    }
+    if (this.cachedProgressMap.delete(agentId)) {
+      this.schedulePersistCachedProgress();
+    }
+    this.pendingMilestoneSeeds.delete(agentId);
     if (this.archivedAgentIds.has(agentId)) {
       this.archivedAgentIds.delete(agentId);
     } else if (this.archivedAgentIds.size >= MAX_ARCHIVED_AGENT_IDS) {
@@ -794,6 +1096,16 @@ export class WorkProgressStore {
   private handleAgentUpdate(update: PaseoAgentUpdate): void {
     if (this.disposed) return;
     if (update.kind === "remove") {
+      if (this.lastForegroundAgentId === update.agentId) {
+        this.lastForegroundAgentId = null;
+      }
+      if (this.pendingForegroundAgentId === update.agentId) {
+        this.pendingForegroundAgentId = null;
+        if (this.foregroundHydrateTimer !== null) {
+          clearTimeout(this.foregroundHydrateTimer);
+          this.foregroundHydrateTimer = null;
+        }
+      }
       const existing = this.states.get(update.agentId);
       if (!existing) return;
       const wsId = existing.workspaceId;
@@ -878,6 +1190,10 @@ export class WorkProgressStore {
         hydrated: false,
         hydrating: false,
         pendingRehydrate: false,
+        seededFromCache: false,
+        seededMilestoneTsMs: null,
+        seededMilestoneScore: 0,
+        seededHasReplace: false,
         frozenActionCallIds: new Set<string>(),
         timelineSub: null,
         idleReleaseTimer: null,
@@ -891,6 +1207,30 @@ export class WorkProgressStore {
         cachedEffectiveStats: EMPTY_STEP_STATS,
         snapshot: null as unknown as AgentProgressSnapshot,
       };
+      if (!isAgentActiveStatus(agent.status)) {
+        const cached = this.cachedProgressMap.get(agent.id);
+        if (cached && cached.steps.length > 0) {
+          created.source = cached.source;
+          created.steps = cached.steps.map((s) => ({ ...s }));
+          created.planNote = cached.planNote;
+          created.turnStartedAtMs = cached.turnStartedAtMs;
+          created.turnEndedAtMs = cached.turnEndedAtMs;
+          created.stepsStartedAtMs = cached.stepsStartedAtMs;
+          created.stepsEndedAtMs = cached.stepsEndedAtMs;
+          created.lastTurnOutcome =
+            agent.status === "error" ? "failed" : cached.lastTurnOutcome;
+          created.seededFromCache = true;
+        }
+        const pendingSeed = this.pendingMilestoneSeeds.get(agent.id);
+        if (pendingSeed) {
+          this.pendingMilestoneSeeds.delete(agent.id);
+          if (this.applyMilestoneSeedToState(created, pendingSeed.data, pendingSeed.timestampMs)) {
+            this.recordCachedProgress(created);
+          }
+        }
+      } else {
+        this.pendingMilestoneSeeds.delete(agent.id);
+      }
       this.rebuildSnapshot(created);
       this.states.set(agent.id, created);
       this.indexWorkspaceAgent(created.workspaceId, created.agentId);
@@ -1266,6 +1606,20 @@ export class WorkProgressStore {
         }
       }
 
+      const savedPriorSeed =
+        !isAgentActiveStatus(state.agentStatus) && state.steps.length > 0
+          ? {
+              source: state.source,
+              steps: state.steps,
+              planNote: state.planNote,
+              turnStartedAtMs: state.turnStartedAtMs,
+              turnEndedAtMs: state.turnEndedAtMs,
+              stepsStartedAtMs: state.stepsStartedAtMs,
+              stepsEndedAtMs: state.stepsEndedAtMs,
+              lastTurnOutcome: state.lastTurnOutcome,
+            }
+          : null;
+
       if (isAgentActiveStatus(state.agentStatus) && liveEventsAdvanced) {
         // Live timeline events arrived while refetch() was in flight for the active turn.
         // Replay persisted history for any earlier pre-subscribe items, then merge live state on top
@@ -1346,11 +1700,32 @@ export class WorkProgressStore {
           this.replayEntries(state, backfill.entries);
         }
       }
+      if (
+        savedPriorSeed &&
+        !isAgentActiveStatus(state.agentStatus) &&
+        state.steps.length === 0 &&
+        state.recentActions.length === 0 &&
+        !state.hadThinking
+      ) {
+        state.source = savedPriorSeed.source;
+        state.steps = savedPriorSeed.steps;
+        state.planNote = savedPriorSeed.planNote;
+        state.turnStartedAtMs = savedPriorSeed.turnStartedAtMs;
+        state.turnEndedAtMs = savedPriorSeed.turnEndedAtMs;
+        state.stepsStartedAtMs = savedPriorSeed.stepsStartedAtMs;
+        state.stepsEndedAtMs = savedPriorSeed.stepsEndedAtMs;
+        state.lastTurnOutcome = savedPriorSeed.lastTurnOutcome;
+      }
       state.hydrated = true;
+      state.seededFromCache = false;
+      state.seededMilestoneTsMs = null;
+      state.seededMilestoneScore = 0;
+      state.seededHasReplace = false;
       state.lastTouchedAtMs = Date.now();
       this.rebuildSnapshot(state);
       this.emitAgent(state);
       this.syncTicker();
+      this.recordCachedProgress(state);
     } catch {
       // Keep best-effort state if timeline fetch fails.
     } finally {
@@ -1682,6 +2057,10 @@ export class WorkProgressStore {
     state.phaseStartedAtMs = startedAtMs;
     state.recentActions = [];
     state.frozenActionCallIds.clear();
+    state.seededFromCache = false;
+    state.seededMilestoneTsMs = null;
+    state.seededMilestoneScore = 0;
+    state.seededHasReplace = false;
     state.currentPhase = "thinking";
     state.lastUpdatedAtMs = startedAtMs;
   }
@@ -1757,6 +2136,7 @@ export class WorkProgressStore {
     if (options?.reconcileSteps !== false) {
       this.reconcileStepsOnTurnEnd(state, endedAtMs, outcome);
     }
+    this.recordCachedProgress(state);
 
     state.lastUpdatedAtMs = Math.max(state.lastUpdatedAtMs, endedAtMs);
   }

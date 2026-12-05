@@ -11,6 +11,7 @@ import {
   subscribePreferenceChanges,
   useDashboardPreferences,
 } from "./client/use-telemetry.js";
+import { readCachedDashboardPrefs } from "./client/web.js";
 
 const SESSION_PANEL_ID = "session-dashboard";
 const GLOBAL_SCREEN_ID = "global-dashboard";
@@ -88,7 +89,9 @@ export default function contribute(client: PluginClientContext) {
     }
   };
 
-  applySidebarPlacement(DEFAULT_DASHBOARD_SETTINGS.entryPlacement);
+  const initialPlacement =
+    readCachedDashboardPrefs()?.entryPlacement ?? DEFAULT_DASHBOARD_SETTINGS.entryPlacement;
+  applySidebarPlacement(initialPlacement);
   const unsubPlacement = subscribePreferenceChanges((prefs) => {
     applySidebarPlacement(prefs.entryPlacement);
   });
@@ -160,14 +163,14 @@ export default function contribute(client: PluginClientContext) {
     client.openSettings("preferences");
   };
 
-  // Defer initial agent-list sync and live telemetry subscription wave off the synchronous
-  // contribute() call so theme/first-paint work is not blocked on startup.
+  // Yield off synchronous contribute() on a 0 ms macrotask so initial composer pills register
+  // right alongside pure-client plugins instead of visibly popping in late.
   let disposed = false;
   let stopPills: (() => void) | null = null;
   const startTimer = setTimeout(() => {
     if (disposed) return;
     stopPills = startPillController(client, openGlobalForAgent, openSettings);
-  }, 60);
+  }, 0);
 
   return () => {
     disposed = true;

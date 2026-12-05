@@ -366,7 +366,12 @@ export function ensureServerAgentWatcher(paseo: PaseoApi): Promise<void> {
     watcherTimeoutCancel?.();
     watcherTimeoutCancel = cancelTimeout;
     try {
-      const listPromise = paseo.agents.list();
+      const listPromise = paseo.agents.list({
+        scope: "active",
+        includeBackground: false,
+        sort: [{ key: "updated_at", direction: "desc" }],
+        page: { limit: 100 },
+      });
       const attached = listPromise.then(
         (result) => {
           if (!watcherStarted || timedOut) {
@@ -657,7 +662,11 @@ export async function getAgentTelemetry(
       : options;
   const forceRefresh = opts.forceRefresh === true;
 
-  await ensureServerAgentWatcher(paseo);
+  // Skip the blocking `paseo.agents.list()` bootstrap round-trip when the client or hook
+  // already supplied a complete snapshot for this agent (saves up to 2,000 ms on cold boot).
+  if (forceRefresh || !isAgentSnapshotComplete(agentSnapshots.get(agentId))) {
+    await ensureServerAgentWatcher(paseo);
+  }
 
   const snapshot = await resolveAgentSnapshot(agentId, paseo, forceRefresh);
 
@@ -1199,7 +1208,9 @@ export function subscribeAgentTelemetry(
 ): void {
   if (context.signal.aborted) return;
 
-  void ensureServerAgentWatcher(context.paseo);
+  if (!isAgentSnapshotComplete(agentSnapshots.get(agentId))) {
+    void ensureServerAgentWatcher(context.paseo);
+  }
 
   let closed = false;
   let fullTimer: ReturnType<typeof setTimeout> | null = null;

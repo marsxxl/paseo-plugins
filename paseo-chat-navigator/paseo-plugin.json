@@ -8,7 +8,11 @@
       "description": "Adds a right-side conversation TOC outline, sticky current prompt bar, persistent message bookmarks, fast cross-provider full-text chat search, and verbose tool-call compaction."
     }
   },
-  "media": [],
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/cover.png",
+    "assets/detail.png"
+  ],
   "requirements": {
     "paseo": ">=0.18.0"
   }

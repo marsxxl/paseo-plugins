@@ -1,6 +1,13 @@
-import type { PluginCleanup, PluginTimelineData } from "@getpaseo/plugin";
-import { type PluginClientContext, useSettings } from "@getpaseo/plugin/client";
-import { useEffect } from "react";
+import type { PluginAgentSnapshot, PluginCleanup, PluginTimelineData } from "@getpaseo/plugin";
+import {
+  type PluginClientContext,
+  type PluginComposerItemProps,
+  useAgents,
+  useComposer,
+  useComposers,
+  useSettings,
+} from "@getpaseo/plugin/client";
+import { useEffect, useRef } from "react";
 import {
   PROGRESS_MILESTONE_KIND,
   PROGRESS_MILESTONE_VERSION,
@@ -18,8 +25,12 @@ import { createSettingsScreen } from "./client/settings-screen";
 import { removeSpinnerStyles } from "./client/web";
 import { createWorkspaceProgressBadge } from "./client/workspace-badge";
 
-function createSettingsBridge(store: WorkProgressStore) {
-  return function SettingsBridge() {
+const ACTIVE_AGENTS_QUERY = {
+  where: (a: PluginAgentSnapshot) => !a.background,
+};
+
+function createSettingsBridge(client: PluginClientContext, store: WorkProgressStore) {
+  return function SettingsBridge(props: PluginComposerItemProps) {
     const state = useSettings(workProgressSettings);
     const readyRevision = state.status === "ready" ? state.revision : null;
     const readyValues = state.status === "ready" ? state.values : null;
@@ -28,6 +39,68 @@ function createSettingsBridge(store: WorkProgressStore) {
       if (state.status !== "ready" || !readyValues) return;
       store.hydrateFromSettings(readyValues);
     }, [state.status, readyRevision, readyValues]);
+
+    const composer = useComposer();
+    const focusedComposers = useComposers({ focused: true });
+    const agentRefs = useAgents(ACTIVE_AGENTS_QUERY);
+    const matchedAgentIdRef = useRef<string | null>(null);
+    const composerRef = useRef(composer);
+    composerRef.current = composer;
+    const lastMissedScanKeyRef = useRef<string | null>(null);
+
+    const runtimeProps = props as PluginComposerItemProps & {
+      agentId?: unknown;
+    };
+    const propAgentId =
+      typeof runtimeProps.agentId === "string" && runtimeProps.agentId
+        ? runtimeProps.agentId
+        : null;
+
+    const focusedComposer = focusedComposers[0] ?? null;
+    const composerContext = composer.context;
+    const agentIdsKey = agentRefs.map((ref) => ref.id).join("\0");
+
+    useEffect(() => {
+      const currentComposer = composerRef.current;
+      const target =
+        focusedComposer ?? (composerContext === "agent" ? currentComposer : null);
+      if (!target || target.context !== "agent") return;
+
+      // Fast path when host supplies runtime agentId directly on props.
+      if (target === currentComposer && propAgentId) {
+        lastMissedScanKeyRef.current = null;
+        matchedAgentIdRef.current = propAgentId;
+        store.scheduleForegroundHydrate(propAgentId);
+        return;
+      }
+
+      // O(1) fast path on prompt edits when the active agent hasn't changed.
+      const prevId = matchedAgentIdRef.current;
+      if (prevId) {
+        const resolvedPrev = client.composers({ agentId: prevId });
+        if (resolvedPrev.length > 0 && resolvedPrev[0] === target) {
+          store.scheduleForegroundHydrate(prevId);
+          return;
+        }
+        lastMissedScanKeyRef.current = null;
+      } else {
+        const scanKey = `${agentIdsKey}|${composerContext}|${Boolean(focusedComposer)}|${target.agent.provider ?? ""}|${target.agent.model ?? ""}`;
+        if (lastMissedScanKeyRef.current === scanKey) {
+          return;
+        }
+        lastMissedScanKeyRef.current = scanKey;
+      }
+
+      for (const ref of agentRefs) {
+        const resolved = client.composers({ agentId: ref.id });
+        if (resolved.length > 0 && resolved[0] === target) {
+          lastMissedScanKeyRef.current = null;
+          matchedAgentIdRef.current = ref.id;
+          store.scheduleForegroundHydrate(ref.id);
+          return;
+        }
+      }
+    }, [agentIdsKey, agentRefs, composerContext, focusedComposer, propAgentId]);
 
     return null;
   };
@@ -51,7 +124,7 @@ export default function contribute(client: PluginClientContext) {
   const copy = getCopy(resolveLocale(store.getSettings().language, client.i18n.locale));
   let disposed = false;
 
-  const SettingsBridge = createSettingsBridge(store);
+  const SettingsBridge = createSettingsBridge(client, store);
   const MilestoneCard = createMilestoneRenderer(store);
   const WorkspaceProgressBadge = createWorkspaceProgressBadge(store);
   const SettingsScreen = createSettingsScreen(store);
@@ -147,7 +220,7 @@ export default function contribute(client: PluginClientContext) {
   const startTimer = setTimeout(() => {
     if (disposed) return;
     void store.start();
-  }, 80);
+  }, 16);
 
   return () => {
     disposed = true;

@@ -8,7 +8,11 @@
       "description": "All-in-one chat productivity kit: side-panel file preview, drag-to-composer file pills, selection quote & translate, Markdown table export, image lightbox, click-to-copy inline code, and workspace auto-naming."
     }
   },
-  "media": [],
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/cover.png",
+    "assets/detail.png"
+  ],
   "requirements": {
     "paseo": ">=0.18.0"
   }

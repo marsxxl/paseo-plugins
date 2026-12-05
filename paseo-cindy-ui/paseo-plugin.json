@@ -8,7 +8,11 @@
       "description": "Brings Cindy's minimal dual-state sidebar and unified model picker (48px provider rail, accordion sub-tabs, favorites, and absolute-tier EffortSlider) to Paseo, with permanent conversation deletion and an on-demand collapsible Archived section."
     }
   },
-  "media": [],
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/cover.png",
+    "assets/detail.png"
+  ],
   "requirements": {
     "paseo": ">=0.19.0"
   }

@@ -144,11 +144,10 @@ export class ThemeStudioStore {
     };
   };
 
-  private hasActiveSidebarColor(): boolean {
-    const host = readHostAppearance();
-    if (!host.pluginThemeId) return false;
+  private hasActiveSidebarColor(pluginThemeId: string | null): boolean {
+    if (!pluginThemeId) return false;
     for (const theme of this.getAllThemes()) {
-      if (themeCatalogId(theme.id) === host.pluginThemeId) {
+      if (themeCatalogId(theme.id) === pluginThemeId) {
         return isValidHex(theme.colors.sidebar);
       }
     }
@@ -157,7 +156,12 @@ export class ThemeStudioStore {
 
   syncPolishCss(): void {
     if (this.disposed) return;
-    const slices = buildStudioPolishCssSlices(this.settings.polish, this.hasActiveSidebarColor());
+    const activePluginThemeId = readHostAppearance().pluginThemeId;
+    const slices = buildStudioPolishCssSlices(
+      this.settings.polish,
+      this.hasActiveSidebarColor(activePluginThemeId),
+      activePluginThemeId,
+    );
     applyStudioPolishStyles(slices);
   }
 

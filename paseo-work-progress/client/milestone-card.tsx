@@ -26,6 +26,7 @@ export function createMilestoneRenderer(store: WorkProgressStore) {
   const ProgressMilestoneCard = memo(function ProgressMilestoneCard({
     agentId,
     item,
+    timestamp,
     theme,
     layout,
   }: PluginTimelineItemProps<ProgressMilestoneData>) {
@@ -33,9 +34,9 @@ export function createMilestoneRenderer(store: WorkProgressStore) {
 
     useEffect(() => {
       if (agentId) {
-        store.ensureTracked(agentId);
+        store.seedFromMilestone(agentId, item.data, timestamp);
       }
-    }, [agentId]);
+    }, [agentId, item.data, timestamp]);
 
     const subscribeSettings = useCallback(
       (onChange: () => void) => store.subscribeSettings(onChange),

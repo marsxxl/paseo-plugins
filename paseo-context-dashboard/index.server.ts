@@ -171,7 +171,16 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true };
   });
 
-  server.handle(watchAgentTelemetrySub, ({ agentId }, context) => {
+  server.handle(watchAgentTelemetrySub, ({ agentId, initialSnapshot }, context) => {
+    if (
+      initialSnapshot &&
+      !(typeof initialSnapshot.archivedAt === "string" && initialSnapshot.archivedAt)
+    ) {
+      if (typeof initialSnapshot.provider === "string" && initialSnapshot.provider) {
+        syncAgentLiveProvider(agentId, initialSnapshot.provider);
+      }
+      mergeAgentSnapshotPatch(agentId, { ...initialSnapshot, id: agentId });
+    }
     subscribeAgentTelemetry(agentId, context);
   });
 
