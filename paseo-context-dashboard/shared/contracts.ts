@@ -361,8 +361,21 @@ export const getAgentTelemetryRpc = defineRpc({
     agentId: z.string(),
     forceRefresh: z.boolean().optional(),
     allowQuotaFetch: z.boolean().optional(),
+    includeTotalsSummary: z.boolean().optional(),
   }),
   output: SessionTelemetrySchema,
+});
+
+export const syncAgentSnapshotRpc = defineRpc({
+  name: "telemetry.sync-snapshot",
+  input: z.object({
+    agentId: z.string(),
+    snapshot: z.record(z.string(), z.unknown()).optional(),
+    removed: z.boolean().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+  }),
 });
 
 export const watchAgentTelemetrySub = defineSubscription({

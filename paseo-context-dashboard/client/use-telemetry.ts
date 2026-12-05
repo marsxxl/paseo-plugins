@@ -417,10 +417,16 @@ export interface UseAgentTelemetryOptions {
    * and always ignored for Antigravity providers.
    */
   allowInitialQuotaFetch?: boolean;
+  /**
+   * Load today/month aggregated token & cost totals on mount (used by Token/Unified popovers).
+   * Kept false on passive pills so server `global-analytics.js` stays unloaded until opened.
+   */
+  includeTotalsSummary?: boolean;
 }
 
 export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOptions) {
   const allowInitialQuotaFetch = options?.allowInitialQuotaFetch === true;
+  const includeTotalsSummary = options?.includeTotalsSummary === true;
   const [data, setData] = useState<SessionTelemetry | null>(() => getCachedAgentTelemetry(agentId));
   const [loading, setLoading] = useState<boolean>(() => getCachedAgentTelemetry(agentId) === null);
   const paseo = usePaseo();
@@ -455,12 +461,16 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       setLoading(false);
     });
 
-    const fetchCoalesced = (force = false, allowQuotaFetch = false): Promise<SessionTelemetry> => {
+    const fetchCoalesced = (
+      force = false,
+      allowQuotaFetch = false,
+      wantTotals = includeTotalsSummary,
+    ): Promise<SessionTelemetry> => {
       const curCached = getCachedAgentTelemetry(agentId);
       // Antigravity Safety Guard (Rule #1): never request quota fetch for Antigravity
       const safeAllowQuota =
         allowQuotaFetch === true && !(curCached && isAntigravityProvider(curCached.provider));
-      if (!force && !safeAllowQuota) {
+      if (!force && !safeAllowQuota && !wantTotals) {
         const existing = inFlightAgentTelemetry.get(agentId);
         if (existing) return existing;
       }
@@ -468,6 +478,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         agentId,
         ...(force ? { forceRefresh: true } : {}),
         allowQuotaFetch: safeAllowQuota,
+        ...(wantTotals ? { includeTotalsSummary: true } : {}),
       })
         .then((res) => {
           setClientBoundedCache(lastOnDemandFetchAt, agentId, Date.now(), MAX_CLIENT_CACHE);
@@ -522,13 +533,18 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     const isControllerWatched = controllerWatchedAgents.has(agentId);
     const wantExplicitQuotaFetch =
       allowInitialQuotaFetch && !(cached && isAntigravityProvider(cached.provider));
+    const wantInitialTotalsFetch =
+      includeTotalsSummary &&
+      (cached === null ||
+        (cached.tokens.todayTotalTokens === 0 && cached.tokens.monthTotalTokens === 0));
     const canOnDemandFetch =
       cached === null ||
       wantExplicitQuotaFetch ||
+      wantInitialTotalsFetch ||
       (!isControllerWatched && isStale && Date.now() - lastMountFetch >= ON_DEMAND_FETCH_COOLDOWN_MS);
 
     if (canOnDemandFetch) {
-      fetchCoalesced(false, wantExplicitQuotaFetch)
+      fetchCoalesced(false, wantExplicitQuotaFetch, includeTotalsSummary)
         .then((res) => {
           latestStatus = res.status;
           initialResolved = true;
@@ -681,7 +697,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         agentUpdateDebounceTimer = null;
       }
     };
-  }, [agentId, allowInitialQuotaFetch, getTelemetry, paseo]);
+  }, [agentId, allowInitialQuotaFetch, includeTotalsSummary, getTelemetry, paseo]);
 
   const refresh = useCallback(async () => {
     const targetId = agentId;
@@ -717,7 +733,23 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     }
   }, [agentId, getTelemetry]);
 
-  return { data, loading, refresh, refreshQuota };
+  const refreshTotals = useCallback(async () => {
+    const targetId = agentId;
+    const next = await getTelemetry({
+      agentId: targetId,
+      forceRefresh: false,
+      allowQuotaFetch: false,
+      includeTotalsSummary: true,
+    });
+    setClientBoundedCache(lastOnDemandFetchAt, targetId, Date.now(), MAX_CLIENT_CACHE);
+    publishAgentTelemetry(targetId, next);
+    if (mountedRef.current && activeAgentIdRef.current === targetId) {
+      setData(next);
+      setLoading(false);
+    }
+  }, [agentId, getTelemetry]);
+
+  return { data, loading, refresh, refreshQuota, refreshTotals };
 }
 
 // ---------------------------------------------------------------------------

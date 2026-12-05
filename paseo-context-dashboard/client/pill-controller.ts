@@ -6,7 +6,7 @@ import type {
   PluginSvgIcon,
 } from "@getpaseo/plugin/client";
 import type { ContextTrendPoint, SessionTelemetry } from "../shared/contracts.js";
-import { watchAgentTelemetrySub } from "../shared/contracts.js";
+import { syncAgentSnapshotRpc, watchAgentTelemetrySub } from "../shared/contracts.js";
 import {
   DEFAULT_DASHBOARD_SETTINGS,
   DashboardSettingsSchema,
@@ -521,8 +521,20 @@ export function startPillController(
     if (idx >= 0) pendingSubQueue.splice(idx, 1);
   };
 
+  const snapshotSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const snapshotSyncLastSig = new Map<string, string>();
+  const clearSnapshotSync = (agentId: string) => {
+    const t = snapshotSyncTimers.get(agentId);
+    if (t) {
+      clearTimeout(t);
+      snapshotSyncTimers.delete(agentId);
+    }
+    snapshotSyncLastSig.delete(agentId);
+  };
+
   const stopBundleSubscription = (bundle: AgentPillBundle) => {
     clearReconnectTimer(bundle.agentId);
+    clearSnapshotSync(bundle.agentId);
     reconnectAttempts.delete(bundle.agentId);
     removeFromPendingQueue(bundle.agentId);
     setAgentControllerWatched(bundle.agentId, false);
@@ -812,12 +824,68 @@ export function startPillController(
   type RawAgentEntry = {
     id?: string;
     workspaceId?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    thinkingOptionId?: string | null;
+    title?: string | null;
+    cwd?: string | null;
     status?: string | null;
     archivedAt?: string | null;
     background?: boolean;
     lastActivityAt?: string | null;
     updatedAt?: string | null;
     createdAt?: string | null;
+    lastUsage?: Record<string, unknown> | null;
+    persistence?: Record<string, unknown> | null;
+    runtimeInfo?: Record<string, unknown> | null;
+  };
+  const scheduleWatchedSnapshotSync = (agent: RawAgentEntry) => {
+    const id = agent.id;
+    if (disposed || !id) return;
+    const bundle = bundles.get(id);
+    if (!bundle || !bundle.sub) return;
+    const patch: Record<string, unknown> = { id };
+    if (agent.workspaceId !== undefined) patch.workspaceId = agent.workspaceId;
+    if (agent.provider !== undefined) patch.provider = agent.provider;
+    if (agent.model !== undefined) patch.model = agent.model;
+    if (agent.thinkingOptionId !== undefined) patch.thinkingOptionId = agent.thinkingOptionId;
+    if (agent.title !== undefined) patch.title = agent.title;
+    if (agent.cwd !== undefined) patch.cwd = agent.cwd;
+    if (agent.status !== undefined) patch.status = agent.status;
+    if (agent.updatedAt !== undefined) patch.updatedAt = agent.updatedAt;
+    if (agent.createdAt !== undefined) patch.createdAt = agent.createdAt;
+    if (agent.lastUsage !== undefined) patch.lastUsage = agent.lastUsage;
+    if (agent.persistence !== undefined) patch.persistence = agent.persistence;
+    if (agent.runtimeInfo !== undefined) patch.runtimeInfo = agent.runtimeInfo;
+
+    const lu = agent.lastUsage as Record<string, unknown> | null | undefined;
+    const sig = JSON.stringify([
+      agent.provider ?? null,
+      agent.model ?? null,
+      agent.thinkingOptionId ?? null,
+      agent.status ?? null,
+      agent.title ?? null,
+      lu?.inputTokens ?? null,
+      lu?.cachedInputTokens ?? null,
+      lu?.outputTokens ?? null,
+      lu?.contextWindowUsedTokens ?? null,
+      lu?.contextWindowMaxTokens ?? null,
+      lu?.totalCostUsd ?? null,
+      agent.persistence?.sessionId ?? null,
+      agent.persistence?.nativeHandle ?? null,
+      agent.runtimeInfo?.sessionId ?? null,
+    ]);
+    if (snapshotSyncLastSig.get(id) === sig) return;
+    snapshotSyncLastSig.set(id, sig);
+
+    const prevTimer = snapshotSyncTimers.get(id);
+    if (prevTimer) clearTimeout(prevTimer);
+    const timer = setTimeout(() => {
+      snapshotSyncTimers.delete(id);
+      if (disposed || !bundles.get(id)?.sub) return;
+      void client.rpc(syncAgentSnapshotRpc, { agentId: id, snapshot: patch }).catch(() => {});
+    }, 120);
+    snapshotSyncTimers.set(id, timer);
   };
   const syncAgents = (
     entries: Array<RawAgentEntry & { agent?: RawAgentEntry }>,
@@ -884,9 +952,14 @@ export function startPillController(
           { status: agent.status, lastActivityMs: activityMs },
           true,
         );
+        scheduleWatchedSnapshotSync(agent);
       }
     } else if (raw.kind === "remove" && raw.agentId) {
+      const hadSub = Boolean(bundles.get(raw.agentId)?.sub);
       detachAgent(raw.agentId);
+      if (hadSub) {
+        void client.rpc(syncAgentSnapshotRpc, { agentId: raw.agentId, removed: true }).catch(() => {});
+      }
     }
   });
 
@@ -894,6 +967,9 @@ export function startPillController(
     disposed = true;
     for (const t of reconnectTimers.values()) clearTimeout(t);
     reconnectTimers.clear();
+    for (const t of snapshotSyncTimers.values()) clearTimeout(t);
+    snapshotSyncTimers.clear();
+    snapshotSyncLastSig.clear();
     reconnectAttempts.clear();
     desiredLiveSubIds.clear();
     if (staggerTimer) {

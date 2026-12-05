@@ -28,7 +28,7 @@ export function TokenPopoverBody(props: {
   openGlobalDashboard: GlobalDashboardOpener;
   embedded?: boolean;
 }) {
-  const { data, loading } = useAgentTelemetry(props.agentId);
+  const { data, loading } = useAgentTelemetry(props.agentId, { includeTotalsSummary: true });
   const { values: prefs, update } = useDashboardPreferences();
   return <TokenPopoverView {...props} data={data} loading={loading} prefs={prefs} update={update} />;
 }

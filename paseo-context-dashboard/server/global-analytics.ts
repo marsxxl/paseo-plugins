@@ -278,6 +278,7 @@ function scheduleDiskSave(): void {
     diskCacheDirty = false;
     void flushDiskIndex();
   }, DISK_SAVE_DEBOUNCE_MS);
+  diskSaveTimer.unref?.();
 }
 
 function flushDiskIndex(): Promise<void> {
@@ -545,6 +546,14 @@ async function refreshRecentCachedFiles(
  * - Runs a coalesced full-directory discovery scan only on `forceRefresh` or foreground `allowRecentDiscovery`
  *   when `FULL_SCAN_TTL_MS` has elapsed (never during passive background subscriptions).
  */
+export function getCachedTodayAndMonthSummary(): TodayMonthSummary | null {
+  if (!todayMonthSummaryCache) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const dateKey = dateKeyFromParts(today);
+  return todayMonthSummaryCache.dateKey === dateKey ? todayMonthSummaryCache : null;
+}
+
 export async function getTodayAndMonthSummary(
   options: boolean | TodayMonthSummaryOptions = false,
 ): Promise<TodayMonthSummary> {

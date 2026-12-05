@@ -156,8 +156,7 @@ const agentSnapshots = new Map<string, Record<string, unknown>>();
 const agentSnapshotListeners = new Map<string, Set<() => void>>();
 
 let watcherStarted = false;
-let watcherListCleanup: (() => void) | null = null;
-let watcherUpdateCleanup: (() => void) | null = null;
+let watcherTimeoutCancel: (() => void) | null = null;
 let initialAgentListPromise: Promise<void> | null = null;
 
 interface ActiveSubscriberEntry {
@@ -332,46 +331,45 @@ export function getCachedAgentOutputTokens(agentId: string): number | null {
     : null;
 }
 
+export function removeAgentSnapshot(agentId: string): void {
+  agentSnapshots.delete(agentId);
+}
+
+/**
+ * One-shot agent snapshot bootstrap using `paseo.agents.list()` (WITHOUT `{ subscribe: {} }`).
+ *
+ * Keeping a long-lived server-side `list({ subscribe: {} })` handle causes Paseo 0.19.x daemon
+ * shutdown to stall for the full 2,000 ms `SOFT_SHUTDOWN_TIMEOUT_MS` because `daemon.stop()`
+ * calls `wsServer.prepareForShutdown()` (freezing ingress) before `pluginRuntime.stopAllPlugins()`,
+ * leaving `paseo.dispose()` waiting on `subscription.release()`. Live agent updates are pushed
+ * instead via lifecycle hooks (`agent.turn.before`/`after`/`close`/`archive`) and coalesced
+ * `telemetry.sync-snapshot` hints from the client-side `agents.subscribe()` listener.
+ */
 export function ensureServerAgentWatcher(paseo: PaseoApi): Promise<void> {
   if (watcherStarted && initialAgentListPromise) {
     return initialAgentListPromise;
   }
   watcherStarted = true;
 
-  watcherUpdateCleanup?.();
-  watcherUpdateCleanup = paseo.agents.subscribe((update) => {
-    const raw = update as unknown as {
-      kind?: string;
-      agent?: Record<string, unknown> & { id?: string; archivedAt?: string | null };
-      agentId?: string;
-    };
-    if (raw.kind === "remove" && raw.agentId) {
-      agentSnapshots.delete(raw.agentId);
-      return;
-    }
-    const agent = raw.agent;
-    if (agent && typeof agent.id === "string" && agent.id) {
-      if (agent.archivedAt) {
-        agentSnapshots.delete(agent.id);
-      } else {
-        seedAgentSnapshot(agent.id, agent);
-      }
-    }
-  });
-
   initialAgentListPromise = (async () => {
     let timedOut = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const cancelTimeout = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (watcherTimeoutCancel === cancelTimeout) {
+        watcherTimeoutCancel = null;
+      }
+    };
+    watcherTimeoutCancel?.();
+    watcherTimeoutCancel = cancelTimeout;
     try {
-      const listPromise = paseo.agents.list({ subscribe: {} });
+      const listPromise = paseo.agents.list();
       const attached = listPromise.then(
         (result) => {
-          // If the 2s race timed out or the service was disposed before list() resolved,
-          // release the subscription immediately so it never leaks in Paseo Daemon.
           if (!watcherStarted || timedOut) {
-            if (result?.subscription) {
-              void result.subscription.release().catch(() => {});
-            }
             return null;
           }
           const entries = result.entries as unknown as Array<{
@@ -387,13 +385,6 @@ export function ensureServerAgentWatcher(paseo: PaseoApi): Promise<void> {
               setBoundedCache(agentSnapshots, a.id, a, MAX_AGENT_SNAPSHOT_ENTRIES);
             }
           }
-          if (result.subscription) {
-            const sub = result.subscription;
-            watcherListCleanup?.();
-            watcherListCleanup = () => {
-              void sub.release().catch(() => {});
-            };
-          }
           return result;
         },
         () => null,
@@ -404,11 +395,12 @@ export function ensureServerAgentWatcher(paseo: PaseoApi): Promise<void> {
           timedOut = true;
           resolve(null);
         }, 2_000);
+        timeoutId.unref?.();
       });
 
       await Promise.race([attached, timeoutPromise]);
       if (timedOut) {
-        // Allow future calls to retry establishing the server agent watcher instead of staying dead forever.
+        // Allow future calls to retry initial snapshot seeding instead of staying empty.
         watcherStarted = false;
         initialAgentListPromise = null;
       }
@@ -416,10 +408,7 @@ export function ensureServerAgentWatcher(paseo: PaseoApi): Promise<void> {
       watcherStarted = false;
       initialAgentListPromise = null;
     } finally {
-      if (timeoutId !== null) {
-        clearTimeout(timeoutId);
-        timeoutId = null;
-      }
+      cancelTimeout();
     }
   })();
 
@@ -508,10 +497,8 @@ export function buildLiveOnlyTelemetry(agentId: string): SessionTelemetry | null
 export function disposeTelemetryService(): void {
   watcherStarted = false;
   initialAgentListPromise = null;
-  watcherUpdateCleanup?.();
-  watcherUpdateCleanup = null;
-  watcherListCleanup?.();
-  watcherListCleanup = null;
+  watcherTimeoutCancel?.();
+  watcherTimeoutCancel = null;
 
   // Actively abort and clean up all active subscribers (timers, listeners, stream observers)
   for (const set of [...activeSubscribers.values()]) {
@@ -646,6 +633,12 @@ export interface GetAgentTelemetryOptions {
    * only when opening Global Insights or refreshing Global Dashboard.
    */
   allowRecentDiscovery?: boolean;
+  /**
+   * Whether to dynamically load `global-analytics.js` and read disk index for daily/monthly
+   * token & cost totals. Only needed when the user opens the Token/Unified popover; passive
+   * composer pill subscriptions keep this `false` so `global-analytics.js` stays unloaded at boot.
+   */
+  includeTotalsSummary?: boolean;
 }
 
 export async function getAgentTelemetry(
@@ -728,28 +721,33 @@ export async function getAgentTelemetry(
       (parsed?.ttftMs == null || status === "running" || forceRefresh)) ||
       (status === "running" && !hasBackfilledTimelineFor(agentId, updatedAt)));
 
+  const emptySummary = {
+    dateKey: "",
+    computedAtMs: 0,
+    todayCostUsd: 0,
+    todayTokens: 0,
+    monthTokens: 0,
+  };
+  const summaryPromise = opts.includeTotalsSummary === true
+    ? loadGlobalAnalytics()
+        .then((mod) =>
+          mod.getTodayAndMonthSummary({
+            forceRefresh: opts.allowRecentDiscovery === true && forceRefresh,
+            forceActiveFileRefresh: forceRefresh,
+            isActiveTurn: status === "running" || isTurnActive(agentId),
+            activeFile: parsed ? { provider, path: parsed.logPath } : null,
+            allowRecentDiscovery: opts.allowRecentDiscovery === true,
+          }),
+        )
+        .catch(() => emptySummary)
+    : Promise.resolve(getLoadedGlobalAnalytics()?.getCachedTodayAndMonthSummary() ?? emptySummary);
+
   const [quota, summary] = await Promise.all([
     getQuotaForProvider(provider, paseo, parsed?.embeddedQuota, {
       forceRefresh,
       allowProviderUsageQuery: opts.allowQuotaFetch === true,
     }),
-    loadGlobalAnalytics()
-      .then((mod) =>
-        mod.getTodayAndMonthSummary({
-          forceRefresh: opts.allowRecentDiscovery === true && forceRefresh,
-          forceActiveFileRefresh: forceRefresh,
-          isActiveTurn: status === "running" || isTurnActive(agentId),
-          activeFile: parsed ? { provider, path: parsed.logPath } : null,
-          allowRecentDiscovery: opts.allowRecentDiscovery === true,
-        }),
-      )
-      .catch(() => ({
-      dateKey: "",
-      computedAtMs: 0,
-      todayCostUsd: 0,
-      todayTokens: 0,
-      monthTokens: 0,
-    })),
+    summaryPromise,
     shouldBackfillTimeline
       ? backfillTtftFromTimeline(agentId, paseo, { force: forceRefresh, updatedAt })
       : Promise.resolve(),
@@ -1250,6 +1248,7 @@ export function subscribeAgentTelemetry(
       pendingForce = false;
       void emitFull(runForce);
     }, safeDelay);
+    fullTimer.unref?.();
   };
 
   const scheduleLive = (delayMs: number) => {
@@ -1266,6 +1265,7 @@ export function subscribeAgentTelemetry(
       nextLiveFireAt = null;
       void emitLiveOnly();
     }, safeDelay);
+    liveTimer.unref?.();
   };
 
   const pushPayload = async (data: SessionTelemetry, force: boolean) => {

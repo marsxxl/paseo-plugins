@@ -9,6 +9,7 @@ import {
   getUsageReceiptRpc,
   refreshTelemetryRpc,
   saveReceiptPngRpc,
+  syncAgentSnapshotRpc,
   watchAgentTelemetrySub,
 } from "./shared/contracts.js";
 import { dashboardSettings } from "./shared/settings.js";
@@ -37,6 +38,7 @@ import {
   loadGlobalAnalytics,
   mergeAgentSnapshotPatch,
   pushTelemetryToSubscribers,
+  removeAgentSnapshot,
   seedAgentSnapshot,
   subscribeAgentTelemetry,
 } from "./server/telemetry-service.js";
@@ -140,13 +142,33 @@ export default function contribute(server: PluginServerContext) {
     evictAgentTelemetryState(agent.id, { preserveSubscribers: true });
   });
 
-  server.handle(getAgentTelemetryRpc, async ({ agentId, forceRefresh, allowQuotaFetch }, { paseo }) => {
-    return getAgentTelemetry(agentId, paseo, {
-      forceRefresh: forceRefresh === true,
-      allowTimelineBackfill: true,
-      allowQuotaFetch: allowQuotaFetch === true,
-      allowRecentDiscovery: false,
-    });
+  server.handle(
+    getAgentTelemetryRpc,
+    async ({ agentId, forceRefresh, allowQuotaFetch, includeTotalsSummary }, { paseo }) => {
+      return getAgentTelemetry(agentId, paseo, {
+        forceRefresh: forceRefresh === true,
+        allowTimelineBackfill: true,
+        allowQuotaFetch: allowQuotaFetch === true,
+        allowRecentDiscovery: false,
+        includeTotalsSummary: includeTotalsSummary === true,
+      });
+    },
+  );
+
+  server.handle(syncAgentSnapshotRpc, async ({ agentId, snapshot, removed }) => {
+    if (removed || !snapshot) {
+      removeAgentSnapshot(agentId);
+      return { ok: true };
+    }
+    if (typeof snapshot.archivedAt === "string" && snapshot.archivedAt) {
+      removeAgentSnapshot(agentId);
+      return { ok: true };
+    }
+    if (typeof snapshot.provider === "string" && snapshot.provider) {
+      syncAgentLiveProvider(agentId, snapshot.provider);
+    }
+    mergeAgentSnapshotPatch(agentId, { ...snapshot, id: agentId });
+    return { ok: true };
   });
 
   server.handle(watchAgentTelemetrySub, ({ agentId }, context) => {
@@ -155,13 +177,15 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(refreshTelemetryRpc, async ({ agentId, allowQuotaFetch }, { paseo }) => {
     invalidateAllCaches();
-    getLoadedGlobalAnalytics()?.invalidateGlobalAnalyticsCache();
+    const loadedAnalytics = getLoadedGlobalAnalytics();
+    loadedAnalytics?.invalidateGlobalAnalyticsCache();
     if (agentId) {
       const telemetry = await getAgentTelemetry(agentId, paseo, {
         forceRefresh: true,
         allowTimelineBackfill: true,
         allowQuotaFetch: allowQuotaFetch === true,
         allowRecentDiscovery: false,
+        includeTotalsSummary: loadedAnalytics !== null,
       });
       pushTelemetryToSubscribers(agentId, telemetry);
       return { ok: true, updatedAt: telemetry.updatedAt, telemetry };

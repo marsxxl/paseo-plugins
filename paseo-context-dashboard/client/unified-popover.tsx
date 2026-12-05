@@ -35,8 +35,9 @@ export function UnifiedPopoverBody({
   inModal?: boolean;
   initialTab?: UnifiedTab;
 }) {
-  const { data, loading, refresh, refreshQuota } = useAgentTelemetry(agentId, {
+  const { data, loading, refresh, refreshQuota, refreshTotals } = useAgentTelemetry(agentId, {
     allowInitialQuotaFetch: initialTab === "quota",
+    includeTotalsSummary: initialTab === "token",
   });
   const { values: prefs, update } = useDashboardPreferences();
   const t = getStrings(prefs.language);
@@ -57,9 +58,11 @@ export function UnifiedPopoverBody({
       setRawTab(next);
       if (next === "quota" && !isAntigravity) {
         void refreshQuota().catch(() => {});
+      } else if (next === "token") {
+        void refreshTotals().catch(() => {});
       }
     },
-    [isAntigravity, refreshQuota],
+    [isAntigravity, refreshQuota, refreshTotals],
   );
 
   const tabOptions: Array<{ value: UnifiedTab; label: string }> = [

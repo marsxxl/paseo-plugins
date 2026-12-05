@@ -165,7 +165,13 @@ export function evictAgentLiveState(
   }
 }
 
+const activeBackfillTimers = new Set<ReturnType<typeof setTimeout>>();
+
 export function disposeLiveTracker(): void {
+  for (const t of activeBackfillTimers) {
+    clearTimeout(t);
+  }
+  activeBackfillTimers.clear();
   for (const st of agentStates.values()) {
     clearSilenceTimer(st);
   }
@@ -495,6 +501,7 @@ export function recordStreamChunk(agentId: string, textDelta: string, eventAtMs?
       notify(agentId);
     }
   }, BURST_GAP_MS + 60);
+  st.silenceTimer.unref?.();
 
   notify(agentId);
 }
@@ -547,13 +554,17 @@ export async function backfillTtftFromTimeline(
 
       const timeoutPromise = new Promise<null>((resolve) => {
         timeoutId = setTimeout(() => {
+          if (timeoutId !== null) activeBackfillTimers.delete(timeoutId);
           timedOut = true;
           resolve(null);
         }, 1_500);
+        timeoutId.unref?.();
+        activeBackfillTimers.add(timeoutId);
       });
       const payload = await Promise.race([fetchPromise, timeoutPromise]);
       if (timeoutId !== null) {
         clearTimeout(timeoutId);
+        activeBackfillTimers.delete(timeoutId);
         timeoutId = null;
       }
       if (agentStates.get(agentId) !== st || lastObservedProvider.get(agentId) !== startProvider) {
