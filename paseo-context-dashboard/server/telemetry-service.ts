@@ -24,6 +24,7 @@ import {
   computeCacheHitPct,
   computeRunwayEstimate,
   normalizeCategories,
+  parseIsoMs,
   setBoundedCache,
   type AgentMatchHint,
   type ParsedSessionLog,
@@ -317,10 +318,52 @@ export function seedAgentSnapshot(agentId: string, rawAgent: Record<string, unkn
   }
 }
 
-export function mergeAgentSnapshotPatch(agentId: string, patch: Record<string, unknown>): void {
+const CLEARABLE_SNAPSHOT_FIELDS = [
+  "persistence",
+  "runtimeInfo",
+  "lastUsage",
+  "model",
+  "thinkingOptionId",
+  "title",
+] as const;
+
+export interface MergeSnapshotOptions {
+  /** Ignore incoming snapshot when server already holds an equal or newer `updatedAt`. */
+  rejectIfNotNewer?: boolean;
+  /** Ignore incoming snapshot when server already holds a strictly newer `updatedAt`. */
+  rejectIfOlder?: boolean;
+  /** Treat omitted/undefined clearable optional fields as `null` rather than retaining stale nested values. */
+  replaceClearedFields?: boolean;
+}
+
+export function mergeAgentSnapshotPatch(
+  agentId: string,
+  patch: Record<string, unknown>,
+  options?: MergeSnapshotOptions,
+): boolean {
   const prev = agentSnapshots.get(agentId);
-  const merged = prev ? { ...prev, ...patch } : { ...patch };
+  if (prev && (options?.rejectIfNotNewer || options?.rejectIfOlder)) {
+    const prevMs = parseIsoMs(prev.updatedAt);
+    if (prevMs !== null) {
+      const nextMs = parseIsoMs(patch.updatedAt);
+      if (options.rejectIfNotNewer && (nextMs === null || nextMs <= prevMs)) {
+        return false;
+      }
+      if (options.rejectIfOlder && nextMs !== null && nextMs < prevMs) {
+        return false;
+      }
+    }
+  }
+  const merged: Record<string, unknown> = prev ? { ...prev, ...patch } : { ...patch };
+  if (options?.replaceClearedFields) {
+    for (const field of CLEARABLE_SNAPSHOT_FIELDS) {
+      if (!(field in patch) || patch[field] === undefined) {
+        merged[field] = null;
+      }
+    }
+  }
   seedAgentSnapshot(agentId, merged);
+  return true;
 }
 
 export function getCachedAgentOutputTokens(agentId: string): number | null {

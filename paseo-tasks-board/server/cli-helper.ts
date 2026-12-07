@@ -58,7 +58,45 @@ function parseJsonSafe(raw: string): unknown {
   try {
     return JSON.parse(trimmed);
   } catch {
-    // Some environments emit warning lines before JSON; extract the outermost JSON block.
+    // Some environments emit warning lines (possibly containing `{...}`) around JSON.
+    // Scan lines from the end backwards in one pass so the final single-line or multi-line JSON block wins.
+    const lines = trimmed.split(/\r?\n/);
+    let attempts = 0;
+    const maxAttempts = 64;
+    for (let endLine = lines.length - 1; endLine >= 0 && attempts < maxAttempts; endLine -= 1) {
+      const tail = lines[endLine]?.trim() ?? "";
+      if (!tail) continue;
+      if (
+        (tail.startsWith("{") && tail.endsWith("}")) ||
+        (tail.startsWith("[") && tail.endsWith("]"))
+      ) {
+        attempts += 1;
+        try {
+          return JSON.parse(tail);
+        } catch {
+          // Continue scanning backwards
+        }
+      }
+      if (tail.endsWith("}") || tail.endsWith("]")) {
+        const expectedOpen = tail.endsWith("}") ? "{" : "[";
+        for (
+          let startLine = endLine - 1;
+          startLine >= 0 && attempts < maxAttempts;
+          startLine -= 1
+        ) {
+          const head = lines[startLine]?.trim() ?? "";
+          if (!head.startsWith(expectedOpen)) continue;
+          attempts += 1;
+          try {
+            return JSON.parse(lines.slice(startLine, endLine + 1).join("\n"));
+          } catch {
+            // Keep scanning backwards for outer opener
+          }
+        }
+      }
+    }
+
+    // Final fallback: outermost JSON block slice.
     const startObj = trimmed.indexOf("{");
     const startArr = trimmed.indexOf("[");
     let start = -1;
@@ -79,6 +117,47 @@ function parseJsonSafe(raw: string): unknown {
     }
     return null;
   }
+}
+
+const CLI_NOT_FOUND_RE = /\bnot found\b|no such agent|unknown agent|does not exist/i;
+
+function isCliSpawnFailure(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as { code?: unknown; syscall?: unknown; message?: unknown };
+  const code = typeof rec.code === "string" ? rec.code : "";
+  if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR" || code === "ENOEXEC") {
+    return true;
+  }
+  if (typeof rec.syscall === "string" && rec.syscall.startsWith("spawn")) {
+    return true;
+  }
+  if (
+    typeof rec.message === "string" &&
+    /\b(?:ENOENT|EACCES|ENOEXEC|ENOTDIR)\b|spawn\s+\S+\s+(?:ENOENT|EACCES)/i.test(rec.message)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function formatCliErrorWithHomeHint(
+  handle: ReturnType<ServerPaseoApi["agents"]["ref"]>,
+  err: unknown,
+): Promise<string> {
+  const message = err instanceof Error ? err.message : String(err);
+  let combined = message;
+  if (err && typeof err === "object") {
+    const rec = err as { stderr?: unknown; stdout?: unknown };
+    if (typeof rec.stderr === "string" && rec.stderr) combined += `\n${rec.stderr}`;
+    if (typeof rec.stdout === "string" && rec.stdout) combined += `\n${rec.stdout}`;
+  }
+  if (CLI_NOT_FOUND_RE.test(combined)) {
+    const stillExists = await handle.refresh().catch(() => null);
+    if (stillExists?.agent) {
+      return `${message} (agent still exists in daemon; check PASEO_HOME / --home mismatch between Paseo server and CLI)`;
+    }
+  }
+  return message;
 }
 
 interface CliCommand {
@@ -258,7 +337,8 @@ async function runStopAgentSafe(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 
-  const cli = await getPaseoCli();
+  const cliPromise = getPaseoCli();
+  const cli = await cliPromise;
   if (!cli) {
     return { ok: false, error: "Paseo CLI is not available on this host" };
   }
@@ -282,7 +362,10 @@ async function runStopAgentSafe(
     }
     return { ok: false, error: "Paseo CLI did not confirm stop" };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    if (isCliSpawnFailure(err) && cachedCliPromise === cliPromise) {
+      cachedCliPromise = null;
+    }
+    return { ok: false, error: await formatCliErrorWithHomeHint(handle, err) };
   }
 }
 
@@ -329,7 +412,8 @@ async function runUnarchiveAgentSafe(
     // Fall back to Paseo CLI reload below if SDK reload rejected.
   }
 
-  const cli = await getPaseoCli();
+  const cliPromise = getPaseoCli();
+  const cli = await cliPromise;
   if (!cli) {
     return { ok: false, error: "Unable to unarchive agent" };
   }
@@ -347,6 +431,9 @@ async function runUnarchiveAgentSafe(
     }
     return { ok: false, error: "Agent remained archived after reload" };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    if (isCliSpawnFailure(err) && cachedCliPromise === cliPromise) {
+      cachedCliPromise = null;
+    }
+    return { ok: false, error: await formatCliErrorWithHomeHint(handle, err) };
   }
 }

@@ -95,6 +95,8 @@ export interface StudioStrings {
   polishHideChevronsHint: string;
   polishQuietHeaderLabel: string;
   polishQuietHeaderHint: string;
+  polishHideHeaderGitLabel: string;
+  polishHideHeaderGitHint: string;
   polishMinimalFooterLabel: string;
   polishMinimalFooterHint: string;
   polishHideSchedulesLabel: string;
@@ -258,6 +260,8 @@ const ZH_STRINGS: StudioStrings = {
   polishHideChevronsHint: "让 Gemini 4 Neon / Extra / Auto 等快捷胶囊更干净紧凑",
   polishQuietHeaderLabel: "工作区顶栏按钮无框静默化（Antigravity 风格）",
   polishQuietHeaderHint: "移除顶栏工具按钮在静息态的边框与灰底，仅在鼠标悬停或展开菜单时显现柔和底色",
+  polishHideHeaderGitLabel: "隐藏顶栏原生「Commit / Git」快捷按钮",
+  polishHideHeaderGitHint: "隐藏工作区右上角的 Commit / Push / Pull / PR 组合按钮（默认关闭；右侧变更面板与 Cmd+K 中的 Git 操作不受影响）",
   polishMinimalFooterLabel: "左下角底栏精简（仅保留添加项目与设置）",
   polishMinimalFooterHint: "隐藏侧边栏左下角的用量、主机与帮助图标，保持左下角简洁干净（关闭可随时恢复）",
   polishHideSchedulesLabel: "隐藏侧边栏原生「计划 (Schedules)」入口",
@@ -436,6 +440,8 @@ const EN_STRINGS: StudioStrings = {
   polishHideChevronsHint: "Keeps model, thinking, and mode selector pills crisp and compact.",
   polishQuietHeaderLabel: "Quiet borderless workspace header buttons (Antigravity)",
   polishQuietHeaderHint: "Removes resting borders and fills on top header buttons, revealing a soft tint on hover or when open.",
+  polishHideHeaderGitLabel: "Hide native header 'Commit / Git' action button",
+  polishHideHeaderGitHint: "Hides the Commit / Push / Pull / PR split button in the top-right workspace header (off by default; Changes pane and Cmd+K actions remain available).",
   polishMinimalFooterLabel: "Minimal sidebar footer (keep Add Project & Settings)",
   polishMinimalFooterHint: "Hides the Usage, Hosts, and Help icons in the bottom-left footer while keeping Add Project and Settings.",
   polishHideSchedulesLabel: "Hide native 'Schedules' sidebar navigation item",

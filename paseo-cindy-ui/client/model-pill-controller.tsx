@@ -218,7 +218,7 @@ export class CindyModelPillController {
       ? formatShortEffortLabel(agent.thinkingOptionId, strings)
       : "";
     const label = effortShort ? `${modelName} · ${effortShort}` : modelName;
-    const title = strings.modelPillTitle;
+    const title = label ? `${strings.modelPillTitle} (${label})` : strings.modelPillTitle;
     return { label, title };
   }
 

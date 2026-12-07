@@ -42,6 +42,7 @@ import type {
 import {
   expandCindyModelPopoverShell,
   isNarrowWebViewport,
+  measureCindyElementRect,
   openNativeModelPickerForActiveComposer,
 } from "./web";
 
@@ -77,8 +78,6 @@ function isStateHovered(state: unknown): boolean {
     state && typeof state === "object" && (state as { hovered?: boolean }).hovered,
   );
 }
-
-type SubTabId = "all" | "recent" | "favorites";
 
 interface FlattenedModelRow {
   readonly key: string;
@@ -400,7 +399,6 @@ export function createCindyModelPickerPopover(options: {
 
     // Rail filter: "all" or specific provider id
     const [railFilter, setRailFilter] = useState<string>("all");
-    const [subTab, setSubTab] = useState<SubTabId>("all");
     const [searchText, setSearchText] = useState("");
     const [showFlyout, setShowFlyout] = useState<boolean>(
       !layout.compact && settings.showSideFlyoutByDefault,
@@ -496,21 +494,6 @@ export function createCindyModelPickerPopover(options: {
       return rows;
     }, [settings.favorites, rowByKey, railFilter, queryLower]);
 
-    const recentRows = useMemo(() => {
-      const rows: FlattenedModelRow[] = [];
-      for (const rec of settings.recentModels) {
-        if (railFilter !== "all" && rec.provider !== railFilter) continue;
-        const match = rowByKey.get(makeFavoriteKey(rec.provider, rec.modelId));
-        if (!match) continue;
-        if (queryLower) {
-          const hay = `${match.model.label} ${match.model.id} ${match.providerLabel}`.toLowerCase();
-          if (!hay.includes(queryLower)) continue;
-        }
-        rows.push(match);
-      }
-      return rows;
-    }, [settings.recentModels, rowByKey, railFilter, queryLower]);
-
     const providerSections = useMemo(() => {
       const byProvider = new Map<string, { entry: ProviderCatalogEntry; rows: FlattenedModelRow[] }>();
       for (const entry of providers) {
@@ -535,18 +518,27 @@ export function createCindyModelPickerPopover(options: {
 
     const handleOpenNativeProviderPicker = useCallback(
       (providerLabel: string) => {
+        const showFallbackToast = () => {
+          toast.show(strings.toastCrossProviderBlocked(providerLabel), {
+            variant: "info",
+            durationMs: 3200,
+          });
+        };
         if (Platform.OS === "web") {
+          const popoverRect = measureCindyElementRect(popoverRootRef.current, popoverRootId);
           close();
-          if (openNativeModelPickerForActiveComposer()) {
+          if (
+            openNativeModelPickerForActiveComposer({
+              popoverRect,
+              onFailed: showFallbackToast,
+            })
+          ) {
             return;
           }
         }
-        toast.show(strings.toastCrossProviderBlocked(providerLabel), {
-          variant: "info",
-          durationMs: 3200,
-        });
+        showFallbackToast();
       },
-      [close, strings, toast],
+      [close, popoverRootId, strings, toast],
     );
 
     const handleSelectModel = useCallback(
@@ -621,8 +613,6 @@ export function createCindyModelPickerPopover(options: {
             ) {
               await composer.setOptions({ fast_mode: applyFavoritePreset.fastMode });
             }
-
-            store.recordRecentModel(row.provider, row.model.id, row.model.label);
           } catch (err) {
             if (seq === actionSeqRef.current) {
               setOptimistic(null);
@@ -1238,10 +1228,7 @@ export function createCindyModelPickerPopover(options: {
                 key={entry.provider}
                 accessibilityRole="button"
                 accessibilityLabel={entry.label}
-                onPress={() => {
-                  setRailFilter(entry.provider);
-                  setSubTab("all");
-                }}
+                onPress={() => setRailFilter(entry.provider)}
                 style={(state) => [
                   styles.railBtn,
                   {
@@ -1276,87 +1263,9 @@ export function createCindyModelPickerPopover(options: {
           })}
         </View>
 
-        {/* Right Content Column: Accordion SubTabs + Search + Grouped Model List + Footer */}
+        {/* Right Content Column: Compact Search + Params Header + Grouped Model List + Footer */}
         <View style={styles.mainContent}>
-          {!queryLower ? (
-            <View style={[styles.subTabsBar, { borderBottomColor: tokens.border }]}>
-              {(
-                [
-                  { id: "all" as const, icon: "Layers", label: strings.tabAll },
-                  { id: "recent" as const, icon: "Clock", label: strings.tabRecent },
-                  { id: "favorites" as const, icon: "Star", label: strings.tabFavorites },
-                ] as const
-              ).map((tab) => {
-                const isActive = subTab === tab.id;
-                const showLabel = isActive || effectiveCompact;
-                return (
-                  <Pressable
-                    key={tab.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={tab.label}
-                    onPress={() => setSubTab(tab.id)}
-                    style={(state) => [
-                      styles.subTabBtn,
-                      {
-                        backgroundColor: isActive
-                          ? tokens.hoverBg
-                          : isStateHovered(state)
-                            ? tokens.chipBg
-                            : "transparent",
-                        paddingHorizontal: showLabel ? 10 : 7,
-                      },
-                    ]}
-                  >
-                    <Icon
-                      name={tab.icon}
-                      size={12.5}
-                      color={isActive ? tokens.textEmphasis : tokens.textTertiary}
-                    />
-                    {showLabel ? (
-                      <Text
-                        style={[
-                          styles.subTabLabel,
-                          {
-                            color: isActive ? tokens.textEmphasis : tokens.textSecondary,
-                            fontWeight: isActive ? "500" : "400",
-                          },
-                        ]}
-                      >
-                        {tab.label}
-                      </Text>
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  if (effectiveCompact) {
-                    setCompactView("params");
-                  } else {
-                    setShowFlyout((v) => !v);
-                  }
-                }}
-                style={(state) => [
-                  styles.flyoutToggleBtn,
-                  { backgroundColor: isStateHovered(state) ? tokens.hoverBg : "transparent" },
-                ]}
-              >
-                <Text style={[styles.flyoutToggleText, { color: tokens.textTertiary }]}>
-                  {!effectiveCompact && showFlyout
-                    ? strings.flyoutCloseParams
-                    : strings.flyoutExpandParams}
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-
-          <ScrollView
-            style={styles.listScroll}
-            contentContainerStyle={styles.listContent}
-            showsVerticalScrollIndicator={false}
-          >
+          <View style={[styles.topHeaderBar, { borderBottomColor: tokens.border }]}>
             <View
               style={[
                 styles.searchBox,
@@ -1377,6 +1286,34 @@ export function createCindyModelPickerPopover(options: {
                 </Pressable>
               ) : null}
             </View>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (effectiveCompact) {
+                  setCompactView("params");
+                } else {
+                  setShowFlyout((v) => !v);
+                }
+              }}
+              style={(state) => [
+                styles.flyoutToggleBtn,
+                { backgroundColor: isStateHovered(state) ? tokens.hoverBg : "transparent" },
+              ]}
+            >
+              <Text style={[styles.flyoutToggleText, { color: tokens.textTertiary }]}>
+                {!effectiveCompact && showFlyout
+                  ? strings.flyoutCloseParams
+                  : strings.flyoutExpandParams}
+              </Text>
+            </Pressable>
+          </View>
+
+          <ScrollView
+            style={styles.listScroll}
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+          >
 
             {isRunningAgentContext &&
             railFilter !== "all" &&
@@ -1415,90 +1352,64 @@ export function createCindyModelPickerPopover(options: {
               </View>
             ) : null}
 
-            {subTab === "favorites" && !queryLower ? (
-              favoriteRows.length === 0 ? (
-                <View style={styles.emptyBox}>
-                  <Text style={[styles.emptyText, { color: tokens.textTertiary }]}>
-                    {strings.emptyFavorites}
+            {favoriteRows.length > 0 ? (
+              <View style={styles.groupBlock}>
+                <View style={styles.groupHead}>
+                  <Text style={[styles.groupTitle, { color: tokens.textSecondary }]}>
+                    {strings.groupFavorites}
+                  </Text>
+                  <Text style={[styles.groupMeta, { color: tokens.textTertiary }]}>
+                    {strings.groupFavoritesHint}
                   </Text>
                 </View>
-              ) : (
-                favoriteRows.map(({ row, fav }) => renderRowItem(row, "fav-tab", fav))
-              )
-            ) : subTab === "recent" && !queryLower ? (
-              recentRows.length === 0 ? (
-                <View style={styles.emptyBox}>
-                  <Text style={[styles.emptyText, { color: tokens.textTertiary }]}>
-                    {strings.emptyRecent}
-                  </Text>
-                </View>
-              ) : (
-                recentRows.map((row) =>
-                  renderRowItem(row, "recent-tab", favoriteMap.get(row.key)),
-                )
-              )
-            ) : (
-              <>
-                {favoriteRows.length > 0 ? (
-                  <View style={styles.groupBlock}>
-                    <View style={styles.groupHead}>
-                      <Text style={[styles.groupTitle, { color: tokens.textSecondary }]}>
-                        {strings.groupFavorites}
-                      </Text>
-                      <Text style={[styles.groupMeta, { color: tokens.textTertiary }]}>
-                        {strings.groupFavoritesHint}
-                      </Text>
-                    </View>
-                    {favoriteRows.map(({ row, fav }) => renderRowItem(row, "fav", fav))}
-                  </View>
-                ) : null}
+                {favoriteRows.map(({ row, fav }) => renderRowItem(row, "fav", fav))}
+              </View>
+            ) : null}
 
-                {providerSections.length === 0 ? (
-                  <View style={styles.emptyBox}>
-                    <Text style={[styles.emptyText, { color: tokens.textTertiary }]}>
-                      {strings.emptyModels}
-                    </Text>
-                  </View>
-                ) : (
-                  providerSections.map(({ entry, rows }) => {
-                    const isCurr =
-                      activeProvider &&
-                      entry.provider.toLowerCase() === activeProvider.toLowerCase();
-                    return (
-                      <View key={entry.provider} style={styles.groupBlock}>
-                        <View style={styles.groupHead}>
-                          <Text
-                            style={[styles.groupTitle, { color: tokens.textSecondary }]}
-                            {...TS_IGNORE}
-                          >
-                            {entry.label}
+            {providerSections.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={[styles.emptyText, { color: tokens.textTertiary }]}>
+                  {strings.emptyModels}
+                </Text>
+              </View>
+            ) : (
+              providerSections.map(({ entry, rows }) => {
+                const isCurr =
+                  activeProvider &&
+                  entry.provider.toLowerCase() === activeProvider.toLowerCase();
+                return (
+                  <View key={entry.provider} style={styles.groupBlock}>
+                    <View style={styles.groupHead}>
+                      <Text
+                        style={[styles.groupTitle, { color: tokens.textSecondary }]}
+                        {...TS_IGNORE}
+                      >
+                        {entry.label}
+                      </Text>
+                      {isCurr ? (
+                        <Text style={[styles.groupMeta, { color: tokens.textTertiary }]}>
+                          {strings.groupCurrentEngine}
+                        </Text>
+                      ) : isRunningAgentContext ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          hitSlop={4}
+                          onPress={() => handleOpenNativeProviderPicker(entry.label)}
+                        >
+                          <Text style={[styles.groupMetaAction, { color: tokens.textSecondary }]}>
+                            {strings.engineOtherTag} ↗
                           </Text>
-                          {isCurr ? (
-                            <Text style={[styles.groupMeta, { color: tokens.textTertiary }]}>
-                              {strings.groupCurrentEngine}
-                            </Text>
-                          ) : isRunningAgentContext ? (
-                            <Pressable
-                              accessibilityRole="button"
-                              hitSlop={4}
-                              onPress={() => handleOpenNativeProviderPicker(entry.label)}
-                            >
-                              <Text style={[styles.groupMetaAction, { color: tokens.textSecondary }]}>
-                                {strings.engineOtherTag} ↗
-                              </Text>
-                            </Pressable>
-                          ) : (
-                            <Text style={[styles.groupMeta, { color: tokens.textTertiary }]}>
-                              {`${rows.length}`}
-                            </Text>
-                          )}
-                        </View>
-                        {rows.map((row) => renderRowItem(row, `prov-${entry.provider}`))}
-                      </View>
-                    );
-                  })
-                )}
-              </>
+                        </Pressable>
+                      ) : (
+                        <Text style={[styles.groupMeta, { color: tokens.textTertiary }]}>
+                          {`${rows.length}`}
+                        </Text>
+                      )}
+                    </View>
+                    {rows.map((row) => renderRowItem(row, `prov-${entry.provider}`))}
+                  </View>
+                );
+              })
             )}
           </ScrollView>
 
@@ -1746,29 +1657,19 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  subTabsBar: {
+  topHeaderBar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 6,
     paddingHorizontal: 8,
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  subTabBtn: {
-    height: 26,
-    borderRadius: 9999,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  subTabLabel: {
-    fontSize: 11.5,
-  },
   flyoutToggleBtn: {
-    marginLeft: "auto",
     paddingHorizontal: 7,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: 9999,
+    flexShrink: 0,
   },
   flyoutToggleText: {
     fontSize: 11,
@@ -1782,14 +1683,15 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   searchBox: {
-    height: 30,
+    flex: 1,
+    minWidth: 0,
+    height: 29,
     borderRadius: 9999,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    marginBottom: 4,
   },
   searchInput: {
     flex: 1,

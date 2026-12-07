@@ -1,5 +1,7 @@
+import { settingsRpc } from "@getpaseo/plugin";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  useRpc,
   useSettings,
   type PluginSurfaceProps,
   type SettingsState,
@@ -32,6 +34,7 @@ type ReadyOrLoadingSettings = Extract<
 >;
 
 const AUTOSAVE_DELAY_MS = 500;
+const TITLE_STYLE_SETTINGS_RPC = settingsRpc(titleStyleSettings.id);
 
 function isDraftDirty(draft: TitleStyleSettings, saved: TitleStyleSettings): boolean {
   return (
@@ -258,6 +261,14 @@ function TitleStyleEditor({
   const draftRef = useRef<TitleStyleSettings>(draft);
   draftRef.current = draft;
 
+  const readSettingsRpc = useRpc(TITLE_STYLE_SETTINGS_RPC.read);
+  const writeSettingsRpc = useRpc(TITLE_STYLE_SETTINGS_RPC.write);
+  const resetSettingsRpc = useRpc(TITLE_STYLE_SETTINGS_RPC.reset);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const rpcRef = useRef({ readSettingsRpc, writeSettingsRpc, resetSettingsRpc });
+  rpcRef.current = { readSettingsRpc, writeSettingsRpc, resetSettingsRpc };
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSaveRef = useRef<TitleStyleSettings | null>(null);
   const pendingResetRef = useRef(false);
   const inFlightRef = useRef(false);
@@ -269,10 +280,105 @@ function TitleStyleEditor({
   const [saveQueueTick, setSaveQueueTick] = useState(0);
   const [resetCounter, setResetCounter] = useState(0);
 
+  const flushWriteViaRpc = async (valuesToSave: TitleStyleSettings): Promise<void> => {
+    try {
+      const normalized = {
+        ...valuesToSave,
+        customInstructions: valuesToSave.customInstructions.trim(),
+        model: valuesToSave.model.trim(),
+      };
+      const { readSettingsRpc: readRpc, writeSettingsRpc: writeRpc } = rpcRef.current;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const current = await readRpc({});
+        if (current.status !== "ready") return;
+        const res = await writeRpc({ revision: current.revision, values: normalized });
+        if (res.status !== "conflict") return;
+      }
+    } catch (err) {
+      console.warn("[file-dock:title] failed flushing pending title-style settings on unmount:", err);
+    }
+  };
+
+  const flushResetViaRpc = async (): Promise<void> => {
+    try {
+      const { readSettingsRpc: readRpc, resetSettingsRpc: resetRpc } = rpcRef.current;
+      const current = await readRpc({});
+      if (current.status !== "ready" && current.status !== "invalid") return;
+      await resetRpc({ revision: current.revision });
+    } catch (err) {
+      console.warn("[file-dock:title] failed flushing pending title-style reset on unmount:", err);
+    }
+  };
+
+  const flushPendingAfterUnmount = () => {
+    if (pendingResetRef.current) {
+      pendingResetRef.current = false;
+      pendingSaveRef.current = null;
+      void flushResetViaRpc();
+      return;
+    }
+    if (pendingSaveRef.current) {
+      const queued = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      void flushWriteViaRpc(queued);
+    }
+  };
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (autosaveTimerRef.current !== null) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      const latest = settingsRef.current;
+      if (pendingResetRef.current) {
+        if (inFlightRef.current) return;
+        pendingResetRef.current = false;
+        pendingSaveRef.current = null;
+        if (!latest.saving) {
+          void latest
+            .reset()
+            .then((ok) => (ok ? undefined : flushResetViaRpc()))
+            .catch((err) => {
+              console.warn("[file-dock:title] title-style reset on unmount failed:", err);
+            });
+        } else {
+          void flushResetViaRpc();
+        }
+        return;
+      }
+
+      let pending = pendingSaveRef.current;
+      if (
+        !pending &&
+        localDirtyRef.current &&
+        latest.status === "ready" &&
+        isDraftDirty(draftRef.current, latest.values) &&
+        serializeDraft(draftRef.current) !== lastFailedDraftKeyRef.current
+      ) {
+        pending = draftRef.current;
+      }
+      if (!pending) return;
+
+      if (inFlightRef.current) {
+        // Keep payload queued so the in-flight save's finally handler flushes with the new revision.
+        pendingSaveRef.current = pending;
+        return;
+      }
+
+      pendingSaveRef.current = null;
+      if (latest.status === "ready" && !latest.saving) {
+        void latest
+          .save(pending, latest.revision)
+          .then((ok) => (ok ? undefined : flushWriteViaRpc(pending)))
+          .catch((err) => {
+            console.warn("[file-dock:title] title-style save on unmount failed:", err);
+          });
+      } else {
+        void flushWriteViaRpc(pending);
+      }
     };
   }, []);
 
@@ -383,11 +489,18 @@ function TitleStyleEditor({
       return;
     }
     const timer = setTimeout(() => {
+      autosaveTimerRef.current = null;
       if (!mountedRef.current || pendingResetRef.current) return;
       pendingSaveRef.current = draftRef.current;
       setSaveQueueTick((n) => n + 1);
     }, AUTOSAVE_DELAY_MS);
-    return () => clearTimeout(timer);
+    autosaveTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (autosaveTimerRef.current === timer) {
+        autosaveTimerRef.current = null;
+      }
+    };
   }, [draft, settings.status, settings.saving, settingsRevision, textDirty]);
 
   // Single serialized flush queue: always waits for fresh settings.revision and !settings.saving.
@@ -414,7 +527,9 @@ function TitleStyleEditor({
         })
         .finally(() => {
           inFlightRef.current = false;
-          if (mountedRef.current && (pendingSaveRef.current || pendingResetRef.current)) {
+          if (!mountedRef.current) {
+            flushPendingAfterUnmount();
+          } else if (pendingSaveRef.current || pendingResetRef.current) {
             setSaveQueueTick((n) => n + 1);
           }
         });
@@ -433,7 +548,9 @@ function TitleStyleEditor({
       .then(async (ok) => {
         if (!ok) {
           lastFailedDraftKeyRef.current = attemptedKey;
-          await settings.reload();
+          if (mountedRef.current) {
+            await settings.reload();
+          }
         } else if (serializeDraft(draftRef.current) === attemptedKey) {
           localDirtyRef.current = false;
           lastFailedDraftKeyRef.current = null;
@@ -441,7 +558,9 @@ function TitleStyleEditor({
       })
       .finally(() => {
         inFlightRef.current = false;
-        if (mountedRef.current && (pendingSaveRef.current || pendingResetRef.current)) {
+        if (!mountedRef.current) {
+          flushPendingAfterUnmount();
+        } else if (pendingSaveRef.current || pendingResetRef.current) {
           setSaveQueueTick((n) => n + 1);
         }
       });

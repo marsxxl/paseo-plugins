@@ -94,12 +94,9 @@ export interface CindyStrings {
   modelPillFallback: string;
   modelPillTitle: string;
   tabAll: string;
-  tabRecent: string;
-  tabFavorites: string;
   searchModelsPlaceholder: string;
   groupFavorites: string;
   groupFavoritesHint: string;
-  groupRecent: string;
   groupCurrentEngine: string;
   groupOtherEngines: string;
   engineLockedHint: string;
@@ -127,8 +124,6 @@ export interface CindyStrings {
   footerHideNative: string;
   footerSettings: string;
   emptyModels: string;
-  emptyFavorites: string;
-  emptyRecent: string;
   toastModelSwitched: (label: string) => string;
   toastEffortSwitched: (label: string) => string;
   toastFastToggled: (on: boolean) => string;
@@ -284,12 +279,9 @@ const ZH: CindyStrings = {
   modelPillFallback: "选择模型",
   modelPillTitle: "切换模型",
   tabAll: "全部",
-  tabRecent: "最近",
-  tabFavorites: "收藏",
   searchModelsPlaceholder: "搜索模型或供应商…",
   groupFavorites: "收藏",
   groupFavoritesHint: "独立参数副本",
-  groupRecent: "最近使用",
   groupCurrentEngine: "当前引擎可用",
   groupOtherEngines: "其他引擎（原生切换）",
   engineLockedHint: "支持通过 Paseo 原生选择器中途切换引擎；点击下方模型或按钮即可打开",
@@ -317,8 +309,6 @@ const ZH: CindyStrings = {
   footerHideNative: "隐藏原生按钮",
   footerSettings: "设置",
   emptyModels: "未找到匹配模型",
-  emptyFavorites: "点击模型行右侧星标即可收藏独立参数副本",
-  emptyRecent: "切换模型后会自动记录最近使用",
   toastModelSwitched: (label) => `已切换模型：${label}`,
   toastEffortSwitched: (label) => `推理强度已设为：${label}`,
   toastFastToggled: (on) => (on ? "已开启快速模式" : "已切回标准速度"),
@@ -478,12 +468,9 @@ const EN: CindyStrings = {
   modelPillFallback: "Select model",
   modelPillTitle: "Switch model",
   tabAll: "All",
-  tabRecent: "Recent",
-  tabFavorites: "Favorites",
   searchModelsPlaceholder: "Search models or providers…",
   groupFavorites: "Favorites",
   groupFavoritesHint: "Saved presets",
-  groupRecent: "Recent",
   groupCurrentEngine: "Current Engine",
   groupOtherEngines: "Other Engines (Native Switch)",
   engineLockedHint:
@@ -512,8 +499,6 @@ const EN: CindyStrings = {
   footerHideNative: "Hide native button",
   footerSettings: "Settings",
   emptyModels: "No matching models",
-  emptyFavorites: "Click the star on any model row to save a preset",
-  emptyRecent: "Recently selected models appear here",
   toastModelSwitched: (label) => `Model switched to ${label}`,
   toastEffortSwitched: (label) => `Reasoning effort: ${label}`,
   toastFastToggled: (on) => (on ? "Fast mode enabled" : "Switched to Standard speed"),

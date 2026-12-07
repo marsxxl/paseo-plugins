@@ -334,56 +334,102 @@ async function resolveExecutablePath(filePath: string): Promise<string | null> {
 function getPlatformBrowserCandidates(): BrowserCandidate[] {
   const platform = process.platform;
   if (platform === "darwin") {
-    return [
-      {
-        name: "Google Chrome",
-        path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-      },
+    const userApps = path.join(os.homedir(), "Applications");
+    const appDefs: Array<{ name: string; rel: string }> = [
+      { name: "Google Chrome", rel: "Google Chrome.app/Contents/MacOS/Google Chrome" },
       {
         name: "Google Chrome Canary",
-        path: "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+        rel: "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
       },
-      {
-        name: "Microsoft Edge",
-        path: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-      },
-      {
-        name: "Brave Browser",
-        path: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-      },
-      {
-        name: "Arc",
-        path: "/Applications/Arc.app/Contents/MacOS/Arc",
-      },
-      {
-        name: "Chromium",
-        path: "/Applications/Chromium.app/Contents/MacOS/Chromium",
-      },
+      { name: "Microsoft Edge", rel: "Microsoft Edge.app/Contents/MacOS/Microsoft Edge" },
+      { name: "Brave Browser", rel: "Brave Browser.app/Contents/MacOS/Brave Browser" },
+      { name: "Arc", rel: "Arc.app/Contents/MacOS/Arc" },
+      { name: "Chromium", rel: "Chromium.app/Contents/MacOS/Chromium" },
     ];
+    const candidates: BrowserCandidate[] = [];
+    for (const app of appDefs) {
+      candidates.push({ name: app.name, path: path.join("/Applications", app.rel) });
+      candidates.push({ name: app.name, path: path.join(userApps, app.rel) });
+    }
+    return candidates;
   }
 
   if (platform === "win32") {
-    const localAppData = process.env.LOCALAPPDATA ?? "";
-    const programFiles = process.env.PROGRAMFILES ?? "C:\\Program Files";
-    const programFilesX86 = process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)";
-    return [
+    const localAppData = process.env.LOCALAPPDATA?.trim() ?? "";
+    const programFiles = process.env.PROGRAMFILES?.trim() || "C:\\Program Files";
+    const programFilesX86 = process.env["PROGRAMFILES(X86)"]?.trim() || "C:\\Program Files (x86)";
+    const candidates: BrowserCandidate[] = [
       { name: "Google Chrome", path: path.join(programFiles, "Google\\Chrome\\Application\\chrome.exe") },
       { name: "Google Chrome", path: path.join(programFilesX86, "Google\\Chrome\\Application\\chrome.exe") },
-      { name: "Google Chrome", path: path.join(localAppData, "Google\\Chrome\\Application\\chrome.exe") },
+    ];
+    if (localAppData) {
+      candidates.push({
+        name: "Google Chrome",
+        path: path.join(localAppData, "Google\\Chrome\\Application\\chrome.exe"),
+      });
+    }
+    candidates.push(
       { name: "Microsoft Edge", path: path.join(programFilesX86, "Microsoft\\Edge\\Application\\msedge.exe") },
       { name: "Microsoft Edge", path: path.join(programFiles, "Microsoft\\Edge\\Application\\msedge.exe") },
       { name: "Brave Browser", path: path.join(programFiles, "BraveSoftware\\Brave-Browser\\Application\\brave.exe") },
-    ];
+    );
+    if (localAppData) {
+      candidates.push({
+        name: "Brave Browser",
+        path: path.join(localAppData, "BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+      });
+    }
+    return candidates;
   }
 
-  return [
-    { name: "Google Chrome", path: "/usr/bin/google-chrome" },
-    { name: "Google Chrome", path: "/usr/bin/google-chrome-stable" },
-    { name: "Chromium", path: "/usr/bin/chromium" },
-    { name: "Chromium", path: "/usr/bin/chromium-browser" },
-    { name: "Microsoft Edge", path: "/usr/bin/microsoft-edge" },
-    { name: "Brave Browser", path: "/usr/bin/brave-browser" },
+  const seen = new Set<string>();
+  const candidates: BrowserCandidate[] = [];
+  const pushUnique = (name: string, candidatePath: string) => {
+    if (!candidatePath || seen.has(candidatePath)) return;
+    seen.add(candidatePath);
+    candidates.push({ name, path: candidatePath });
+  };
+
+  const linuxBins: Array<{ name: string; bin: string }> = [
+    { name: "Google Chrome", bin: "google-chrome" },
+    { name: "Google Chrome", bin: "google-chrome-stable" },
+    { name: "Chromium", bin: "chromium" },
+    { name: "Chromium", bin: "chromium-browser" },
+    { name: "Microsoft Edge", bin: "microsoft-edge" },
+    { name: "Microsoft Edge", bin: "microsoft-edge-stable" },
+    { name: "Brave Browser", bin: "brave-browser" },
   ];
+
+  for (const dir of ["/usr/bin", "/usr/local/bin", "/snap/bin"]) {
+    for (const item of linuxBins) {
+      pushUnique(item.name, path.join(dir, item.bin));
+    }
+  }
+
+  const flatpakBins: Array<{ name: string; bin: string }> = [
+    { name: "Google Chrome", bin: "com.google.Chrome" },
+    { name: "Chromium", bin: "org.chromium.Chromium" },
+    { name: "Microsoft Edge", bin: "com.microsoft.Edge" },
+    { name: "Brave Browser", bin: "com.brave.Browser" },
+  ];
+  for (const dir of [
+    "/var/lib/flatpak/exports/bin",
+    path.join(os.homedir(), ".local/share/flatpak/exports/bin"),
+  ]) {
+    for (const item of flatpakBins) {
+      pushUnique(item.name, path.join(dir, item.bin));
+    }
+  }
+
+  for (const rawDir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const cleanDir = rawDir.trim().replace(/^"(.*)"$/, "$1");
+    if (!cleanDir || !path.isAbsolute(cleanDir)) continue;
+    for (const item of linuxBins) {
+      pushUnique(item.name, path.join(cleanDir, item.bin));
+    }
+  }
+
+  return candidates;
 }
 
 export async function detectLocalBrowser(customPath?: string): Promise<DetectedBrowser | null> {
@@ -1065,7 +1111,13 @@ export class ChromeRenderer {
       if (this.disposed || isNonRetryableError(err)) {
         throw err;
       }
-      return await this.executeRender(options);
+      try {
+        return await this.executeRender(options);
+      } catch (retryErr) {
+        // Shut down a potentially wedged Chrome process on retry failure instead of leaving it idle for 90s.
+        await this.shutdownBrowser();
+        throw retryErr;
+      }
     }
   }
 

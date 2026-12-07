@@ -385,6 +385,7 @@ export function createGlobalSearchSidebarItem(store: ChatNavigatorStore) {
     openScreen,
     theme,
   }: PluginSidebarItemProps) {
+    const toast = useToast();
     const subscribeSettings = useCallback(
       (onChange: () => void) => store.subscribeSettings(onChange),
       [],
@@ -396,6 +397,8 @@ export function createGlobalSearchSidebarItem(store: ChatNavigatorStore) {
     useEffect(() => {
       store.registerTheme(theme);
     }, [theme]);
+
+    useEffect(() => store.registerToast(toast), [toast]);
 
     return (
       <SidebarRow

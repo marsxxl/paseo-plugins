@@ -1,17 +1,17 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { DEFAULT_DASHBOARD_SETTINGS, type EntryPlacement } from "./shared/settings.js";
+import type { EntryPlacement } from "./shared/settings.js";
 import { createSessionDashboardPanel } from "./client/agent-panel.js";
 import { GlobalDashboardScreen } from "./client/global-dashboard-screen.js";
 import { getStrings } from "./client/i18n.js";
 import { startPillController } from "./client/pill-controller.js";
 import { DashboardSettingsScreen } from "./client/settings-screen.js";
 import {
+  getInitialDashboardPrefs,
   resetClientTelemetryState,
   subscribePreferenceChanges,
   useDashboardPreferences,
 } from "./client/use-telemetry.js";
-import { readCachedDashboardPrefs } from "./client/web.js";
 
 const SESSION_PANEL_ID = "session-dashboard";
 const GLOBAL_SCREEN_ID = "global-dashboard";
@@ -89,8 +89,7 @@ export default function contribute(client: PluginClientContext) {
     }
   };
 
-  const initialPlacement =
-    readCachedDashboardPrefs()?.entryPlacement ?? DEFAULT_DASHBOARD_SETTINGS.entryPlacement;
+  const initialPlacement = getInitialDashboardPrefs().entryPlacement;
   applySidebarPlacement(initialPlacement);
   const unsubPlacement = subscribePreferenceChanges((prefs) => {
     applySidebarPlacement(prefs.entryPlacement);

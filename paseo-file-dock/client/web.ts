@@ -316,6 +316,7 @@ export interface TranslationCallbackResult {
   readonly translated: string;
   readonly sourceLang: string;
   readonly targetLang: string;
+  readonly truncated?: boolean;
   readonly error?: string;
 }
 
@@ -391,6 +392,10 @@ const INLINE_COPY_EXCLUDED_SELECTOR = [
   "input",
   "textarea",
   '[contenteditable="true"]',
+  "[data-pcn-ignore]",
+  "[data-psi-turn-actions]",
+  "[data-cindy-model-popover]",
+  '[data-ts-part="plugin-popover"]',
 ].join(", ");
 
 const SELECTION_ALLOWED_SELECTOR = [
@@ -1816,10 +1821,23 @@ async function renderTableGridToPngBlob(
   ctx.lineWidth = 1;
   ctx.stroke();
 
+  const releaseCanvas = () => {
+    canvas.width = 0;
+    canvas.height = 0;
+  };
   return await new Promise((resolve) => {
     if (canvas.toBlob) {
-      canvas.toBlob((blob) => resolve(blob ?? null), "image/png");
+      try {
+        canvas.toBlob((blob) => {
+          releaseCanvas();
+          resolve(blob ?? null);
+        }, "image/png");
+      } catch {
+        releaseCanvas();
+        resolve(null);
+      }
     } else {
+      releaseCanvas();
       resolve(null);
     }
   });
@@ -1979,7 +1997,7 @@ export async function copyTextWithWebFallback(text: string): Promise<boolean> {
 
 let copyFallbackToastTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function showInlineCopyFallbackToast(message: string): void {
+export function showInlineCopyFallbackToast(message: string, durationMs = 1600): void {
   if (Platform.OS !== "web" || typeof document === "undefined" || !document.body) return;
   let toastEl = document.getElementById(COPY_TOAST_ID);
   if (!toastEl) {
@@ -1999,7 +2017,7 @@ export function showInlineCopyFallbackToast(message: string): void {
     const current = document?.getElementById(COPY_TOAST_ID);
     if (current) removeAttrIfPresent(current, "data-pfd-visible");
     copyFallbackToastTimer = null;
-  }, 1600);
+  }, durationMs);
 }
 
 export function installFileDockWebBridge(
@@ -2163,7 +2181,16 @@ export function installFileDockWebBridge(
       }
 
       const targetIsZh = res.targetLang.toLowerCase().startsWith("zh");
-      badge.textContent = targetIsZh ? "EN → 中文" : "中文 → EN";
+      const srcLower = res.sourceLang.toLowerCase();
+      const srcLabel =
+        srcLower === "ja"
+          ? "JA"
+          : srcLower === "ko"
+            ? "KO"
+            : srcLower.startsWith("zh")
+              ? "中文"
+              : "EN";
+      badge.textContent = `${srcLabel} → ${targetIsZh ? "中文" : "EN"}${res.truncated ? " · …" : ""}`;
       body.setAttribute("class", "pfd-tr-body");
       body.textContent = res.translated;
 
@@ -3240,6 +3267,17 @@ export function installFileDockWebBridge(
 
   const scheduleExplorerSync = (delayMs = 50, withFollowup = true) => {
     if (disposed) return;
+    if (!config.hideExplorerFilesTab && !config.hideExplorerChangesTab) {
+      if (explorerSyncTimer !== null) {
+        clearTimeout(explorerSyncTimer);
+        explorerSyncTimer = null;
+      }
+      if (explorerFollowupTimer !== null) {
+        clearTimeout(explorerFollowupTimer);
+        explorerFollowupTimer = null;
+      }
+      return;
+    }
     if (explorerSyncTimer !== null) clearTimeout(explorerSyncTimer);
     explorerSyncTimer = setTimeout(() => {
       explorerSyncTimer = null;
@@ -3742,6 +3780,7 @@ export function installFileDockWebBridge(
     }
 
     if (
+      (config.hideExplorerFilesTab || config.hideExplorerChangesTab) &&
       targetEl &&
       (targetEl.closest(EXPLORER_TOGGLE_SELECTOR) ||
         targetEl.closest(EXPLORER_SELECTOR) ||
@@ -4234,6 +4273,7 @@ export function installFileDockWebBridge(
 
     // Sync right Explorer sidebar after native Cmd/Ctrl+E or Cmd/Ctrl+. toggle shortcuts
     if (
+      (config.hideExplorerFilesTab || config.hideExplorerChangesTab) &&
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
       !event.shiftKey &&
@@ -4576,8 +4616,9 @@ export function installFileDockWebBridge(
           if (targetEl && !isIgnoredMutationNode(targetEl)) {
             if (rec.attributeName === "aria-hidden" || rec.attributeName === "aria-selected") {
               if (
-                targetEl.closest(EXPLORER_SELECTOR) ||
-                targetEl.querySelector(EXPLORER_SELECTOR)
+                (config.hideExplorerFilesTab || config.hideExplorerChangesTab) &&
+                (targetEl.closest(EXPLORER_SELECTOR) ||
+                  targetEl.querySelector(EXPLORER_SELECTOR))
               ) {
                 scheduleExplorerSync(45, false);
               }

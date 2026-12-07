@@ -254,6 +254,7 @@ export class TasksBoardStore {
   private static readonly STARTUP_SUBSCRIPTION_DEFER_MS = 120;
   private static readonly RUNNING_DETAIL_THROTTLE_MS = 3_000;
   private static readonly MAX_SETTINGS_CONFLICT_RETRIES = 3;
+  private static readonly INITIAL_LOAD_RETRY_DELAYS_MS = [1_500, 3_000, 6_000] as const;
 
   private readonly client: PluginClientContext;
   private readonly listeners = new Set<() => void>();
@@ -295,6 +296,8 @@ export class TasksBoardStore {
   private liveSubscriptionsActive = false;
   private liveSubGen = 0;
   private liveSubStartTimer: ReturnType<typeof setTimeout> | null = null;
+  private initialLoadRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private initialLoadRetryAttempt = 0;
   private boardSnapshotDirty = true;
   private detailsVisible = true;
   private archivedLoaded = false;
@@ -535,12 +538,21 @@ export class TasksBoardStore {
     const branch = ws?.gitRuntime?.currentBranch ?? null;
 
     const usage = agent.lastUsage;
-    const maxCtx = usage?.contextWindowMaxTokens ?? null;
+    const maxCtx =
+      typeof usage?.contextWindowMaxTokens === "number" &&
+      Number.isFinite(usage.contextWindowMaxTokens)
+        ? usage.contextWindowMaxTokens
+        : null;
     const usedCtx =
-      usage?.contextWindowUsedTokens ??
-      (usage && typeof usage.inputTokens === "number"
-        ? usage.inputTokens + (usage.cachedInputTokens ?? 0)
-        : null);
+      typeof usage?.contextWindowUsedTokens === "number" &&
+      Number.isFinite(usage.contextWindowUsedTokens)
+        ? usage.contextWindowUsedTokens
+        : typeof usage?.inputTokens === "number" && Number.isFinite(usage.inputTokens)
+          ? usage.inputTokens +
+            (typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens)
+              ? usage.outputTokens
+              : 0)
+          : null;
     const pct =
       maxCtx && usedCtx !== null && maxCtx > 0
         ? Math.min(100, Math.round((usedCtx / maxCtx) * 100))
@@ -838,7 +850,8 @@ export class TasksBoardStore {
   }
 
   private drainRemovedRefreshQueue(): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.liveSubscriptionsActive) return;
+    const capturedGen = this.liveSubGen;
     while (
       this.removedRefreshInFlight < MAX_REMOVE_REFRESH_CONCURRENCY &&
       this.pendingRemovedAgentIds.size > 0
@@ -853,7 +866,7 @@ export class TasksBoardStore {
         .ref(nextId)
         .refresh()
         .then((refreshed) => {
-          if (this.disposed) return;
+          if (this.isLiveSubGenStale(capturedGen)) return;
           if (refreshed?.agent?.archivedAt && !this.agents.has(refreshed.agent.id)) {
             this.agents.set(refreshed.agent.id, refreshed.agent);
             this.emit();
@@ -863,7 +876,11 @@ export class TasksBoardStore {
         .finally(() => {
           this.removedRefreshActiveIds.delete(nextId);
           this.removedRefreshInFlight = Math.max(0, this.removedRefreshInFlight - 1);
-          if (!this.disposed && this.pendingRemovedAgentIds.size > 0) {
+          if (
+            !this.disposed &&
+            this.liveSubscriptionsActive &&
+            this.pendingRemovedAgentIds.size > 0
+          ) {
             this.drainRemovedRefreshQueue();
           }
         });
@@ -940,11 +957,44 @@ export class TasksBoardStore {
     }
   }
 
+  private clearInitialLoadRetry(): void {
+    if (this.initialLoadRetryTimer) {
+      clearTimeout(this.initialLoadRetryTimer);
+      this.initialLoadRetryTimer = null;
+    }
+    this.initialLoadRetryAttempt = 0;
+  }
+
+  private scheduleInitialLoadRetry(subGen: number, retryWs: boolean, retryAg: boolean): void {
+    if (this.isLiveSubGenStale(subGen) || this.initialLoadRetryTimer) return;
+    const delay = TasksBoardStore.INITIAL_LOAD_RETRY_DELAYS_MS[this.initialLoadRetryAttempt];
+    if (delay === undefined) return;
+    this.initialLoadRetryAttempt += 1;
+    this.initialLoadRetryTimer = setTimeout(() => {
+      this.initialLoadRetryTimer = null;
+      if (this.isLiveSubGenStale(subGen)) return;
+      void (async () => {
+        const [wsOk, agOk] = await Promise.all([
+          retryWs ? this.loadWorkspaces(subGen) : Promise.resolve(true),
+          retryAg ? this.loadAgents(subGen) : Promise.resolve(true),
+        ]);
+        if (this.isLiveSubGenStale(subGen)) return;
+        this.emit(true);
+        if (!wsOk || !agOk) {
+          this.scheduleInitialLoadRetry(subGen, !wsOk, !agOk);
+        } else {
+          this.initialLoadRetryAttempt = 0;
+        }
+      })();
+    }, delay);
+  }
+
   private stopLiveSubscriptions(): void {
     if (this.liveSubStartTimer) {
       clearTimeout(this.liveSubStartTimer);
       this.liveSubStartTimer = null;
     }
+    this.clearInitialLoadRetry();
     const hadActive =
       this.liveSubscriptionsActive ||
       Boolean(
@@ -987,6 +1037,7 @@ export class TasksBoardStore {
     this.workspaceUpdateUnsub?.();
     this.workspaceUpdateUnsub = null;
     this.archivedLoaded = false;
+    this.archivedLoading = null;
     if (hadActive && !this.disposed) {
       this.initialLoading = true;
     }
@@ -1032,13 +1083,18 @@ export class TasksBoardStore {
 
     // 4 & 5. Workspaces and active agents (concurrent live subscriptions with pagination;
     // archived agents load lazily only when Tasks Board is visible with showArchived enabled).
-    await Promise.all([this.loadWorkspaces(subGen), this.loadAgents(subGen)]);
+    const [wsOk, agOk] = await Promise.all([this.loadWorkspaces(subGen), this.loadAgents(subGen)]);
     if (this.isLiveSubGenStale(subGen)) return;
 
     this.initialLoading = false;
     this.emit(true);
+    if (!wsOk || !agOk) {
+      this.scheduleInitialLoadRetry(subGen, !wsOk, !agOk);
+    } else {
+      this.initialLoadRetryAttempt = 0;
+    }
     if (this.settings.showArchived && !this.archivedLoaded && this.isBoardVisuallyActive()) {
-      void this.ensureArchivedLoaded();
+      void this.ensureArchivedLoaded(subGen);
     }
   }
 
@@ -1119,9 +1175,11 @@ export class TasksBoardStore {
     return all;
   }
 
-  private async loadWorkspaces(subGen: number): Promise<void> {
-    if (this.isLiveSubGenStale(subGen)) return;
+  private async loadWorkspaces(subGen: number): Promise<boolean> {
+    if (this.isLiveSubGenStale(subGen)) return true;
+    let ok = true;
     if (!this.workspaceListSub) {
+      let createdSub: WorkspaceListSubscription | null = null;
       try {
         const res = await this.client.paseo.workspaces.list({
           page: { limit: PAGE_LIMIT },
@@ -1129,17 +1187,13 @@ export class TasksBoardStore {
         });
         if (this.isLiveSubGenStale(subGen)) {
           void res.subscription?.release();
-          return;
+          return true;
         }
-        this.workspaceListSub = res.subscription ?? null;
+        createdSub = res.subscription ?? null;
+        this.workspaceListSub = createdSub;
         const seq = ++this.wsSnapshotSeq;
-        const allEntries = await this.fetchRemainingWorkspacePages(res.entries, res.pageInfo, subGen);
-        if (this.isLiveSubGenStale(subGen)) return;
-        if (seq === this.wsSnapshotSeq) {
-          this.applyWorkspaceSnapshotEntries(allEntries);
-        }
-        if (res.subscription && !this.workspaceListObserverUnsub) {
-          this.workspaceListObserverUnsub = res.subscription.subscribe({
+        if (createdSub && !this.workspaceListObserverUnsub) {
+          this.workspaceListObserverUnsub = createdSub.subscribe({
             snapshot: (next) => {
               if (this.isLiveSubGenStale(subGen)) return;
               const snapSeq = ++this.wsSnapshotSeq;
@@ -1163,9 +1217,20 @@ export class TasksBoardStore {
             update: () => undefined,
           });
         }
+        const allEntries = await this.fetchRemainingWorkspacePages(res.entries, res.pageInfo, subGen);
+        if (this.isLiveSubGenStale(subGen)) return true;
+        if (seq === this.wsSnapshotSeq) {
+          this.applyWorkspaceSnapshotEntries(allEntries);
+        }
       } catch {
+        if (createdSub && this.workspaceListSub === createdSub) {
+          this.workspaceListObserverUnsub?.();
+          this.workspaceListObserverUnsub = null;
+          this.workspaceListSub = null;
+          void createdSub.release();
+        }
         try {
-          if (this.isLiveSubGenStale(subGen)) return;
+          if (this.isLiveSubGenStale(subGen)) return true;
           const res = await this.client.paseo.workspaces.list({
             page: { limit: PAGE_LIMIT },
           });
@@ -1180,7 +1245,7 @@ export class TasksBoardStore {
             }
           }
         } catch {
-          // Ignore transient disconnect
+          ok = false;
         }
       }
     }
@@ -1188,6 +1253,7 @@ export class TasksBoardStore {
     if (!this.isLiveSubGenStale(subGen)) {
       this.ensureWorkspaceUpdateSubscription();
     }
+    return ok;
   }
 
   private applyActiveAgentEntries(entries: readonly PaseoAgentEntry[]): void {
@@ -1251,9 +1317,11 @@ export class TasksBoardStore {
     return all;
   }
 
-  private async loadAgents(subGen: number): Promise<void> {
-    if (this.isLiveSubGenStale(subGen)) return;
+  private async loadAgents(subGen: number): Promise<boolean> {
+    if (this.isLiveSubGenStale(subGen)) return true;
+    let ok = true;
     if (!this.agentListSub) {
+      let createdSub: AgentListSubscription | null = null;
       try {
         const res = await this.client.paseo.agents.list({
           page: { limit: PAGE_LIMIT },
@@ -1261,22 +1329,13 @@ export class TasksBoardStore {
         });
         if (this.isLiveSubGenStale(subGen)) {
           void res.subscription?.release();
-          return;
+          return true;
         }
-        this.agentListSub = res.subscription ?? null;
+        createdSub = res.subscription ?? null;
+        this.agentListSub = createdSub;
         const seq = ++this.agentSnapshotSeq;
-        const allEntries = await this.fetchRemainingAgentPages(
-          res.entries,
-          res.pageInfo,
-          false,
-          subGen,
-        );
-        if (this.isLiveSubGenStale(subGen)) return;
-        if (seq === this.agentSnapshotSeq) {
-          this.applyActiveAgentEntries(allEntries);
-        }
-        if (res.subscription && !this.agentListObserverUnsub) {
-          this.agentListObserverUnsub = res.subscription.subscribe({
+        if (createdSub && !this.agentListObserverUnsub) {
+          this.agentListObserverUnsub = createdSub.subscribe({
             snapshot: (next) => {
               if (this.isLiveSubGenStale(subGen)) return;
               const snapSeq = ++this.agentSnapshotSeq;
@@ -1300,9 +1359,25 @@ export class TasksBoardStore {
             update: () => undefined,
           });
         }
+        const allEntries = await this.fetchRemainingAgentPages(
+          res.entries,
+          res.pageInfo,
+          false,
+          subGen,
+        );
+        if (this.isLiveSubGenStale(subGen)) return true;
+        if (seq === this.agentSnapshotSeq) {
+          this.applyActiveAgentEntries(allEntries);
+        }
       } catch {
+        if (createdSub && this.agentListSub === createdSub) {
+          this.agentListObserverUnsub?.();
+          this.agentListObserverUnsub = null;
+          this.agentListSub = null;
+          void createdSub.release();
+        }
         try {
-          if (this.isLiveSubGenStale(subGen)) return;
+          if (this.isLiveSubGenStale(subGen)) return true;
           const res = await this.client.paseo.agents.list({
             page: { limit: PAGE_LIMIT },
           });
@@ -1318,7 +1393,7 @@ export class TasksBoardStore {
             }
           }
         } catch {
-          // Ignore transient error
+          ok = false;
         }
       }
     }
@@ -1326,37 +1401,43 @@ export class TasksBoardStore {
     if (!this.isLiveSubGenStale(subGen)) {
       this.ensureAgentUpdateSubscription();
     }
+    return ok;
   }
 
-  ensureArchivedLoaded(): Promise<void> {
-    if (this.disposed || this.archivedLoaded) return Promise.resolve();
+  ensureArchivedLoaded(expectedSubGen?: number): Promise<void> {
+    const subGen = expectedSubGen ?? this.liveSubGen;
+    if (this.isLiveSubGenStale(subGen) || this.archivedLoaded) return Promise.resolve();
     if (this.archivedLoading) return this.archivedLoading;
     const task = (async () => {
-      const ok = await this.refreshArchivedAgents();
-      if (!this.disposed && ok) {
+      const ok = await this.refreshArchivedAgents(subGen);
+      if (!this.isLiveSubGenStale(subGen) && ok) {
         this.archivedLoaded = true;
         this.emit();
       }
     })().finally(() => {
-      this.archivedLoading = null;
+      if (this.archivedLoading === task) {
+        this.archivedLoading = null;
+      }
     });
     this.archivedLoading = task;
     return task;
   }
 
-  private async refreshArchivedAgents(): Promise<boolean> {
+  private async refreshArchivedAgents(subGen: number): Promise<boolean> {
+    if (this.isLiveSubGenStale(subGen)) return false;
     try {
       const firstPage = await this.client.paseo.agents.list({
         filter: { includeArchived: true },
         page: { limit: PAGE_LIMIT },
       });
-      if (this.disposed) return false;
+      if (this.isLiveSubGenStale(subGen)) return false;
       const allEntries = await this.fetchRemainingAgentPages(
         firstPage.entries,
         firstPage.pageInfo,
         true,
+        subGen,
       );
-      if (this.disposed) return false;
+      if (this.isLiveSubGenStale(subGen)) return false;
 
       const seenArchived = new Set<string>();
       for (const entry of allEntries) {
@@ -1435,10 +1516,13 @@ export class TasksBoardStore {
         this.mergeServerMarks(marksRes.marks, marksSeqBefore);
       }
       if (this.settings.showArchived) {
-        const ok = await this.refreshArchivedAgents();
+        const ok = await this.refreshArchivedAgents(subGen);
         if (!this.isLiveSubGenStale(subGen) && ok) this.archivedLoaded = true;
       }
       if (!this.isLiveSubGenStale(subGen)) {
+        if ((wsEntries !== null || this.workspaceListSub) && (agEntries !== null || this.agentListSub)) {
+          this.clearInitialLoadRetry();
+        }
         this.emit(true);
       }
     } catch {
@@ -1446,9 +1530,9 @@ export class TasksBoardStore {
     }
   }
 
-  setBoardActive(active: boolean, detailsVisible?: boolean): void {
+  setBoardActive(active: boolean, detailsVisible?: boolean, initialVisible?: boolean): void {
     this.boardActive = active;
-    this.boardVisible = active;
+    this.boardVisible = active ? (initialVisible ?? isBoardRootVisible()) : false;
     if (detailsVisible !== undefined) {
       this.detailsVisible = detailsVisible;
     }
@@ -1464,11 +1548,14 @@ export class TasksBoardStore {
       this.syncLiveSubscriptions(false);
       return;
     }
-    this.syncLiveSubscriptions(true);
+    this.syncLiveSubscriptions(this.boardVisible);
+    if (!this.boardVisible) {
+      return;
+    }
     if (this.boardSnapshotDirty) {
       this.flushEmit(true);
     }
-    if (this.settings.showArchived && !this.archivedLoaded && isBoardRootVisible()) {
+    if (this.settings.showArchived && !this.archivedLoaded) {
       void this.ensureArchivedLoaded();
     }
     if (this.selectedTaskId && this.detailsVisible) {
@@ -1608,6 +1695,7 @@ export class TasksBoardStore {
               ? { ...parsedSaved.data, ...this.dirtySettingsPatch }
               : parsedSaved.data;
             this.emit(true);
+            this.syncLiveSubscriptions(this.boardActive && this.boardVisible);
           }
         } else if (writeRes.status === "conflict") {
           conflictRetries += 1;
@@ -1628,12 +1716,14 @@ export class TasksBoardStore {
               this.hasDirtySettings = true;
               this.settings = { ...freshValues, ...mergedDirty };
               this.emit(true);
+              this.syncLiveSubscriptions(this.boardActive && this.boardVisible);
             } else {
               inFlightPatch = null;
               this.settings = this.hasDirtySettings
                 ? { ...freshValues, ...this.dirtySettingsPatch }
                 : freshValues;
               this.emit(true);
+              this.syncLiveSubscriptions(this.boardActive && this.boardVisible);
               break;
             }
           } else {

@@ -145,6 +145,7 @@ export default function contribute(server: PluginServerContext) {
   const handleTerminationSignal = (signal: NodeJS.Signals) => {
     process.off("SIGTERM", onSigterm);
     process.off("SIGINT", onSigint);
+    process.off("exit", onProcessExit);
     signalHandlersAttached = false;
     void (renderer ? renderer.dispose() : Promise.resolve())
       .catch(() => undefined)
@@ -216,7 +217,9 @@ export default function contribute(server: PluginServerContext) {
         `[share-image] export ${rendered.effectiveScale}x (${rendered.bytes.byteLength}B${rendered.truncated ? `, truncated ${rendered.measuredHeight}px>${rendered.maxHeight}px` : ""}) in ${Date.now() - t0}ms`,
       );
 
-      pngCache.set(cacheKey, rendered);
+      if (!disposed) {
+        pngCache.set(cacheKey, rendered);
+      }
       return rendered;
     })();
 
@@ -232,11 +235,29 @@ export default function contribute(server: PluginServerContext) {
 
   // Available on demand; not invoked automatically on modal open to avoid spawning idle Chrome
   server.handle(warmupBrowserRpc, async () => {
+    if (disposed) {
+      return { browserAvailable: false, browserName: null };
+    }
     const [, mod] = await Promise.all([settingsReady, loadChromeRendererMod()]);
+    if (disposed) {
+      return { browserAvailable: false, browserName: null };
+    }
     const browser = await mod.detectLocalBrowser(currentSettings.customChromePath).catch(() => null);
     if (browser && !disposed) {
-      const activeRenderer = await getRenderer();
-      activeRenderer.warmup(currentSettings.customChromePath);
+      try {
+        const activeRenderer = await getRenderer();
+        if (!disposed) {
+          activeRenderer.warmup(currentSettings.customChromePath);
+        }
+      } catch (err) {
+        if (disposed) {
+          return { browserAvailable: false, browserName: null };
+        }
+        throw err;
+      }
+    }
+    if (disposed) {
+      return { browserAvailable: false, browserName: null };
     }
     return {
       browserAvailable: browser !== null,

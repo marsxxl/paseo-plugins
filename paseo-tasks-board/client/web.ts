@@ -24,6 +24,7 @@ interface WebElement {
   innerHTML: string;
   value?: string;
   isContentEditable?: boolean;
+  parentElement?: WebElement | null;
   shadowRoot?: { activeElement?: WebElement | null } | null;
   style: WebStyle;
   getAttribute(name: string): string | null;
@@ -96,16 +97,28 @@ interface WebIntersectionObserver {
   disconnect(): void;
 }
 
+interface WebMutationObserver {
+  observe(
+    target: WebElement,
+    options: { attributes?: boolean; attributeFilter?: string[] },
+  ): void;
+  disconnect(): void;
+}
+
 declare const document: WebDocument | undefined;
 declare const window: WebWindow | undefined;
 declare const navigator: WebNavigator | undefined;
 declare const IntersectionObserver:
   | (new (cb: (entries: readonly WebIntersectionObserverEntry[]) => void) => WebIntersectionObserver)
   | undefined;
+declare const MutationObserver:
+  | (new (cb: () => void) => WebMutationObserver)
+  | undefined;
 
 const CONTEXT_MENU_ID = "ptb-context-menu";
 const STYLE_ID = "ptb-board-styles";
 const QUICK_TOAST_ID = "ptb-quick-toast";
+const MAX_VISIBILITY_ANCESTOR_HOPS = 6;
 
 const BLOCKING_OVERLAY_SELECTOR = [
   '[role="dialog"]',
@@ -120,12 +133,11 @@ const BLOCKING_OVERLAY_SELECTOR = [
   '[data-testid="combobox-desktop-container"]',
   '[data-testid="composer-autocomplete-popover"]',
   "#paseo-cindy-ui-context-menu",
-  "#pcn-sticky-prompt-bar",
   "#pfd-context-menu",
   "#pfd-selection-toolbar",
+  "#pfd-table-toolbar",
   "#pfd-translate-popover",
   "#pfd-image-lightbox",
-  "#pms-floating-context-menu",
   `#${CONTEXT_MENU_ID}`,
 ].join(", ");
 
@@ -165,6 +177,30 @@ function hasVisibleOverlay(): boolean {
   return false;
 }
 
+function isBoardElementVisible(el: WebElement | null): boolean {
+  if (!isElementVisible(el)) return false;
+  if (!el || !document) return false;
+  let ancestor = el.parentElement ?? null;
+  let hops = 0;
+  while (
+    ancestor &&
+    ancestor !== document.body &&
+    ancestor !== document.documentElement &&
+    hops < MAX_VISIBILITY_ANCESTOR_HOPS
+  ) {
+    const style = window?.getComputedStyle?.(ancestor);
+    if (
+      style &&
+      (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")
+    ) {
+      return false;
+    }
+    ancestor = ancestor.parentElement ?? null;
+    hops += 1;
+  }
+  return true;
+}
+
 export function isBoardRootVisible(): boolean {
   if (Platform.OS !== "web") return true;
   if (!isWebDesktop() || !document) return false;
@@ -175,7 +211,7 @@ export function isBoardRootVisible(): boolean {
   for (let i = 0; i < roots.length; i += 1) {
     const el = roots[i];
     if (el.id === CONTEXT_MENU_ID || el.id === QUICK_TOAST_ID) continue;
-    if (isElementVisible(el)) return true;
+    if (isBoardElementVisible(el)) return true;
   }
   return false;
 }
@@ -188,9 +224,12 @@ export function observeBoardVisibility(
   const doc = document;
   const win = window;
   let wasVisible = isBoardRootVisible();
+  let disposed = false;
+  let rafHandle: number | null = null;
   onVisibilityChange?.(wasVisible);
 
   const checkVisibility = () => {
+    if (disposed) return;
     const nowVisible = isBoardRootVisible();
     if (nowVisible !== wasVisible) {
       wasVisible = nowVisible;
@@ -201,16 +240,34 @@ export function observeBoardVisibility(
     }
   };
 
+  const scheduleCheck = () => {
+    if (disposed) return;
+    if (typeof win.requestAnimationFrame === "function") {
+      if (rafHandle !== null) return;
+      rafHandle = win.requestAnimationFrame(() => {
+        rafHandle = null;
+        checkVisibility();
+      });
+      return;
+    }
+    checkVisibility();
+  };
+
+  const rootElements: WebElement[] = [];
+  const roots = doc.querySelectorAll('[data-ptb-root="1"]');
+  for (let i = 0; i < roots.length; i += 1) {
+    const el = roots[i];
+    if (el.id === CONTEXT_MENU_ID || el.id === QUICK_TOAST_ID) continue;
+    rootElements.push(el);
+  }
+
   let observer: WebIntersectionObserver | null = null;
-  if (typeof IntersectionObserver !== "undefined") {
+  if (typeof IntersectionObserver !== "undefined" && rootElements.length > 0) {
     try {
       observer = new IntersectionObserver(() => {
         checkVisibility();
       });
-      const roots = doc.querySelectorAll('[data-ptb-root="1"]');
-      for (let i = 0; i < roots.length; i += 1) {
-        const el = roots[i];
-        if (el.id === CONTEXT_MENU_ID || el.id === QUICK_TOAST_ID) continue;
+      for (const el of rootElements) {
         observer.observe(el);
       }
     } catch {
@@ -218,10 +275,62 @@ export function observeBoardVisibility(
     }
   }
 
+  // Observe direct style/class/hidden mutations on board roots and a few non-body ancestors
+  // (without subtree observation) so opacity/visibility reveals trigger reliably.
+  const watchedChain = new Set<WebElement>();
+  for (const el of rootElements) {
+    watchedChain.add(el);
+    let ancestor = el.parentElement ?? null;
+    let hops = 0;
+    while (
+      ancestor &&
+      ancestor !== doc.body &&
+      ancestor !== doc.documentElement &&
+      hops < MAX_VISIBILITY_ANCESTOR_HOPS
+    ) {
+      watchedChain.add(ancestor);
+      ancestor = ancestor.parentElement ?? null;
+      hops += 1;
+    }
+  }
+
+  let attrObserver: WebMutationObserver | null = null;
+  if (typeof MutationObserver !== "undefined" && watchedChain.size > 0) {
+    try {
+      attrObserver = new MutationObserver(() => {
+        scheduleCheck();
+      });
+      for (const node of watchedChain) {
+        attrObserver.observe(node, {
+          attributes: true,
+          attributeFilter: ["style", "class", "hidden"],
+        });
+      }
+    } catch {
+      attrObserver = null;
+    }
+  }
+
+  for (const node of watchedChain) {
+    node.addEventListener("transitionend", scheduleCheck, false);
+    node.addEventListener("animationend", scheduleCheck, false);
+  }
+
   doc.addEventListener("visibilitychange", checkVisibility, false);
   win.addEventListener("focus", checkVisibility, false);
   return () => {
+    disposed = true;
+    if (rafHandle !== null && typeof win.cancelAnimationFrame === "function") {
+      win.cancelAnimationFrame(rafHandle);
+      rafHandle = null;
+    }
     observer?.disconnect();
+    attrObserver?.disconnect();
+    for (const node of watchedChain) {
+      node.removeEventListener("transitionend", scheduleCheck, false);
+      node.removeEventListener("animationend", scheduleCheck, false);
+    }
+    watchedChain.clear();
     doc.removeEventListener("visibilitychange", checkVisibility, false);
     win.removeEventListener("focus", checkVisibility, false);
   };
@@ -255,7 +364,7 @@ function isEditableElement(target: unknown): boolean {
   if (role === "textbox" || role === "combobox" || role === "searchbox") return true;
   return Boolean(
     el.closest?.(
-      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="searchbox"], .xterm, .monaco-editor, .cm-editor, .ProseMirror',
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="searchbox"], .xterm, [data-testid="terminal-surface"], .monaco-editor, .cm-editor, .ProseMirror',
     ),
   );
 }
@@ -288,7 +397,9 @@ function isInteractiveControlFocused(ev: WebEvent): boolean {
 function isTerminalFocused(ev: WebEvent): boolean {
   const inTerminal = (target: unknown): boolean => {
     if (!target || typeof target !== "object") return false;
-    return Boolean((target as Partial<WebElement>).closest?.(".xterm"));
+    return Boolean(
+      (target as Partial<WebElement>).closest?.('.xterm, [data-testid="terminal-surface"]'),
+    );
   };
   return inTerminal(ev.target) || inTerminal(getDeepActiveElement());
 }

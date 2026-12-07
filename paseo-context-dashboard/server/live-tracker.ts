@@ -24,6 +24,8 @@ const MAX_TTFT_MS = 120_000;
 const TIMELINE_BACKFILL_TTL_MS = 60_000;
 /** LRU upper bound for tracked live speed states. */
 const MAX_AGENT_STATES = 256;
+/** Maximum distinct keyed message texts tracked per active turn in a stream observer. */
+const MAX_SEEN_MESSAGE_TEXTS = 64;
 
 interface StreamChunk {
   atMs: number;
@@ -627,6 +629,7 @@ export async function backfillTtftFromTimeline(
     } finally {
       if (timeoutId !== null) {
         clearTimeout(timeoutId);
+        activeBackfillTimers.delete(timeoutId);
         timeoutId = null;
       }
       if (st.backfillInFlight === job) {
@@ -804,7 +807,7 @@ export function observeAgentStream(agentId: string, paseo: PaseoApi): () => void
           if (prev !== undefined && fullText.startsWith(prev)) {
             delta = fullText.slice(prev.length);
           }
-          seenMessageTexts.set(key, fullText);
+          setBoundedCache(seenMessageTexts, key, fullText, MAX_SEEN_MESSAGE_TEXTS);
         } else {
           const prev = lastUnkeyedText.get(item.type);
           if (prev !== undefined && fullText.startsWith(prev)) {
@@ -842,6 +845,7 @@ export function observeAgentStream(agentId: string, paseo: PaseoApi): () => void
       unsubscribe: () => {
         if (subClosed) return;
         subClosed = true;
+        resetStreamTextTracking();
         try {
           sub();
         } catch {

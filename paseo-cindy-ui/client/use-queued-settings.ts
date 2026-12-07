@@ -33,12 +33,21 @@ const REVISION_SETTLE_TIMEOUT_MS = 150;
 export function useQueuedSettingsPatch<Values extends object>(
   settingsState: QueuedSettingsState<Values>,
   onError?: (message: string) => void,
+  onUnmountPending?: (
+    pending: ReadonlyArray<SettingsPatchInput<Values>>,
+    source: QueuedSettingsPatcher<Values>,
+  ) => void,
 ): QueuedSettingsPatcher<Values> {
   const stateRef = useRef(settingsState);
   stateRef.current = settingsState;
 
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+
+  const onUnmountPendingRef = useRef(onUnmountPending);
+  onUnmountPendingRef.current = onUnmountPending;
+
+  const patcherRef = useRef<QueuedSettingsPatcher<Values> | null>(null);
 
   const queueRef = useRef<Array<SettingsPatchInput<Values>>>([]);
   const savingRef = useRef(false);
@@ -130,7 +139,12 @@ export function useQueuedSettingsPatch<Values extends object>(
 
     try {
       const ok = await current.save(nextValues, submitRevision);
-      if (unmountedRef.current) return;
+      if (unmountedRef.current) {
+        if (!ok && retriesRef.current < MAX_CONFLICT_RETRIES && patcherRef.current) {
+          onUnmountPendingRef.current?.(batch, patcherRef.current);
+        }
+        return;
+      }
       if (ok) {
         retriesRef.current = 0;
         lastConfirmedRef.current = {
@@ -195,12 +209,19 @@ export function useQueuedSettingsPatch<Values extends object>(
     return () => {
       unmountedRef.current = true;
       clearSettleTimer();
+      if (queueRef.current.length > 0 && patcherRef.current) {
+        const remaining = queueRef.current.splice(0, queueRef.current.length);
+        onUnmountPendingRef.current?.(remaining, patcherRef.current);
+      }
     };
   }, [clearSettleTimer]);
 
   return useMemo(() => {
     const patch = ((input: SettingsPatchInput<Values>) => {
-      if (unmountedRef.current) return;
+      if (unmountedRef.current) {
+        onUnmountPendingRef.current?.([input], patch);
+        return;
+      }
       queueRef.current.push(input);
       if (!savingRef.current && stateRef.current.status === "ready") {
         void flush();
@@ -222,6 +243,7 @@ export function useQueuedSettingsPatch<Values extends object>(
       }
     };
 
+    patcherRef.current = patch;
     return patch;
   }, [flush, clearSettleTimer]);
 }

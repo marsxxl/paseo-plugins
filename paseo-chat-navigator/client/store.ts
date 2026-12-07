@@ -10,6 +10,7 @@ import {
   type ToolCompactionMode,
 } from "../shared/contracts";
 import { getCopy, resolveLocale, type NavigatorCopy, type ResolvedLocale } from "./i18n";
+import { showFallbackWebToast, type OutlineSnapshotHint, type OutlineTurnMatchHint } from "./web";
 
 type StrKey = string;
 
@@ -35,6 +36,7 @@ interface ToastRegistration {
 }
 
 const MAX_SETTINGS_CONFLICT_RETRIES = 2;
+const MAX_TRACKED_OUTLINE_COUNTS = 20;
 
 export class ChatNavigatorStore {
   private readonly client: PluginClientContext;
@@ -51,6 +53,7 @@ export class ChatNavigatorStore {
   private readonly uiListeners = new Set<() => void>();
   private readonly visibleTurnListeners = new Set<() => void>();
   private readonly outlineMountListeners = new Set<() => void>();
+  private readonly outlineSnapshotListeners = new Set<() => void>();
   private readonly workspacesListeners = new Set<() => void>();
 
   private readonly workspaces = new Map<string, PaseoWorkspace>();
@@ -65,6 +68,10 @@ export class ChatNavigatorStore {
   private outlineFilterSeedSeq = 0;
   private outlinePanelMountCount = 0;
   private visibleTurnIndex: number | null = null;
+  private activeOutlineAgentId: string | null = null;
+  private activeOutlineSnapshot: OutlineSnapshotHint | null = null;
+  private activeOutlineSnapshotKey = "";
+  private readonly outlineTotalTurnsByAgent = new Map<string, { totalTurns: number; hasOlder: boolean }>();
   private uiRevision = 0;
 
   private readonly toastRegistrations = new Set<ToastRegistration>();
@@ -153,7 +160,10 @@ export class ChatNavigatorStore {
 
   pushToast(message: string, variant: ToastVariant = "info"): void {
     const toast = this.getActiveToast();
-    if (!toast) return;
+    if (!toast) {
+      showFallbackWebToast(message, variant);
+      return;
+    }
     if (variant === "error") {
       toast.error(message);
     } else {
@@ -210,6 +220,13 @@ export class ChatNavigatorStore {
     };
   }
 
+  subscribeOutlineSnapshot(listener: () => void): () => void {
+    this.outlineSnapshotListeners.add(listener);
+    return () => {
+      this.outlineSnapshotListeners.delete(listener);
+    };
+  }
+
   subscribeWorkspaces(listener: () => void): () => void {
     this.workspacesListeners.add(listener);
     return () => {
@@ -247,6 +264,10 @@ export class ChatNavigatorStore {
     for (const fn of this.outlineMountListeners) fn();
   }
 
+  private emitOutlineSnapshot(): void {
+    for (const fn of this.outlineSnapshotListeners) fn();
+  }
+
   private emitWorkspaces(): void {
     for (const fn of this.workspacesListeners) fn();
   }
@@ -274,6 +295,48 @@ export class ChatNavigatorStore {
 
   isOutlinePanelOpen(): boolean {
     return this.outlinePanelMountCount > 0;
+  }
+
+  setOutlineSnapshot(
+    agentId: string,
+    totalTurns: number,
+    hasOlder: boolean,
+    turns: readonly OutlineTurnMatchHint[],
+  ): void {
+    if (this.disposed || !agentId) return;
+    if (this.outlineTotalTurnsByAgent.has(agentId)) {
+      this.outlineTotalTurnsByAgent.delete(agentId);
+    } else if (this.outlineTotalTurnsByAgent.size >= MAX_TRACKED_OUTLINE_COUNTS) {
+      const oldest = this.outlineTotalTurnsByAgent.keys().next().value;
+      if (oldest !== undefined) this.outlineTotalTurnsByAgent.delete(oldest);
+    }
+    this.outlineTotalTurnsByAgent.set(agentId, { totalTurns, hasOlder });
+
+    const nextKey = `${agentId}|${totalTurns}|${hasOlder ? 1 : 0}|${turns
+      .map((t) => `${t.turnIndex}:${t.matchKey}:${t.timestamp ?? ""}`)
+      .join("\x1f")}`;
+    if (nextKey === this.activeOutlineSnapshotKey) return;
+    this.activeOutlineAgentId = agentId;
+    this.activeOutlineSnapshotKey = nextKey;
+    this.activeOutlineSnapshot = { totalTurns, hasOlder, turns };
+    this.emitOutlineSnapshot();
+  }
+
+  clearOutlineSnapshot(agentId: string): void {
+    if (this.activeOutlineAgentId !== agentId) return;
+    this.activeOutlineAgentId = null;
+    this.activeOutlineSnapshot = null;
+    this.activeOutlineSnapshotKey = "";
+    this.emitOutlineSnapshot();
+  }
+
+  getOutlineSnapshot(): OutlineSnapshotHint | null {
+    return this.activeOutlineSnapshot;
+  }
+
+  getOutlineMeta(agentId: string | null): { totalTurns: number; hasOlder: boolean } {
+    if (!agentId) return { totalTurns: 0, hasOlder: false };
+    return this.outlineTotalTurnsByAgent.get(agentId) ?? { totalTurns: 0, hasOlder: false };
   }
 
   updateSettings(next: ChatNavigatorSettingsValues, revision?: string): void {
@@ -753,8 +816,13 @@ export class ChatNavigatorStore {
     this.uiListeners.clear();
     this.visibleTurnListeners.clear();
     this.outlineMountListeners.clear();
+    this.outlineSnapshotListeners.clear();
     this.workspacesListeners.clear();
     this.toastRegistrations.clear();
+    this.outlineTotalTurnsByAgent.clear();
+    this.activeOutlineAgentId = null;
+    this.activeOutlineSnapshot = null;
+    this.activeOutlineSnapshotKey = "";
     this.outlinePanelMountCount = 0;
   }
 }

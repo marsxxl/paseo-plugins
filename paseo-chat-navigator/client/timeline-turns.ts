@@ -19,6 +19,7 @@ export type CompactOutlineTimelineItem =
       readonly text: string;
       readonly messageId?: string;
       readonly clientMessageId?: string;
+      readonly attachmentSummary?: string;
     }
   | {
       readonly type: "assistant_message";
@@ -552,6 +553,41 @@ const MAX_OUTLINE_ERROR_CHARS = 300;
  * Strips bulky tool inputs/outputs/diffs, thinking/reasoning bodies, attachments, and
  * oversized message payloads down to the minimal fields consumed by `parseTimelineTurns`.
  */
+function summarizeUserAttachments(item: AgentTimelineItem): string | undefined {
+  const rec = asRecord(item);
+  if (!rec) return undefined;
+  const attachments = Array.isArray(rec.attachments) ? rec.attachments : [];
+  const images = Array.isArray(rec.images) ? rec.images : [];
+  const total = attachments.length + images.length;
+  if (total === 0) return undefined;
+
+  const labels: string[] = [];
+  const collectLabel = (entry: unknown) => {
+    if (labels.length >= 2) return;
+    const obj = asRecord(entry);
+    if (!obj) return;
+    const candidate =
+      obj.title ?? obj.name ?? obj.filename ?? obj.fileName ?? obj.identifier ?? obj.label;
+    if (typeof candidate === "string") {
+      const cleaned = candidate.replace(/\s+/g, " ").trim();
+      if (cleaned) {
+        labels.push(truncateText(cleaned, 28));
+      }
+    }
+  };
+  for (const att of attachments) collectLabel(att);
+  for (const img of images) collectLabel(img);
+
+  if (labels.length > 0) {
+    const extra = total > labels.length ? ` +${total - labels.length}` : "";
+    return `📎 ${labels.join(", ")}${extra}`;
+  }
+  if (images.length > 0 && attachments.length === 0) {
+    return images.length === 1 ? "📎 [Image]" : `📎 [${images.length} images]`;
+  }
+  return total === 1 ? "📎 [Attachment]" : `📎 [${total} attachments]`;
+}
+
 export function compactOutlineItem(item: AgentTimelineItem): CompactOutlineTimelineItem | null {
   if (item.type === "user_message") {
     const rawText = item.text ?? "";
@@ -559,11 +595,13 @@ export function compactOutlineItem(item: AgentTimelineItem): CompactOutlineTimel
       rawText.length > MAX_OUTLINE_USER_CHARS
         ? rawText.slice(0, MAX_OUTLINE_USER_CHARS)
         : rawText;
+    const attachmentSummary = summarizeUserAttachments(item);
     return {
       type: "user_message",
       text,
       ...(item.messageId ? { messageId: item.messageId } : {}),
       ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+      ...(attachmentSummary ? { attachmentSummary } : {}),
     };
   }
   if (item.type === "assistant_message") {
@@ -1117,6 +1155,7 @@ export function parseTimelineTurns(
     turnId?: string;
     userMessageId?: string;
     promptText: string;
+    attachmentSummary?: string;
     assistantParts: string[];
     toolCallIds: Set<ToolNameKey>;
     hasError: boolean;
@@ -1146,8 +1185,8 @@ export function parseTimelineTurns(
       ...(current.turnId ? { turnId: current.turnId } : {}),
       ...(current.userMessageId ? { userMessageId: current.userMessageId } : {}),
       promptText: promptTrimmed,
-      promptTitle: extractCleanPromptTitle(promptTrimmed),
-      promptPreview: truncateText(promptTrimmed, 120),
+      promptTitle: extractCleanPromptTitle(promptTrimmed) || current.attachmentSummary || "",
+      promptPreview: truncateText(promptTrimmed, 120) || current.attachmentSummary || "",
       assistantSnippet: truncateText(assistantFullText, 130),
       assistantFullText: assistantFullText.slice(0, 2000),
       toolCallCount: current.toolCallIds.size,
@@ -1170,6 +1209,7 @@ export function parseTimelineTurns(
         turnId: entry.turnId,
         userMessageId: item.messageId ?? item.clientMessageId,
         promptText: item.text ?? "",
+        ...(item.attachmentSummary ? { attachmentSummary: item.attachmentSummary } : {}),
         assistantParts: [],
         toolCallIds: new Set<ToolNameKey>(),
         hasError: false,

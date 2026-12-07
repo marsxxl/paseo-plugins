@@ -2272,9 +2272,10 @@ export function createTasksBoardScreen(
 
     useEffect(() => {
       mountedBoardCount += 1;
-      setBoardTickVisible(Platform.OS !== "web" || isBoardRootVisible());
+      const initiallyVisible = Platform.OS !== "web" || isBoardRootVisible();
+      setBoardTickVisible(initiallyVisible);
       store.setBoardShortcutActive(true);
-      store.setBoardActive(true, detailsVisible);
+      store.setBoardActive(true, detailsVisible, initiallyVisible);
       const unsubVisibility = observeBoardVisibility(
         () => {
           store.notifyBoardVisible();
@@ -2289,9 +2290,9 @@ export function createTasksBoardScreen(
         mountedBoardCount = Math.max(0, mountedBoardCount - 1);
         if (mountedBoardCount === 0) {
           setBoardTickVisible(false);
+          store.setBoardShortcutActive(false);
+          store.setBoardActive(false);
         }
-        store.setBoardShortcutActive(false);
-        store.setBoardActive(false);
       };
     }, []);
 

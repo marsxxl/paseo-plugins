@@ -8,6 +8,7 @@ import {
   rgbToHex,
 } from "../shared/color-math";
 import {
+  PLUGIN_ID,
   ThemeStudioSettingsSchema,
   type StudioPolishCssSlices,
   type ThemeStudioSettings,
@@ -21,6 +22,7 @@ import {
   SURFACE_SELECTOR,
   TS_EXPANDED_ATTR,
   TS_FOOTER_EXTRA_ATTR,
+  TS_HEADER_GIT_WRAP_ATTR,
   TS_PICKER_ATTR,
   TS_PROJECT_BADGE_ATTR,
   TS_SCHEDULES_WRAP_ATTR,
@@ -172,11 +174,17 @@ interface WebResizeObserver {
   disconnect(): void;
 }
 
+interface WebFontFaceSet {
+  ready?: Promise<unknown>;
+  check?(font: string, text?: string): boolean;
+}
+
 interface WebDocument {
   documentElement: WebElement;
   head: WebElement;
   body: WebElement;
   hidden?: boolean;
+  fonts?: WebFontFaceSet;
   createElement(tag: string): WebElement;
   getElementById(id: string): WebElement | null;
   querySelector(selector: string): WebElement | null;
@@ -189,6 +197,7 @@ interface WebDocument {
 interface WebStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 }
 
 interface WebLocation {
@@ -221,9 +230,21 @@ const STUDIO_CACHE_KEY = "paseo-theme-studio/settings-cache/v4";
 const STUDIO_DEVICE_MIGRATED_KEY = "paseo-theme-studio/migrated-device-v1";
 const TS_VARS_CACHE_KEY = "paseo-theme-studio/ts-vars-cache/v1";
 const TS_VARS_CACHE_MAX_ENTRIES = 4;
-const TS_VARS_CACHE_MAX_BYTES = 1024;
+const TS_VARS_CACHE_MAX_BYTES = 2048;
 const FONT_METRICS_CACHE_KEY = "paseo-theme-studio/font-center-cache/v1";
 const FONT_METRICS_CACHE_MAX_ENTRIES = 6;
+const FONT_METRICS_CACHE_MAX_BYTES = 2048;
+const DARK_ROOT_CLASS_RE =
+  /\b(dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkPureBlack|pluginDark)\b/;
+const BUILTIN_DARK_THEME_IDS = new Set([
+  "dark",
+  "zinc",
+  "midnight",
+  "claude",
+  "ghostty",
+  "pureBlack",
+]);
+const CUSTOM_THEME_CATALOG_PREFIX = `${PLUGIN_ID}/theme/`;
 const HIDDEN_DOC_ATTR = "data-ts-doc-hidden";
 const STARTUP_MICROTASK_WINDOW_MS = 2500;
 const LEGACY_POLISH_STYLE_ID = "paseo-theme-studio-css";
@@ -245,7 +266,7 @@ const POLISH_SLICE_SPECS: ReadonlyArray<{
   { key: "subpixel", id: "paseo-theme-studio-subpixel", guardPositionals: false },
   { key: "boldSidebar", id: "paseo-theme-studio-bold-sidebar", guardPositionals: true },
   { key: "crispChat", id: "paseo-theme-studio-crisp-chat", guardPositionals: false },
-  { key: "markdown", id: "paseo-theme-studio-markdown", guardPositionals: true },
+  { key: "markdown", id: "paseo-theme-studio-markdown", guardPositionals: false },
   { key: "customCss", id: "paseo-theme-studio-custom-css", guardPositionals: true },
 ];
 
@@ -295,13 +316,14 @@ export function readHostAppearance(): HostAppearanceSnapshot {
     if (cachedAppearanceSnapshot && raw === cachedAppearanceRaw) {
       return cachedAppearanceSnapshot;
     }
-    cachedAppearanceRaw = raw;
     if (!raw) {
+      cachedAppearanceRaw = raw;
       cachedAppearanceSnapshot = { ...DEFAULT_HOST_APPEARANCE };
       return cachedAppearanceSnapshot;
     }
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== "object") {
+      cachedAppearanceRaw = raw;
       cachedAppearanceSnapshot = { ...DEFAULT_HOST_APPEARANCE };
       return cachedAppearanceSnapshot;
     }
@@ -321,8 +343,11 @@ export function readHostAppearance(): HostAppearanceSnapshot {
       codeFontSize: readNum(parsed.codeFontSize, DEFAULT_HOST_APPEARANCE.codeFontSize),
       syntaxTheme: readStr(parsed.syntaxTheme, "one") || "one",
     };
+    cachedAppearanceRaw = raw;
     return cachedAppearanceSnapshot;
   } catch {
+    cachedAppearanceRaw = undefined;
+    cachedAppearanceSnapshot = null;
     return { ...DEFAULT_HOST_APPEARANCE };
   }
 }
@@ -414,12 +439,56 @@ export function readCachedStudioSettings(): ThemeStudioSettings | null {
   }
 }
 
+let cachedCustomThemeVersionsRaw: string | null | undefined;
+let cachedCustomThemeVersions = new Map<string, string>();
+
+function readCachedCustomThemeUpdatedAt(catalogId: string): string | null {
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") return null;
+  if (!catalogId.startsWith(CUSTOM_THEME_CATALOG_PREFIX)) return null;
+  const themeId = catalogId.slice(CUSTOM_THEME_CATALOG_PREFIX.length);
+  if (!themeId || themeId.startsWith("preset-")) return null;
+  try {
+    const raw = localStorage.getItem(STUDIO_CACHE_KEY);
+    if (raw !== cachedCustomThemeVersionsRaw) {
+      const next = new Map<string, string>();
+      if (raw) {
+        const parsed = JSON.parse(raw) as { customThemes?: unknown } | null;
+        if (parsed && Array.isArray(parsed.customThemes)) {
+          for (const item of parsed.customThemes) {
+            if (!item || typeof item !== "object") continue;
+            const rec = item as { id?: unknown; updatedAt?: unknown };
+            if (typeof rec.id === "string" && typeof rec.updatedAt === "string" && rec.updatedAt) {
+              next.set(rec.id, rec.updatedAt);
+            }
+          }
+        }
+      }
+      cachedCustomThemeVersions = next;
+      cachedCustomThemeVersionsRaw = raw;
+    }
+    return cachedCustomThemeVersions.get(themeId) ?? null;
+  } catch {
+    cachedCustomThemeVersions = new Map<string, string>();
+    cachedCustomThemeVersionsRaw = undefined;
+    return null;
+  }
+}
+
 export function writeCachedStudioSettings(settings: ThemeStudioSettings): void {
   if (Platform.OS !== "web" || typeof localStorage === "undefined") {
     return;
   }
   try {
-    localStorage.setItem(STUDIO_CACHE_KEY, JSON.stringify(settings));
+    const raw = JSON.stringify(settings);
+    localStorage.setItem(STUDIO_CACHE_KEY, raw);
+    const next = new Map<string, string>();
+    for (const item of settings.customThemes) {
+      if (item.id && item.updatedAt) {
+        next.set(item.id, item.updatedAt);
+      }
+    }
+    cachedCustomThemeVersions = next;
+    cachedCustomThemeVersionsRaw = raw;
   } catch {
     // Ignore storage quota errors.
   }
@@ -590,12 +659,49 @@ function parseCachedThemeVarsMap(): Record<string, CachedThemeVarsEntry> {
   }
 }
 
+function resolveThemeVarsBaseKey(host: HostAppearanceSnapshot): string {
+  if (!host.pluginThemeId) return host.theme;
+  const updatedAt = readCachedCustomThemeUpdatedAt(host.pluginThemeId);
+  return updatedAt ? `${host.pluginThemeId}@${updatedAt}` : host.pluginThemeId;
+}
+
+export function invalidateCachedThemeVars(catalogId?: string): void {
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") return;
+  try {
+    if (!catalogId) {
+      if (typeof localStorage.removeItem === "function") {
+        localStorage.removeItem(TS_VARS_CACHE_KEY);
+      } else {
+        localStorage.setItem(TS_VARS_CACHE_KEY, "{}");
+      }
+      lastSavedVarsCacheJson = null;
+      return;
+    }
+    const map = parseCachedThemeVarsMap();
+    let changed = false;
+    const versionedPrefix = `${catalogId}@`;
+    const exactPrefix = `${catalogId}|`;
+    for (const key of Object.keys(map)) {
+      if (key.startsWith(exactPrefix) || key.startsWith(versionedPrefix)) {
+        delete map[key];
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    const json = JSON.stringify(map);
+    localStorage.setItem(TS_VARS_CACHE_KEY, json);
+    lastSavedVarsCacheJson = json;
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
 function readCachedThemeVarsEntry(
   host: HostAppearanceSnapshot,
   isDarkGuess: boolean,
 ): CachedThemeVarsEntry | null {
   const map = parseCachedThemeVarsMap();
-  const baseKey = host.pluginThemeId ?? host.theme;
+  const baseKey = resolveThemeVarsBaseKey(host);
   const primary = `${baseKey}|${isDarkGuess ? "d" : "l"}`;
   if (map[primary]) return map[primary]!;
   // Plugin themes have intrinsic light/dark polarity; before React applies .pluginLight/.pluginDark
@@ -615,10 +721,16 @@ function writeCachedThemeVarsEntry(
   if (Platform.OS !== "web" || typeof localStorage === "undefined") return;
   try {
     const map = parseCachedThemeVarsMap();
-    const baseKey = host.pluginThemeId ?? host.theme;
+    const baseKey = resolveThemeVarsBaseKey(host);
     const key = `${baseKey}|${isDarkSurface ? "d" : "l"}`;
     if (host.pluginThemeId) {
-      delete map[`${baseKey}|${isDarkSurface ? "l" : "d"}`];
+      const exactPrefix = `${host.pluginThemeId}|`;
+      const versionedPrefix = `${host.pluginThemeId}@`;
+      for (const existingKey of Object.keys(map)) {
+        if (existingKey.startsWith(exactPrefix) || existingKey.startsWith(versionedPrefix)) {
+          delete map[existingKey];
+        }
+      }
     }
     delete map[key];
     map[key] = entry;
@@ -711,7 +823,7 @@ function readCachedFontMetrics(font: string): { hit: true; fix: { ascent: number
   if (Platform.OS !== "web" || typeof localStorage === "undefined") return { hit: false };
   try {
     const raw = localStorage.getItem(FONT_METRICS_CACHE_KEY);
-    if (!raw || raw.length > 2048) return { hit: false };
+    if (!raw || raw.length > FONT_METRICS_CACHE_MAX_BYTES) return { hit: false };
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { hit: false };
     const rec = parsed as Record<string, unknown>;
@@ -752,42 +864,80 @@ function writeCachedFontMetrics(
       const oldest = keys.shift();
       if (oldest) delete map[oldest];
     }
-    localStorage.setItem(FONT_METRICS_CACHE_KEY, JSON.stringify(map));
+    let json = JSON.stringify(map);
+    while (json.length > FONT_METRICS_CACHE_MAX_BYTES && keys.length > 1) {
+      const oldest = keys.shift();
+      if (oldest) delete map[oldest];
+      json = JSON.stringify(map);
+    }
+    if (json.length > FONT_METRICS_CACHE_MAX_BYTES) return;
+    localStorage.setItem(FONT_METRICS_CACHE_KEY, json);
   } catch {
     // Ignore storage quota errors.
   }
 }
 
-function buildCenteredControlFontCss(): string {
-  if (!isWebReady() || !document) return "";
+function isPrimaryUiFontLoaded(doc: WebDocument, escapedPrimary: string): boolean {
+  const check = doc.fonts?.check;
+  if (typeof check !== "function") return true;
+  try {
+    return check.call(doc.fonts, `100px "${escapedPrimary}"`, "H");
+  } catch {
+    return true;
+  }
+}
+
+function buildCenteredControlFontCss(options?: { bypassCache?: boolean }): {
+  css: string;
+  font: string;
+  needsFontReadyRecheck: boolean;
+} {
+  if (!isWebReady() || !document) {
+    return { css: "", font: "", needsFontReadyRecheck: false };
+  }
   const font = readHostAppearance().uiFontFamily;
-  if (!font || /[;{}\r\n]/.test(font)) return "";
+  if (!font || /[;{}\r\n]/.test(font)) {
+    return { css: "", font: "", needsFontReadyRecheck: false };
+  }
   const primaryName = font.split(",")[0]?.trim().replace(/^["']|["']$/g, "") ?? "";
-  if (!primaryName) return "";
+  if (!primaryName) {
+    return { css: "", font, needsFontReadyRecheck: false };
+  }
 
   const escapedPrimary = escapeCssString(primaryName);
   const escapedPs = escapeCssString(primaryName.replace(/\s+/g, ""));
+  const fontReady = isPrimaryUiFontLoaded(document, escapedPrimary);
+  const needsFontReadyRecheck = !fontReady && Boolean(document.fonts?.ready);
 
   let fix: { ascent: number; descent: number } | undefined;
-  const cached = readCachedFontMetrics(font);
+  const cached = !options?.bypassCache && fontReady ? readCachedFontMetrics(font) : { hit: false as const };
   if (cached.hit) {
     fix = cached.fix;
   } else {
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext?.("2d", { willReadFrequently: false });
-    if (!ctx) return "";
+    if (!ctx) {
+      return { css: "", font, needsFontReadyRecheck };
+    }
 
     ctx.font = `100px "${escapedPrimary}"`;
     const measured = ctx.measureText("H");
     const ascent = (measured.fontBoundingBoxAscent ?? 0) / 100;
     const descent = (measured.fontBoundingBoxDescent ?? 0) / 100;
     const capHeight = (measured.actualBoundingBoxAscent ?? 0) / 100;
-    if (!(ascent > 0 && descent >= 0 && capHeight > 0)) return "";
+    if (!(ascent > 0 && descent >= 0 && capHeight > 0)) {
+      return { css: "", font, needsFontReadyRecheck };
+    }
 
     fix = computeCenteredFontMetrics({ ascent, descent, capHeight });
-    writeCachedFontMetrics(font, fix);
+    // Avoid permanently pinning fallback glyph metrics while a webfont is still loading.
+    if (fontReady) {
+      writeCachedFontMetrics(font, fix);
+    }
   }
-  if (!fix) return "";
+  if (!fix) {
+    return { css: "", font, needsFontReadyRecheck };
+  }
 
   const faces = FONT_WEIGHTS.map(([weight, style]) => {
     const regularFallback =
@@ -806,7 +956,11 @@ function buildCenteredControlFontCss(): string {
     return `@font-face { font-family: "${CENTERED_FONT_FAMILY}"; src: ${src}; font-weight: ${weight}; ascent-override: ${(fix.ascent * 100).toFixed(1)}%; descent-override: ${(fix.descent * 100).toFixed(1)}%; }`;
   });
 
-  return `${faces.join("\n")}\n:is(${CONTROL_FONT_SELECTORS}) { --paseo-ui-font: "${CENTERED_FONT_FAMILY}", ${font}; }`;
+  return {
+    css: `${faces.join("\n")}\n:is(${CONTROL_FONT_SELECTORS}) { --paseo-ui-font: "${CENTERED_FONT_FAMILY}", ${font}; }`,
+    font,
+    needsFontReadyRecheck,
+  };
 }
 
 let activePickerCleanup: (() => void) | null = null;
@@ -935,6 +1089,7 @@ export interface ChromeEngineConfig {
   enhancedPickers: boolean;
   hideChipChevrons: boolean;
   quietHeaderButtons: boolean;
+  hideHeaderGitButton: boolean;
   minimalSidebarFooter: boolean;
   hideSchedulesNav: boolean;
   windowStyle: WindowStyle;
@@ -968,7 +1123,6 @@ const EXTERNAL_PLUGIN_EXCLUDE_SEL = [
   "#pfd-table-toolbar",
   "#pfd-drop-badge",
   "#pfd-copy-toast",
-  "#pms-floating-context-menu",
   "#ptb-context-menu",
   "#ptb-quick-toast",
   "#pcn-sticky-prompt-bar",
@@ -983,10 +1137,8 @@ const OBSERVER_IGNORE_SEL = [
   "[data-pfd-ignore]",
   '[id^="pfd-"]',
   "#pcn-sticky-prompt-bar",
-  "#pms-floating-context-menu",
   "#ptb-context-menu",
   "#ptb-quick-toast",
-  "[data-pms-glow]",
   "[data-pwp-spin]",
   "#paseo-cindy-ui-context-menu",
   '[data-cindy-model-popover="1"]',
@@ -1004,6 +1156,7 @@ const DOM_OBSERVER_ATTR_FILTER = [
   "aria-current",
   "aria-selected",
   "aria-label",
+  "placeholder",
   "data-state",
 ];
 const NATIVE_FALLBACK_HEADER_PANEL_SEL = [
@@ -1094,7 +1247,6 @@ const IGNORED_STYLE_IDS = new Set([
   ...POLISH_SLICE_SPECS.map((s) => s.id),
   "pfd-file-dock-styles",
   "pcn-chat-navigator-styles",
-  "pms-cmux-glow-ring-styles",
   "ptb-board-styles",
   "pwp-spinner-styles",
   "paseo-cindy-ui-web-style",
@@ -1239,7 +1391,6 @@ const ZH_SKIP_SEL = [
   '[data-testid="composer-track-scroll"]',
   '[data-ts-part="plugin-popover"]',
   "[data-ptb-root]",
-  "#pms-floating-context-menu",
   "#ptb-context-menu",
   "#ptb-quick-toast",
   "#pcn-sticky-prompt-bar",
@@ -1720,6 +1871,7 @@ function isSameChromeConfig(a: ChromeEngineConfig, b: ChromeEngineConfig): boole
     a.enhancedPickers === b.enhancedPickers &&
     a.hideChipChevrons === b.hideChipChevrons &&
     a.quietHeaderButtons === b.quietHeaderButtons &&
+    a.hideHeaderGitButton === b.hideHeaderGitButton &&
     a.minimalSidebarFooter === b.minimalSidebarFooter &&
     a.hideSchedulesNav === b.hideSchedulesNav &&
     a.windowStyle === b.windowStyle &&
@@ -1792,6 +1944,37 @@ export function installThemeChromeEngine(
   let lastWindowStyle: WindowStyle | null = null;
   let lastThemeColorSig = "";
   let lastUiFontFamily = readHostAppearance().uiFontFamily;
+  let pendingFontReadyKey: string | null = null;
+
+  const applyCenteredControlFont = (bypassCache = false) => {
+    const result = buildCenteredControlFontCss({ bypassCache });
+    upsertStyleElement(FONT_CENTER_STYLE_ID, result.css, false);
+    if (
+      !bypassCache &&
+      result.needsFontReadyRecheck &&
+      result.font &&
+      pendingFontReadyKey !== result.font &&
+      doc.fonts?.ready
+    ) {
+      const targetFont = result.font;
+      pendingFontReadyKey = targetFont;
+      void doc.fonts.ready
+        .then(() => {
+          if (pendingFontReadyKey === targetFont) {
+            pendingFontReadyKey = null;
+          }
+          if (disposed || !config.centerControlFont) return;
+          if (readHostAppearance().uiFontFamily !== targetFont) return;
+          const rechecked = buildCenteredControlFontCss({ bypassCache: true });
+          upsertStyleElement(FONT_CENTER_STYLE_ID, rechecked.css, false);
+        })
+        .catch(() => {
+          if (pendingFontReadyKey === targetFont) {
+            pendingFontReadyKey = null;
+          }
+        });
+    }
+  };
   let flushFrameId: number | null = null;
   let themeSyncFrameId: number | null = null;
   let domObserver: WebMutationObserver | null = null;
@@ -1854,7 +2037,9 @@ export function installThemeChromeEngine(
     rootStyle.setProperty("--ts-sunken", entry.sunken);
     rootStyle.setProperty("--ts-rule", rule);
     if (entry.ok) rootStyle.setProperty("--ts-ok", entry.ok);
+    else rootStyle.removeProperty("--ts-ok");
     if (entry.warn) rootStyle.setProperty("--ts-warn", entry.warn);
+    else rootStyle.removeProperty("--ts-warn");
     rootStyle.setProperty(
       "--ts-mono",
       host.monoFontFamily ? `${host.monoFontFamily}, ${MONO_FALLBACK}` : MONO_FALLBACK,
@@ -1866,11 +2051,11 @@ export function installThemeChromeEngine(
   const preseedCachedThemeVars = (): boolean => {
     const host = readHostAppearance();
     const rootClass = doc.documentElement.getAttribute("class") ?? "";
-    const isDarkGuess = /\b(dark|pluginDark)\b/.test(rootClass)
+    const isDarkGuess = DARK_ROOT_CLASS_RE.test(rootClass)
       ? true
       : /\b(light|pluginLight)\b/.test(rootClass)
         ? false
-        : host.theme === "dark" ||
+        : BUILTIN_DARK_THEME_IDS.has(host.theme) ||
           (host.theme === "auto" &&
             typeof matchMedia === "function" &&
             matchMedia("(prefers-color-scheme: dark)").matches);
@@ -1971,7 +2156,7 @@ export function installThemeChromeEngine(
     if (notify) {
       if (config.centerControlFont && host.uiFontFamily !== lastUiFontFamily) {
         lastUiFontFamily = host.uiFontFamily;
-        upsertStyleElement(FONT_CENTER_STYLE_ID, buildCenteredControlFontCss(), false);
+        applyCenteredControlFont();
       } else {
         lastUiFontFamily = host.uiFontFamily;
       }
@@ -3397,6 +3582,33 @@ export function installThemeChromeEngine(
     }
   };
 
+  const HEADER_GIT_FOREIGN_BTN_SEL =
+    'button:not([data-testid="changes-primary-cta"]):not([data-testid="changes-primary-cta-caret"]), [role="button"]:not([data-testid="changes-primary-cta"]):not([data-testid="changes-primary-cta-caret"])';
+
+  const tagHeaderGitWrappers = (roots: WebElement[]) => {
+    if (!config.hideHeaderGitButton) return;
+    for (const cta of withinRoots(roots, '[data-testid="changes-primary-cta"]')) {
+      const splitButton = cta.parentElement;
+      if (
+        !splitButton ||
+        splitButton.getAttribute(TS_WIN_ATTR) === "header" ||
+        splitButton.querySelector(HEADER_GIT_FOREIGN_BTN_SEL)
+      ) {
+        continue;
+      }
+      setAttrIfDiff(splitButton, TS_HEADER_GIT_WRAP_ATTR, "");
+      const row = splitButton.parentElement;
+      if (
+        row &&
+        row.children.length === 1 &&
+        row.getAttribute(TS_WIN_ATTR) !== "header" &&
+        row.getAttribute("data-testid") !== "workspace-vertical-actions"
+      ) {
+        setAttrIfDiff(row, TS_HEADER_GIT_WRAP_ATTR, "");
+      }
+    }
+  };
+
   const tagSurfaceParts = (roots: WebElement[]) => {
     if (!config.uiSurfaceSkin) return;
     for (const [selector, parentOf, part] of SURFACE_PARTS) {
@@ -3405,6 +3617,11 @@ export function installThemeChromeEngine(
         if (target && !target.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) {
           setAttrIfDiff(target, "data-ts-part", part);
         }
+      }
+    }
+    for (const el of withinRoots(roots, '[data-ts-part="input-extra"]')) {
+      if (!isComposerFocusHintEl(el) || el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) {
+        el.removeAttribute("data-ts-part");
       }
     }
     tagSettingsSidebar(roots);
@@ -4049,6 +4266,7 @@ export function installThemeChromeEngine(
     const pickersChanged = isInit || prev.enhancedPickers !== config.enhancedPickers;
     const chevronsChanged = isInit || prev.hideChipChevrons !== config.hideChipChevrons;
     const quietHeaderChanged = isInit || prev.quietHeaderButtons !== config.quietHeaderButtons;
+    const hideHeaderGitChanged = isInit || prev.hideHeaderGitButton !== config.hideHeaderGitButton;
     const minimalFooterChanged = isInit || prev.minimalSidebarFooter !== config.minimalSidebarFooter;
     const hideSchedulesChanged = isInit || prev.hideSchedulesNav !== config.hideSchedulesNav;
     const windowStyleChanged = isInit || prev.windowStyle !== config.windowStyle;
@@ -4078,6 +4296,10 @@ export function installThemeChromeEngine(
     if (quietHeaderChanged) {
       if (config.quietHeaderButtons) setAttrIfDiff(root, "data-ts-quiet-header", "true");
       else root.removeAttribute("data-ts-quiet-header");
+    }
+    if (hideHeaderGitChanged) {
+      if (config.hideHeaderGitButton) setAttrIfDiff(root, "data-ts-hide-header-git", "true");
+      else root.removeAttribute("data-ts-hide-header-git");
     }
     if (minimalFooterChanged) {
       if (config.minimalSidebarFooter) setAttrIfDiff(root, "data-ts-minimal-footer", "true");
@@ -4153,8 +4375,9 @@ export function installThemeChromeEngine(
     if (centerFontChanged) {
       if (config.centerControlFont) {
         lastUiFontFamily = readHostAppearance().uiFontFamily;
-        upsertStyleElement(FONT_CENTER_STYLE_ID, buildCenteredControlFontCss(), false);
+        applyCenteredControlFont();
       } else {
+        pendingFontReadyKey = null;
         doc.getElementById(FONT_CENTER_STYLE_ID)?.remove();
       }
     }
@@ -4191,6 +4414,9 @@ export function installThemeChromeEngine(
           }
           if (config.minimalSidebarFooter || config.hideSchedulesNav) {
             tagSidebarUtilityWrappers(roots);
+          }
+          if (config.hideHeaderGitButton) {
+            tagHeaderGitWrappers(roots);
           }
         } catch {
           // Never break host UI rendering on transient startup DOM mismatch.
@@ -4252,6 +4478,10 @@ export function installThemeChromeEngine(
       (hideSchedulesChanged && config.hideSchedulesNav)
     ) {
       tagSidebarUtilityWrappers(bodyArr);
+    }
+    if (hideHeaderGitChanged) {
+      if (config.hideHeaderGitButton) tagHeaderGitWrappers(bodyArr);
+      else stripAttributes([TS_HEADER_GIT_WRAP_ATTR]);
     }
 
     // 4. ZH localization — only run a full-document l10n pass when zhActive actually changes.
@@ -4407,6 +4637,9 @@ export function installThemeChromeEngine(
         if (config.minimalSidebarFooter || config.hideSchedulesNav) {
           tagSidebarUtilityWrappers(added);
         }
+        if (config.hideHeaderGitButton) {
+          tagHeaderGitWrappers(added);
+        }
         if (config.zhUiPatch && config.locale === "zh") {
           if (!config.uiSurfaceSkin) {
             tagRouteGates(added, false);
@@ -4448,6 +4681,7 @@ export function installThemeChromeEngine(
             config.windowStyle === "paseo" &&
             !config.minimalSidebarFooter &&
             !config.hideSchedulesNav &&
+            !config.hideHeaderGitButton &&
             !(config.zhUiPatch && config.locale === "zh")
           ) {
             return;
@@ -4578,6 +4812,9 @@ export function installThemeChromeEngine(
               config.locale === "zh" &&
               (rec.attributeName === "data-state" ||
                 rec.attributeName === "hidden" ||
+                (rec.attributeName === "placeholder" &&
+                  translatedPlaceholders.get(targetEl)?.applied !==
+                    targetEl.getAttribute("placeholder")) ||
                 rec.attributeName.startsWith("aria-")) &&
               !targetEl.closest(FAST_STREAM_CHAR_SKIP_SEL) &&
               !targetEl.closest(`[data-history-row-id]`) &&
@@ -4823,6 +5060,7 @@ export function installThemeChromeEngine(
       doc.documentElement.removeAttribute("data-ts-window");
       doc.documentElement.removeAttribute("data-ts-hide-chevrons");
       doc.documentElement.removeAttribute("data-ts-quiet-header");
+      doc.documentElement.removeAttribute("data-ts-hide-header-git");
       doc.documentElement.removeAttribute("data-ts-minimal-footer");
       doc.documentElement.removeAttribute("data-ts-hide-schedules");
       doc.documentElement.removeAttribute("data-ts-lang");
@@ -4841,6 +5079,7 @@ export function installThemeChromeEngine(
         ...PICKER_TS_ATTRS,
         ...WINDOW_TS_ATTRS,
         ...SIDEBAR_UTILITY_TS_ATTRS,
+        TS_HEADER_GIT_WRAP_ATTR,
         POINTER_FOCUS_ATTR,
         ZH_PICKER_ATTR,
       ]);

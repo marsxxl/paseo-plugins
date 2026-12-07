@@ -213,16 +213,37 @@ async function completeModel(
     if (isAntigravityProvider(provider, candidate?.model)) return null;
   }
 
-  const explicitModel = candidate?.model?.trim();
+  const rawExplicitModel = candidate?.model?.trim();
+  let explicitModel = rawExplicitModel;
+  let explicitRejected = false;
+  const availableModels = snapshotEntry?.models ?? [];
+  if (explicitModel && availableModels.length > 0) {
+    const matched =
+      availableModels.find((m) => m.id.trim() === explicitModel) ??
+      availableModels.find((m) => m.id.trim().toLowerCase() === explicitModel!.toLowerCase());
+    if (matched && matched.isSelectable !== false) {
+      explicitModel = matched.id.trim();
+    } else {
+      console.warn(
+        `[file-dock:title] configured model "${provider}/${explicitModel}" is ${
+          matched ? "not selectable" : "not found in provider snapshot"
+        }; falling back to preferred model`,
+      );
+      explicitModel = undefined;
+      explicitRejected = true;
+    }
+  }
   const model =
     explicitModel ||
-    pickFastestSafeModel(snapshotEntry?.models ?? [], provider)?.id.trim() ||
+    pickFastestSafeModel(availableModels, provider)?.id.trim() ||
     (await resolveDefaultModelForProvider(paseo, provider));
   if (!model || isAntigravityProvider(provider, model)) return null;
   return {
     provider,
     model,
-    ...(candidate?.thinkingOptionId ? { thinkingOptionId: candidate.thinkingOptionId } : {}),
+    ...(!explicitRejected && candidate?.thinkingOptionId
+      ? { thinkingOptionId: candidate.thinkingOptionId }
+      : {}),
   };
 }
 
@@ -528,6 +549,7 @@ function sanitizeTitle(title: string): string | null {
 type GenerateTitleAttempt =
   | { readonly kind: "done"; readonly title: string | null }
   | { readonly kind: "create_failed"; readonly error: unknown }
+  | { readonly kind: "turn_failed"; readonly error: unknown }
   | { readonly kind: "aborted" };
 
 async function generateTitle(
@@ -556,7 +578,7 @@ async function generateTitle(
     console.log(
       `[file-dock:title] skipping background naming: concurrency limit (${MAX_CONCURRENT_BACKGROUND_NAMING}) reached`,
     );
-    return { kind: "done", title: null };
+    return { kind: "aborted" };
   }
 
   const promptLines = [
@@ -613,12 +635,17 @@ async function generateTitle(
     }
     activeBackgroundHandles.add(handle);
 
-    const result = await handle.waitForFinish(GENERATE_TIMEOUT_MS);
+    let result: Awaited<ReturnType<typeof handle.waitForFinish>>;
+    try {
+      result = await handle.waitForFinish(GENERATE_TIMEOUT_MS);
+    } catch (error) {
+      return { kind: "turn_failed", error };
+    }
     lastMessage = result.lastMessage;
     if (result.status !== "idle") {
-      console.log(
-        `[file-dock:title] generation ended with status ${result.status}${result.error ? `: ${result.error}` : ""}`,
-      );
+      const detail = `status ${result.status}${result.error ? `: ${result.error}` : ""}`;
+      console.log(`[file-dock:title] generation ended with ${detail}`);
+      return { kind: "turn_failed", error: new Error(detail) };
     }
   } finally {
     activeBackgroundRuns.delete(runToken);
@@ -648,8 +675,10 @@ async function generateTitleWithFallback(
   extraHint?: string,
 ): Promise<string | null> {
   let lastCreateError: unknown = null;
+  let hadRuntimeAttempt = false;
   for (const model of candidates) {
     if (namerDisposed || runSeq !== generationSeq) return null;
+    // Antigravity Safety Guard (Rule #1): never attempt background naming on Antigravity.
     if (isAntigravityProvider(model.provider, model.model)) continue;
     console.log(`${logPrefix} model=${model.provider}/${model.model}`);
     const attempt = await generateTitle(
@@ -662,7 +691,23 @@ async function generateTitleWithFallback(
       extraHint,
     );
     if (attempt.kind === "aborted") return null;
-    if (attempt.kind === "done") return attempt.title;
+    if (attempt.kind === "done" && attempt.title) return attempt.title;
+    if (attempt.kind === "done") {
+      hadRuntimeAttempt = true;
+      console.log(
+        `[file-dock:title] empty title from ${model.provider}/${model.model}, trying next candidate`,
+      );
+      continue;
+    }
+    if (attempt.kind === "turn_failed") {
+      hadRuntimeAttempt = true;
+      console.log(
+        `[file-dock:title] turn failed for ${model.provider}/${model.model}, trying next candidate: ${
+          attempt.error instanceof Error ? attempt.error.message : String(attempt.error)
+        }`,
+      );
+      continue;
+    }
     lastCreateError = attempt.error;
     console.log(
       `[file-dock:title] agents.create failed for ${model.provider}/${model.model}, trying next candidate: ${
@@ -670,7 +715,7 @@ async function generateTitleWithFallback(
       }`,
     );
   }
-  if (lastCreateError !== null) {
+  if (lastCreateError !== null && !hadRuntimeAttempt) {
     throw lastCreateError;
   }
   return null;

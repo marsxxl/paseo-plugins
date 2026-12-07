@@ -26,6 +26,7 @@ export interface CachedAgentProgressEntry {
   stepsStartedAtMs: number | null;
   stepsEndedAtMs: number | null;
   lastTurnOutcome: "completed" | "failed" | "canceled" | null;
+  cachedAgentUpdatedAtMs?: number | null;
   savedAtMs: number;
 }
 
@@ -198,6 +199,7 @@ export function readCachedAgentProgressMap(): Map<string, CachedAgentProgressEnt
         rec.lastTurnOutcome === "canceled"
           ? rec.lastTurnOutcome
           : null;
+      const cachedAgentUpdatedAtMs = asNullableFiniteMs(rec.cachedAgentUpdatedAtMs);
       validEntries.push([
         agentId,
         {
@@ -209,12 +211,14 @@ export function readCachedAgentProgressMap(): Map<string, CachedAgentProgressEnt
           stepsStartedAtMs: asNullableFiniteMs(rec.stepsStartedAtMs),
           stepsEndedAtMs: asNullableFiniteMs(rec.stepsEndedAtMs),
           lastTurnOutcome: outcome,
+          ...(cachedAgentUpdatedAtMs !== null ? { cachedAgentUpdatedAtMs } : {}),
           savedAtMs,
         },
       ]);
     }
     validEntries.sort((a, b) => b[1].savedAtMs - a[1].savedAtMs);
-    for (const [agentId, entry] of validEntries.slice(0, MAX_CACHED_PROGRESS_AGENTS)) {
+    // Insert oldest-first so Map iteration order matches LRU eviction (oldest key first).
+    for (const [agentId, entry] of validEntries.slice(0, MAX_CACHED_PROGRESS_AGENTS).reverse()) {
       result.set(agentId, entry);
     }
   } catch {

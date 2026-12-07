@@ -101,7 +101,19 @@ function createMarkdownParser(): Marked {
           }
           bodyHtml += `<tr>${rowHtml}</tr>`;
         }
-        return `<div class="table-wrap"><table><thead><tr>${headerHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`;
+        let colCount = token.header.length;
+        for (const row of token.rows) {
+          if (row.length > colCount) colCount = row.length;
+        }
+        const widthClass =
+          colCount >= 6
+            ? " table-dense"
+            : colCount >= 4
+              ? " table-wide"
+              : colCount >= 3
+                ? " table-mid"
+                : "";
+        return `<div class="table-wrap${widthClass}"><table><thead><tr>${headerHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`;
       },
       link({ href, title, tokens }) {
         const label = this.parser.parseInline(tokens);
@@ -532,31 +544,69 @@ export function buildShareCardHtml(
 
   .table-wrap {
     margin: 14px 0;
+    max-width: 100%;
     border-radius: 10px;
     overflow: hidden;
     border: 1px solid var(--table-border);
   }
   .table-wrap table {
     width: 100%;
+    max-width: 100%;
     border-collapse: collapse;
     table-layout: auto;
-    font-size: ${isChat ? 12.5 : 13.5}px;
-    line-height: 1.52;
+    font-size: ${isChat ? 12 : 13.5}px;
+    line-height: 1.5;
   }
   .table-wrap thead th {
     background: var(--table-head-bg);
     color: var(--text-primary);
     font-weight: 650;
     text-align: left;
-    padding: 9px 11px;
+    padding: ${isChat ? "7px 8px" : "9px 11px"};
     border-bottom: 1px solid var(--table-border);
+    min-width: 0;
+    overflow-wrap: anywhere;
     word-break: break-word;
   }
   .table-wrap tbody td {
-    padding: 8px 11px;
+    padding: ${isChat ? "7px 8px" : "8px 11px"};
     border-bottom: 1px solid var(--table-border);
     vertical-align: top;
+    min-width: 0;
+    overflow-wrap: anywhere;
     word-break: break-word;
+  }
+  .table-wrap th code,
+  .table-wrap td code {
+    font-size: 0.9em;
+    padding: 1px 4px;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  ${
+    isChat || cardWidth <= 480
+      ? `.table-wrap.table-mid table { table-layout: fixed; font-size: 11.5px; line-height: 1.45; }
+  .table-wrap.table-mid thead th,
+  .table-wrap.table-mid tbody td { padding: 6px 6px; }`
+      : ""
+  }
+  .table-wrap.table-wide table {
+    table-layout: fixed;
+    font-size: ${isChat || cardWidth <= 480 ? 10.5 : 12.5}px;
+    line-height: 1.42;
+  }
+  .table-wrap.table-wide thead th,
+  .table-wrap.table-wide tbody td {
+    padding: ${isChat || cardWidth <= 480 ? "5px 5px" : "7px 8px"};
+  }
+  .table-wrap.table-dense table {
+    table-layout: fixed;
+    font-size: ${isChat || cardWidth <= 480 ? 9.5 : 11.5}px;
+    line-height: 1.38;
+  }
+  .table-wrap.table-dense thead th,
+  .table-wrap.table-dense tbody td {
+    padding: ${isChat || cardWidth <= 480 ? "4px 4px" : "6px 6px"};
   }
   .table-wrap tbody tr:last-child td { border-bottom: none; }
   .table-wrap tbody tr:nth-child(even) td { background: var(--table-stripe-bg); }

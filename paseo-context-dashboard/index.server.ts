@@ -164,10 +164,11 @@ export default function contribute(server: PluginServerContext) {
       removeAgentSnapshot(agentId);
       return { ok: true };
     }
-    if (typeof snapshot.provider === "string" && snapshot.provider) {
-      syncAgentLiveProvider(agentId, snapshot.provider);
-    }
-    mergeAgentSnapshotPatch(agentId, { ...snapshot, id: agentId });
+    mergeAgentSnapshotPatch(
+      agentId,
+      { ...snapshot, id: agentId },
+      { rejectIfOlder: true, replaceClearedFields: true },
+    );
     return { ok: true };
   });
 
@@ -176,10 +177,11 @@ export default function contribute(server: PluginServerContext) {
       initialSnapshot &&
       !(typeof initialSnapshot.archivedAt === "string" && initialSnapshot.archivedAt)
     ) {
-      if (typeof initialSnapshot.provider === "string" && initialSnapshot.provider) {
-        syncAgentLiveProvider(agentId, initialSnapshot.provider);
-      }
-      mergeAgentSnapshotPatch(agentId, { ...initialSnapshot, id: agentId });
+      mergeAgentSnapshotPatch(
+        agentId,
+        { ...initialSnapshot, id: agentId },
+        { rejectIfNotNewer: true, replaceClearedFields: true },
+      );
     }
     subscribeAgentTelemetry(agentId, context);
   });

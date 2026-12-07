@@ -1,6 +1,8 @@
 import type { PluginAgentSnapshot, PluginCleanup, PluginTimelineData } from "@getpaseo/plugin";
 import {
+  type AgentRef,
   type PluginClientContext,
+  type PluginComposer,
   type PluginComposerItemProps,
   useAgents,
   useComposer,
@@ -29,6 +31,55 @@ const ACTIVE_AGENTS_QUERY = {
   where: (a: PluginAgentSnapshot) => !a.background,
 };
 
+interface UnmatchedComposerScan {
+  agentRefs: readonly AgentRef[];
+  target: PluginComposer;
+  context: PluginComposer["context"];
+  provider: string | null;
+  model: string | null;
+  mode: string | null;
+}
+
+function isSameUnmatchedScan(
+  prev: UnmatchedComposerScan | null,
+  agentRefs: readonly AgentRef[],
+  target: PluginComposer,
+): boolean {
+  return Boolean(
+    prev &&
+      prev.target === target &&
+      prev.agentRefs === agentRefs &&
+      prev.context === target.context &&
+      prev.provider === target.agent.provider &&
+      prev.model === target.agent.model &&
+      prev.mode === target.agent.mode,
+  );
+}
+
+function resolveComposerAgentId(
+  client: PluginClientContext,
+  target: PluginComposer,
+  agentRefs: readonly AgentRef[],
+  preferredId: string | null,
+  propAgentId: string | null,
+  isOwnComposer: boolean,
+): string | null {
+  if (isOwnComposer && propAgentId) return propAgentId;
+  if (preferredId) {
+    const resolvedPrev = client.composers({ agentId: preferredId });
+    if (resolvedPrev.length > 0 && resolvedPrev[0] === target) {
+      return preferredId;
+    }
+  }
+  for (const ref of agentRefs) {
+    const resolved = client.composers({ agentId: ref.id });
+    if (resolved.length > 0 && resolved[0] === target) {
+      return ref.id;
+    }
+  }
+  return null;
+}
+
 function createSettingsBridge(client: PluginClientContext, store: WorkProgressStore) {
   return function SettingsBridge(props: PluginComposerItemProps) {
     const state = useSettings(workProgressSettings);
@@ -43,10 +94,14 @@ function createSettingsBridge(client: PluginClientContext, store: WorkProgressSt
     const composer = useComposer();
     const focusedComposers = useComposers({ focused: true });
     const agentRefs = useAgents(ACTIVE_AGENTS_QUERY);
-    const matchedAgentIdRef = useRef<string | null>(null);
-    const composerRef = useRef(composer);
-    composerRef.current = composer;
-    const lastMissedScanKeyRef = useRef<string | null>(null);
+
+    const lastOwnTargetRef = useRef<PluginComposer | null>(null);
+    const matchedOwnIdRef = useRef<string | null>(null);
+    const unmatchedOwnRef = useRef<UnmatchedComposerScan | null>(null);
+
+    const lastFocusedTargetRef = useRef<PluginComposer | null>(null);
+    const matchedFocusedIdRef = useRef<string | null>(null);
+    const unmatchedFocusedRef = useRef<UnmatchedComposerScan | null>(null);
 
     const runtimeProps = props as PluginComposerItemProps & {
       agentId?: unknown;
@@ -57,50 +112,167 @@ function createSettingsBridge(client: PluginClientContext, store: WorkProgressSt
         : null;
 
     const focusedComposer = focusedComposers[0] ?? null;
-    const composerContext = composer.context;
-    const agentIdsKey = agentRefs.map((ref) => ref.id).join("\0");
 
     useEffect(() => {
-      const currentComposer = composerRef.current;
-      const target =
-        focusedComposer ?? (composerContext === "agent" ? currentComposer : null);
-      if (!target || target.context !== "agent") return;
+      // 1. Track newly focused agent composer (handles keep-alive tab switches via focus,
+      //    including rapid A -> B -> A switches where focusedComposer returns to own composer).
+      let handledOwnAsFocused = false;
+      if (focusedComposer && focusedComposer.context === "agent") {
+        const isOwn = focusedComposer === composer;
+        const focusedChanged = focusedComposer !== lastFocusedTargetRef.current;
+        const prevFocusedId = matchedFocusedIdRef.current;
+        if (!focusedChanged && prevFocusedId !== null) {
+          if (isOwn) {
+            handledOwnAsFocused = true;
+          }
+        } else if (prevFocusedId !== null) {
+          // O(1) keystroke fast path: same agent composer object recreated due to prompt edits.
+          const sameAsPrev =
+            (isOwn && propAgentId !== null && propAgentId === prevFocusedId) ||
+            client.composers({ agentId: prevFocusedId })[0] === focusedComposer;
+          if (sameAsPrev) {
+            lastFocusedTargetRef.current = focusedComposer;
+            if (isOwn) {
+              lastOwnTargetRef.current = composer;
+              matchedOwnIdRef.current = prevFocusedId;
+              unmatchedOwnRef.current = null;
+              handledOwnAsFocused = true;
+            }
+          } else if (!isSameUnmatchedScan(unmatchedFocusedRef.current, agentRefs, focusedComposer)) {
+            const preferred = isOwn ? matchedOwnIdRef.current : null;
+            const id = resolveComposerAgentId(
+              client,
+              focusedComposer,
+              agentRefs,
+              preferred,
+              propAgentId,
+              isOwn,
+            );
+            lastFocusedTargetRef.current = focusedComposer;
+            if (id) {
+              matchedFocusedIdRef.current = id;
+              unmatchedFocusedRef.current = null;
+              if (isOwn) {
+                lastOwnTargetRef.current = composer;
+                matchedOwnIdRef.current = id;
+                unmatchedOwnRef.current = null;
+                handledOwnAsFocused = true;
+              }
+              store.scheduleForegroundHydrate(id, "focused");
+            } else {
+              matchedFocusedIdRef.current = null;
+              unmatchedFocusedRef.current = {
+                agentRefs,
+                target: focusedComposer,
+                context: focusedComposer.context,
+                provider: focusedComposer.agent.provider,
+                model: focusedComposer.agent.model,
+                mode: focusedComposer.agent.mode,
+              };
+            }
+          }
+        } else if (!isSameUnmatchedScan(unmatchedFocusedRef.current, agentRefs, focusedComposer)) {
+          const preferred = isOwn ? matchedOwnIdRef.current : null;
+          const id = resolveComposerAgentId(
+            client,
+            focusedComposer,
+            agentRefs,
+            preferred,
+            propAgentId,
+            isOwn,
+          );
+          lastFocusedTargetRef.current = focusedComposer;
+          if (id) {
+            matchedFocusedIdRef.current = id;
+            unmatchedFocusedRef.current = null;
+            if (isOwn) {
+              lastOwnTargetRef.current = composer;
+              matchedOwnIdRef.current = id;
+              unmatchedOwnRef.current = null;
+              handledOwnAsFocused = true;
+            }
+            store.scheduleForegroundHydrate(id, "focused");
+          } else {
+            matchedFocusedIdRef.current = null;
+            unmatchedFocusedRef.current = {
+              agentRefs,
+              target: focusedComposer,
+              context: focusedComposer.context,
+              provider: focusedComposer.agent.provider,
+              model: focusedComposer.agent.model,
+              mode: focusedComposer.agent.mode,
+            };
+          }
+        }
+      } else {
+        lastFocusedTargetRef.current = null;
+        matchedFocusedIdRef.current = null;
+        unmatchedFocusedRef.current = null;
+      }
 
-      // Fast path when host supplies runtime agentId directly on props.
-      if (target === currentComposer && propAgentId) {
-        lastMissedScanKeyRef.current = null;
-        matchedAgentIdRef.current = propAgentId;
-        store.scheduleForegroundHydrate(propAgentId);
+      if (handledOwnAsFocused) {
         return;
       }
 
-      // O(1) fast path on prompt edits when the active agent hasn't changed.
-      const prevId = matchedAgentIdRef.current;
-      if (prevId) {
-        const resolvedPrev = client.composers({ agentId: prevId });
-        if (resolvedPrev.length > 0 && resolvedPrev[0] === target) {
-          store.scheduleForegroundHydrate(prevId);
-          return;
-        }
-        lastMissedScanKeyRef.current = null;
+      // 2. Track this mounted host composer itself (handles sidebar switches between idle
+      //    sessions where the textarea is unfocused). Uses "mounted" priority so a hidden
+      //    keep-alive tab cannot clobber a pending focused agent's hydrate slot.
+      if (composer.context !== "agent") {
+        lastOwnTargetRef.current = composer;
+        matchedOwnIdRef.current = null;
+        unmatchedOwnRef.current = null;
+        return;
+      }
+      const prevOwnId = matchedOwnIdRef.current;
+      if (propAgentId !== null && propAgentId === prevOwnId) {
+        lastOwnTargetRef.current = composer;
+        return;
+      }
+      const ownChanged =
+        composer !== lastOwnTargetRef.current ||
+        (propAgentId !== null && propAgentId !== prevOwnId);
+      if (!ownChanged && prevOwnId !== null) {
+        return;
+      }
+      if (
+        prevOwnId !== null &&
+        propAgentId === null &&
+        client.composers({ agentId: prevOwnId })[0] === composer
+      ) {
+        lastOwnTargetRef.current = composer;
+        return;
+      }
+      if (
+        prevOwnId === null &&
+        isSameUnmatchedScan(unmatchedOwnRef.current, agentRefs, composer)
+      ) {
+        return;
+      }
+      const ownId = resolveComposerAgentId(
+        client,
+        composer,
+        agentRefs,
+        prevOwnId,
+        propAgentId,
+        true,
+      );
+      lastOwnTargetRef.current = composer;
+      if (ownId) {
+        matchedOwnIdRef.current = ownId;
+        unmatchedOwnRef.current = null;
+        store.scheduleForegroundHydrate(ownId, "mounted");
       } else {
-        const scanKey = `${agentIdsKey}|${composerContext}|${Boolean(focusedComposer)}|${target.agent.provider ?? ""}|${target.agent.model ?? ""}`;
-        if (lastMissedScanKeyRef.current === scanKey) {
-          return;
-        }
-        lastMissedScanKeyRef.current = scanKey;
+        matchedOwnIdRef.current = null;
+        unmatchedOwnRef.current = {
+          agentRefs,
+          target: composer,
+          context: composer.context,
+          provider: composer.agent.provider,
+          model: composer.agent.model,
+          mode: composer.agent.mode,
+        };
       }
-
-      for (const ref of agentRefs) {
-        const resolved = client.composers({ agentId: ref.id });
-        if (resolved.length > 0 && resolved[0] === target) {
-          lastMissedScanKeyRef.current = null;
-          matchedAgentIdRef.current = ref.id;
-          store.scheduleForegroundHydrate(ref.id);
-          return;
-        }
-      }
-    }, [agentIdsKey, agentRefs, composerContext, focusedComposer, propAgentId]);
+    }, [agentRefs, composer, focusedComposer, propAgentId]);
 
     return null;
   };

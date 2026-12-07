@@ -510,9 +510,11 @@ export default function contribute(client: PluginClientContext) {
     const copy = store.getCopy();
     const settings = store.getSettings();
     const theme = store.getTheme();
+    const outlineSnapshot = store.getOutlineSnapshot();
     return {
       stickyPromptEnabled: settings.stickyPromptEnabled,
       outlinePanelOpen: store.isOutlinePanelOpen(),
+      ...(outlineSnapshot ? { outlineSnapshot } : {}),
       strings: {
         backToPrompt: copy.stickyBackToPrompt,
         prevTurn: copy.stickyPrevTurn,
@@ -561,6 +563,12 @@ export default function contribute(client: PluginClientContext) {
     }
   });
 
+  const unsubOutlineSnapshot = store.subscribeOutlineSnapshot(() => {
+    if (!disposed) {
+      webBridge.updateConfig(buildWebConfig());
+    }
+  });
+
   let lastTheme = store.getTheme();
   const unsubUi = store.subscribeUi(() => {
     if (disposed) return;
@@ -586,6 +594,7 @@ export default function contribute(client: PluginClientContext) {
     disposed = true;
     unsubSettings();
     unsubOutlineMount();
+    unsubOutlineSnapshot();
     unsubUi();
     unsubWorkspaces();
     unregisterTransformer();

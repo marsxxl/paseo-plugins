@@ -360,7 +360,10 @@ export class FileDockStore {
 
   pushToast(message: string, variant: ToastVariant = "info"): void {
     const toast = this.activeToasts.at(-1);
-    if (!toast) return;
+    if (!toast) {
+      showInlineCopyFallbackToast(message, 2600);
+      return;
+    }
     if (variant === "error") {
       toast.error(message);
     } else {
@@ -1396,6 +1399,7 @@ export class FileDockStore {
     translated: string;
     sourceLang: string;
     targetLang: string;
+    truncated?: boolean;
     error?: string;
   }> {
     try {

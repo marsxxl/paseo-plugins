@@ -6,6 +6,7 @@ import {
   getGlobalInsightsRpc,
   isAntigravityProvider,
   refreshTelemetryRpc,
+  syncAgentSnapshotRpc,
   type ContextInspectorData,
   type GlobalInsights,
   type ProviderFilter,
@@ -20,6 +21,99 @@ import {
   type DashboardSettings,
 } from "../shared/settings.js";
 import { clearIconSvgCaches } from "./icons.js";
+import { readCachedDashboardPrefs } from "./web.js";
+
+// ---------------------------------------------------------------------------
+// Shared client agent snapshot builder (used by pill-controller & hooks)
+// ---------------------------------------------------------------------------
+
+export interface RawClientAgentSnapshot {
+  id?: string;
+  workspaceId?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  thinkingOptionId?: string | null;
+  title?: string | null;
+  cwd?: string | null;
+  status?: string | null;
+  archivedAt?: string | null;
+  background?: boolean;
+  lastActivityAt?: string | null;
+  updatedAt?: string | null;
+  createdAt?: string | null;
+  lastUsage?: Record<string, unknown> | null;
+  persistence?: Record<string, unknown> | null;
+  runtimeInfo?: Record<string, unknown> | null;
+}
+
+function readNestedPluginPersistenceIds(
+  persistence: Record<string, unknown> | null | undefined,
+): { sessionId: unknown; conversationId: unknown } {
+  const meta =
+    persistence?.metadata && typeof persistence.metadata === "object"
+      ? (persistence.metadata as Record<string, unknown>)
+      : null;
+  const pluginPersist =
+    meta?.pluginProviderPersistence && typeof meta.pluginProviderPersistence === "object"
+      ? (meta.pluginProviderPersistence as Record<string, unknown>)
+      : null;
+  const data =
+    pluginPersist?.data && typeof pluginPersist.data === "object"
+      ? (pluginPersist.data as Record<string, unknown>)
+      : null;
+  return {
+    sessionId: data?.sessionId ?? null,
+    conversationId: data?.conversationId ?? null,
+  };
+}
+
+export function buildClientAgentSnapshotPayload(
+  agent: RawClientAgentSnapshot,
+): { patch: Record<string, unknown>; sig: string } | null {
+  const id = agent.id;
+  if (!id) return null;
+  const patch: Record<string, unknown> = {
+    id,
+    model: agent.model ?? null,
+    thinkingOptionId: agent.thinkingOptionId ?? null,
+    title: agent.title ?? null,
+    lastUsage: agent.lastUsage ?? null,
+    persistence: agent.persistence ?? null,
+    runtimeInfo: agent.runtimeInfo ?? null,
+  };
+  if (agent.workspaceId !== undefined) patch.workspaceId = agent.workspaceId;
+  if (agent.provider !== undefined) patch.provider = agent.provider;
+  if (agent.cwd !== undefined) patch.cwd = agent.cwd;
+  if (agent.status !== undefined) patch.status = agent.status;
+  if (agent.updatedAt !== undefined) patch.updatedAt = agent.updatedAt;
+  if (agent.createdAt !== undefined) patch.createdAt = agent.createdAt;
+
+  const lu = agent.lastUsage as Record<string, unknown> | null | undefined;
+  const pluginIds = readNestedPluginPersistenceIds(agent.persistence);
+  const sig = JSON.stringify([
+    agent.workspaceId ?? null,
+    agent.cwd ?? null,
+    agent.updatedAt ?? null,
+    agent.createdAt ?? null,
+    agent.provider ?? null,
+    agent.model ?? null,
+    agent.thinkingOptionId ?? null,
+    agent.status ?? null,
+    agent.title ?? null,
+    lu?.inputTokens ?? null,
+    lu?.cachedInputTokens ?? null,
+    lu?.outputTokens ?? null,
+    lu?.contextWindowUsedTokens ?? null,
+    lu?.contextWindowMaxTokens ?? null,
+    lu?.totalCostUsd ?? null,
+    agent.persistence?.sessionId ?? null,
+    agent.persistence?.nativeHandle ?? null,
+    pluginIds.sessionId,
+    pluginIds.conversationId,
+    agent.runtimeInfo?.sessionId ?? null,
+  ]);
+  return { patch, sig };
+}
 
 // ---------------------------------------------------------------------------
 // Shared client-side preference pub-sub & serialized multi-instance save queue
@@ -36,7 +130,12 @@ const MAX_PREF_SAVE_RETRIES = 3;
 const prefListeners = new Set<(prefs: DashboardSettings) => void>();
 const prefUiListeners = new Set<() => void>();
 const activePrefDrivers = new Set<PrefDriver>();
-let lastNotifiedPrefsKey = JSON.stringify(DEFAULT_DASHBOARD_SETTINGS);
+let initialCachedPrefs: DashboardSettings = readCachedDashboardPrefs() ?? DEFAULT_DASHBOARD_SETTINGS;
+let lastNotifiedPrefsKey = JSON.stringify(initialCachedPrefs);
+
+export function getInitialDashboardPrefs(): DashboardSettings {
+  return initialCachedPrefs;
+}
 let sharedPendingPatch: Partial<DashboardSettings> | null = null;
 let sharedOptimisticValues: DashboardSettings | null = null;
 let sharedOptimisticBaseRev: string | null = null;
@@ -236,7 +335,7 @@ export function useDashboardPreferences() {
   const state = useSettings(dashboardSettings);
   const [, setOptimisticTick] = useState(0);
   const baseValues: DashboardSettings =
-    state.status === "ready" ? state.values : DEFAULT_DASHBOARD_SETTINGS;
+    state.status === "ready" ? state.values : initialCachedPrefs;
   const values: DashboardSettings = sharedOptimisticValues ?? baseValues;
   const readyRevision = state.status === "ready" ? state.revision : "";
 
@@ -312,6 +411,7 @@ const anyTelemetryListeners = new Set<(agentId: string, data: SessionTelemetry) 
 const controllerWatchedAgents = new Set<string>();
 const inFlightAgentTelemetry = new Map<string, Promise<SessionTelemetry>>();
 const lastOnDemandFetchAt = new Map<string, number>();
+const lastUnwatchedSnapshotSig = new Map<string, string>();
 const ON_DEMAND_FETCH_COOLDOWN_MS = 15_000;
 
 function setClientBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
@@ -364,6 +464,7 @@ export function publishAgentTelemetry(agentId: string, data: SessionTelemetry): 
 export function clearAgentTelemetry(agentId: string): void {
   telemetryStore.delete(agentId);
   lastOnDemandFetchAt.delete(agentId);
+  lastUnwatchedSnapshotSig.delete(agentId);
   inspectorClientCache.delete(agentId);
 }
 
@@ -376,13 +477,15 @@ export function resetClientTelemetryState(): void {
   sharedOptimisticBaseRev = null;
   sharedFlushInFlight = null;
   wakeSharedRevisionWaiters();
-  lastNotifiedPrefsKey = JSON.stringify(DEFAULT_DASHBOARD_SETTINGS);
+  initialCachedPrefs = readCachedDashboardPrefs() ?? DEFAULT_DASHBOARD_SETTINGS;
+  lastNotifiedPrefsKey = JSON.stringify(initialCachedPrefs);
   telemetryStore.clear();
   telemetryListeners.clear();
   anyTelemetryListeners.clear();
   controllerWatchedAgents.clear();
   inFlightAgentTelemetry.clear();
   lastOnDemandFetchAt.clear();
+  lastUnwatchedSnapshotSig.clear();
   globalInsightsCache.clear();
   inspectorClientCache.clear();
   clearIconSvgCaches();
@@ -432,6 +535,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
   const paseo = usePaseo();
   const getTelemetry = useRpc(getAgentTelemetryRpc);
   const refreshRpc = useRpc(refreshTelemetryRpc);
+  const syncSnapshotRpc = useRpc(syncAgentSnapshotRpc);
   const activeAgentIdRef = useRef(agentId);
   activeAgentIdRef.current = agentId;
   const mountedRef = useRef(true);
@@ -461,25 +565,50 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       setLoading(false);
     });
 
+    const syncUnwatchedSnapshotIfNeeded = async (): Promise<void> => {
+      if (controllerWatchedAgents.has(agentId)) return;
+      const liveAgent = paseo.agents.ref(agentId).current() as unknown as RawClientAgentSnapshot | null;
+      if (!liveAgent || liveAgent.id !== agentId || liveAgent.archivedAt) return;
+      const built = buildClientAgentSnapshotPayload(liveAgent);
+      if (!built) return;
+      if (lastUnwatchedSnapshotSig.get(agentId) === built.sig) return;
+      try {
+        const res = await syncSnapshotRpc({ agentId, snapshot: built.patch });
+        if (res?.ok !== false) {
+          setClientBoundedCache(lastUnwatchedSnapshotSig, agentId, built.sig, MAX_CLIENT_CACHE);
+        }
+      } catch {
+        // Ignore transient sync error and leave signature uncommitted so next fetch retries.
+      }
+    };
+
     const fetchCoalesced = (
       force = false,
       allowQuotaFetch = false,
       wantTotals = includeTotalsSummary,
     ): Promise<SessionTelemetry> => {
       const curCached = getCachedAgentTelemetry(agentId);
+      const liveAgent = paseo.agents.ref(agentId).current() as unknown as RawClientAgentSnapshot | null;
+      const effectiveProvider =
+        typeof liveAgent?.provider === "string" && liveAgent.provider
+          ? liveAgent.provider
+          : curCached?.provider;
       // Antigravity Safety Guard (Rule #1): never request quota fetch for Antigravity
       const safeAllowQuota =
-        allowQuotaFetch === true && !(curCached && isAntigravityProvider(curCached.provider));
+        allowQuotaFetch === true && !(effectiveProvider && isAntigravityProvider(effectiveProvider));
       if (!force && !safeAllowQuota && !wantTotals) {
         const existing = inFlightAgentTelemetry.get(agentId);
         if (existing) return existing;
       }
-      const p = getTelemetry({
-        agentId,
-        ...(force ? { forceRefresh: true } : {}),
-        allowQuotaFetch: safeAllowQuota,
-        ...(wantTotals ? { includeTotalsSummary: true } : {}),
-      })
+      const p = syncUnwatchedSnapshotIfNeeded()
+        .then(() =>
+          getTelemetry({
+            agentId,
+            ...(force ? { forceRefresh: true } : {}),
+            allowQuotaFetch: safeAllowQuota,
+            ...(wantTotals ? { includeTotalsSummary: true } : {}),
+          }),
+        )
         .then((res) => {
           setClientBoundedCache(lastOnDemandFetchAt, agentId, Date.now(), MAX_CLIENT_CACHE);
           publishAgentTelemetry(agentId, res);
@@ -527,12 +656,33 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       }, 4_000);
     };
 
+    const initialLiveAgent = paseo.agents.ref(agentId).current() as unknown as RawClientAgentSnapshot | null;
+    const initialLiveBuilt = initialLiveAgent ? buildClientAgentSnapshotPayload(initialLiveAgent) : null;
     const cachedUpdatedAtMs = cached ? Date.parse(cached.updatedAt) : 0;
+    const liveUpdatedAtMs =
+      typeof initialLiveAgent?.updatedAt === "string" ? Date.parse(initialLiveAgent.updatedAt) : 0;
+    const unwatchedIdentityOrSnapshotDrifted =
+      !controllerWatchedAgents.has(agentId) &&
+      cached !== null &&
+      initialLiveAgent !== null &&
+      ((typeof initialLiveAgent.provider === "string" &&
+        initialLiveAgent.provider.length > 0 &&
+        initialLiveAgent.provider !== cached.provider) ||
+        (Number.isFinite(liveUpdatedAtMs) &&
+          liveUpdatedAtMs > 0 &&
+          (!Number.isFinite(cachedUpdatedAtMs) || liveUpdatedAtMs > cachedUpdatedAtMs)) ||
+        (initialLiveBuilt !== null &&
+          lastUnwatchedSnapshotSig.get(agentId) !== undefined &&
+          lastUnwatchedSnapshotSig.get(agentId) !== initialLiveBuilt.sig));
     const isStale = !cached || !Number.isFinite(cachedUpdatedAtMs) || Date.now() - cachedUpdatedAtMs > 20_000;
     const lastMountFetch = lastOnDemandFetchAt.get(agentId) ?? 0;
     const isControllerWatched = controllerWatchedAgents.has(agentId);
+    const initialProvider =
+      typeof initialLiveAgent?.provider === "string" && initialLiveAgent.provider
+        ? initialLiveAgent.provider
+        : cached?.provider;
     const wantExplicitQuotaFetch =
-      allowInitialQuotaFetch && !(cached && isAntigravityProvider(cached.provider));
+      allowInitialQuotaFetch && !(initialProvider && isAntigravityProvider(initialProvider));
     const wantInitialTotalsFetch =
       includeTotalsSummary &&
       (cached === null ||
@@ -541,6 +691,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       cached === null ||
       wantExplicitQuotaFetch ||
       wantInitialTotalsFetch ||
+      unwatchedIdentityOrSnapshotDrifted ||
       (!isControllerWatched && isStale && Date.now() - lastMountFetch >= ON_DEMAND_FETCH_COOLDOWN_MS);
 
     if (canOnDemandFetch) {
@@ -568,11 +719,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     // listen to Paseo agent updates so when the agent later starts running or finishes a turn,
     // this view refreshes automatically with `allowQuotaFetch: false`.
     let lastObservedUsageSig = "";
-    const initialLiveAgent = paseo.agents.ref(agentId).current() as unknown as {
-      provider?: string | null;
-      model?: string | null;
-      thinkingOptionId?: string | null;
-    } | null;
+    let lastObservedSnapshotSig: string | null = initialLiveBuilt?.sig ?? null;
     let lastObservedProvider: string | null =
       typeof initialLiveAgent?.provider === "string"
         ? initialLiveAgent.provider
@@ -612,22 +759,19 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     const unsubAgentUpdates = paseo.agents.subscribe((update) => {
       if (cancelled || controllerWatchedAgents.has(agentId)) return;
       const raw = update as unknown as {
-        agent?: {
-          id?: string;
-          status?: string | null;
-          provider?: string | null;
-          model?: string | null;
-          thinkingOptionId?: string | null;
-          lastUsage?: {
-            inputTokens?: number | null;
-            cachedInputTokens?: number | null;
-            outputTokens?: number | null;
-            contextWindowUsedTokens?: number | null;
-          } | null;
-        };
+        agent?: RawClientAgentSnapshot;
       };
       const agent = raw.agent;
       if (!agent || agent.id !== agentId) return;
+
+      const builtSnap = buildClientAgentSnapshotPayload(agent);
+      const snapshotSigChanged =
+        builtSnap !== null &&
+        lastObservedSnapshotSig !== null &&
+        builtSnap.sig !== lastObservedSnapshotSig;
+      if (builtSnap) {
+        lastObservedSnapshotSig = builtSnap.sig;
+      }
 
       const nextStatus = typeof agent.status === "string" ? agent.status : latestStatus;
       const nextProvider = typeof agent.provider === "string" ? agent.provider : null;
@@ -666,7 +810,8 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         : "";
       const statusChanged = nextStatus !== latestStatus;
       const usageChanged = usageSig.length > 0 && usageSig !== lastObservedUsageSig;
-      const identityChanged = providerChanged || modelChanged || thinkingChanged;
+      const identityChanged =
+        providerChanged || modelChanged || thinkingChanged || snapshotSigChanged;
       if (usageSig.length > 0) {
         lastObservedUsageSig = usageSig;
       }
@@ -697,13 +842,31 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         agentUpdateDebounceTimer = null;
       }
     };
-  }, [agentId, allowInitialQuotaFetch, includeTotalsSummary, getTelemetry, paseo]);
+  }, [agentId, allowInitialQuotaFetch, includeTotalsSummary, getTelemetry, syncSnapshotRpc, paseo]);
 
   const refresh = useCallback(async () => {
     const targetId = agentId;
     const cached = getCachedAgentTelemetry(targetId);
+    const liveAgent = paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null;
+    if (!controllerWatchedAgents.has(targetId) && liveAgent && liveAgent.id === targetId && !liveAgent.archivedAt) {
+      const built = buildClientAgentSnapshotPayload(liveAgent);
+      if (built && lastUnwatchedSnapshotSig.get(targetId) !== built.sig) {
+        try {
+          const res = await syncSnapshotRpc({ agentId: targetId, snapshot: built.patch });
+          if (res?.ok !== false) {
+            setClientBoundedCache(lastUnwatchedSnapshotSig, targetId, built.sig, MAX_CLIENT_CACHE);
+          }
+        } catch {
+          // ignore transient error
+        }
+      }
+    }
+    const effectiveProvider =
+      typeof liveAgent?.provider === "string" && liveAgent.provider
+        ? liveAgent.provider
+        : cached?.provider;
     // Antigravity Safety Guard (Rule #1): explicit Refresh permits quota fetch only for non-Antigravity agents
-    const allowQuota = !(cached && isAntigravityProvider(cached.provider));
+    const allowQuota = !(effectiveProvider && isAntigravityProvider(effectiveProvider));
     const refreshed = await refreshRpc({ agentId: targetId, allowQuotaFetch: allowQuota });
     const next =
       refreshed.telemetry ??
@@ -714,7 +877,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       setData(next);
       setLoading(false);
     }
-  }, [agentId, getTelemetry, refreshRpc]);
+  }, [agentId, getTelemetry, paseo, refreshRpc, syncSnapshotRpc]);
 
   const refreshQuota = useCallback(async () => {
     const targetId = agentId;
@@ -912,7 +1075,9 @@ export function useContextInspector(
   agentStatus: string | undefined,
   telemetryUpdatedAt: string | undefined,
 ) {
+  const paseo = usePaseo();
   const getInspector = useRpc(getContextInspectorRpc);
+  const syncSnapshotRpc = useRpc(syncAgentSnapshotRpc);
   const [data, setData] = useState<ContextInspectorData | null>(
     () => inspectorClientCache.get(agentId)?.data ?? null,
   );
@@ -948,6 +1113,22 @@ export function useContextInspector(
       lastFetchedAtRef.current = Date.now();
       if (mountedRef.current) setFetching(true);
       try {
+        if (!controllerWatchedAgents.has(targetId)) {
+          const liveAgent = paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null;
+          if (liveAgent && liveAgent.id === targetId && !liveAgent.archivedAt) {
+            const built = buildClientAgentSnapshotPayload(liveAgent);
+            if (built && lastUnwatchedSnapshotSig.get(targetId) !== built.sig) {
+              try {
+                const syncRes = await syncSnapshotRpc({ agentId: targetId, snapshot: built.patch });
+                if (syncRes?.ok !== false) {
+                  setClientBoundedCache(lastUnwatchedSnapshotSig, targetId, built.sig, MAX_CLIENT_CACHE);
+                }
+              } catch {
+                // ignore transient error
+              }
+            }
+          }
+        }
         const res = await getInspector({ agentId: targetId, forceRefresh });
         setInspectorClientCache(targetId, res);
         if (mountedRef.current && activeAgentRef.current === targetId && reqSeqRef.current === seq) {
@@ -968,7 +1149,7 @@ export function useContextInspector(
         }
       }
     },
-    [agentId, getInspector],
+    [agentId, getInspector, paseo, syncSnapshotRpc],
   );
 
   // Initial load on agent switch (immediate SWR hit if cached)

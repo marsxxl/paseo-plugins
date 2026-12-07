@@ -12,7 +12,6 @@ import {
   watchAgentTelemetrySub,
 } from "../shared/contracts.js";
 import {
-  DEFAULT_DASHBOARD_SETTINGS,
   DashboardSettingsSchema,
   type ContextIconStyle,
   type DashboardSettings,
@@ -27,16 +26,18 @@ import { createSpeedPopover, type GlobalDashboardOpener } from "./speed-popover.
 import { createTokenPopover } from "./token-popover.js";
 import { createUnifiedPopover } from "./unified-popover.js";
 import {
+  buildClientAgentSnapshotPayload,
   clearAgentTelemetry,
+  getInitialDashboardPrefs,
   notifyPreferenceChanges,
   publishAgentTelemetry,
   setAgentControllerWatched,
   subscribeAnyAgentTelemetry,
   subscribePreferenceChanges,
+  type RawClientAgentSnapshot,
 } from "./use-telemetry.js";
 import {
   type CachedPillSummary,
-  readCachedDashboardPrefs,
   readCachedPillSummaries,
   writeCachedDashboardPrefs,
   writeCachedPillSummaries,
@@ -113,7 +114,11 @@ function formatUnifiedPillLabel(data: SessionTelemetry | null): string {
   if (data.tokens.totalTokens > 0) {
     parts.push(formatCompactTokens(data.tokens.totalTokens));
   }
-  if (data.quota.available && data.quota.fiveHourRemainingPct !== null) {
+  if (
+    !isAntigravityProvider(data.provider) &&
+    data.quota.available &&
+    data.quota.fiveHourRemainingPct !== null
+  ) {
     parts.push(`5h ${Math.round(data.quota.fiveHourRemainingPct)}%`);
   }
   const speedVal = data.speed.liveTokPerSec ?? data.speed.lastTurnTokPerSec ?? data.speed.avgTokPerSec;
@@ -293,7 +298,7 @@ export function startPillController(
   openSettings: () => void,
 ): () => void {
   let disposed = false;
-  let currentPrefs: DashboardSettings = readCachedDashboardPrefs() ?? DEFAULT_DASHBOARD_SETTINGS;
+  let currentPrefs: DashboardSettings = getInitialDashboardPrefs();
   const cachedPillSummaries = readCachedPillSummaries();
   const MAX_CACHED_SUMMARIES = 60;
   let pillCacheTimer: ReturnType<typeof setTimeout> | null = null;
@@ -334,9 +339,18 @@ export function startPillController(
     }
     if (cachedPillSummaries.has(agentId)) {
       cachedPillSummaries.delete(agentId);
-    } else if (cachedPillSummaries.size >= MAX_CACHED_SUMMARIES) {
-      const oldest = cachedPillSummaries.keys().next().value;
-      if (oldest !== undefined) cachedPillSummaries.delete(oldest);
+    }
+    while (cachedPillSummaries.size >= MAX_CACHED_SUMMARIES) {
+      let oldestKey: string | undefined;
+      let oldestSavedAt = Number.POSITIVE_INFINITY;
+      for (const [key, entry] of cachedPillSummaries.entries()) {
+        if (entry.savedAtMs < oldestSavedAt) {
+          oldestSavedAt = entry.savedAtMs;
+          oldestKey = key;
+        }
+      }
+      if (oldestKey === undefined) break;
+      cachedPillSummaries.delete(oldestKey);
     }
     cachedPillSummaries.set(agentId, summary);
     schedulePillSummaryCacheFlush();
@@ -589,17 +603,20 @@ export function startPillController(
     }
 
     // Quota pill ONLY appears when provider supplies native quota (Claude / Codex); never for Antigravity
+    const allowQuotaForBundle =
+      !isAntigravityProvider(bundle.provider) && !isAntigravityProvider(d?.provider);
     if (bundle.quotaReg) {
-      const allowQuota = !isAntigravityProvider(d?.provider ?? bundle.provider);
-      const hasQuota = allowQuota && Boolean(d ? d.quota.available : c?.quotaAvailable);
+      const hasQuota = allowQuotaForBundle && Boolean(d ? d.quota.available : c?.quotaAvailable);
       const quotaVisible = isSeparate && currentPrefs.showQuotaPill && hasQuota;
       if (prev.quotaVisible || quotaVisible) {
         const quotaRem = hasQuota ? (d ? d.quota.fiveHourRemainingPct : (c?.quotaFiveRem ?? null)) : null;
-        const quotaLabel = d
-          ? formatQuotaPillLabel(d, currentPrefs)
-          : c
-            ? formatQuotaSummaryLabel(hasQuota, c.quotaFiveRem, c.quotaWeekRem, currentPrefs)
-            : "--";
+        const quotaLabel = !hasQuota
+          ? "--"
+          : d
+            ? formatQuotaPillLabel(d, currentPrefs)
+            : c
+              ? formatQuotaSummaryLabel(hasQuota, c.quotaFiveRem, c.quotaWeekRem, currentPrefs)
+              : "--";
         const quotaIcon = makeRingSvg(quotaRem ?? 0, ringColorForRemainingPct(quotaRem));
         if (
           quotaLabel !== prev.quotaLabel ||
@@ -656,9 +673,25 @@ export function startPillController(
 
     if (bundle.unifiedReg) {
       const unifiedLabel = d
-        ? formatUnifiedPillLabel(d)
+        ? formatUnifiedPillLabel(
+            allowQuotaForBundle
+              ? d
+              : {
+                  ...d,
+                  quota: {
+                    ...d.quota,
+                    available: false,
+                    fiveHourRemainingPct: null,
+                    weeklyRemainingPct: null,
+                  },
+                },
+          )
         : c
-          ? formatUnifiedSummaryLabel(c)
+          ? formatUnifiedSummaryLabel(
+              allowQuotaForBundle
+                ? c
+                : { ...c, quotaAvailable: false, quotaFiveRem: null, quotaWeekRem: null },
+            )
           : "--";
       const unifiedVisible = isMerged;
       const unifiedIcon = getCtxIcon();
@@ -725,6 +758,7 @@ export function startPillController(
 
   const snapshotSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const snapshotSyncLastSig = new Map<string, string>();
+  const snapshotSyncPendingSig = new Map<string, string>();
   const clearSnapshotSync = (agentId: string) => {
     const t = snapshotSyncTimers.get(agentId);
     if (t) {
@@ -732,6 +766,30 @@ export function startPillController(
       snapshotSyncTimers.delete(agentId);
     }
     snapshotSyncLastSig.delete(agentId);
+    snapshotSyncPendingSig.delete(agentId);
+  };
+
+  const scheduleReconnect = (agentId: string) => {
+    if (
+      disposed ||
+      !bundles.has(agentId) ||
+      !isAnyPillEnabled() ||
+      !desiredLiveSubIds.has(agentId) ||
+      reconnectTimers.has(agentId)
+    ) {
+      return;
+    }
+    const attempt = (reconnectAttempts.get(agentId) ?? 0) + 1;
+    if (attempt > MAX_RECONNECT_ATTEMPTS) return;
+    reconnectAttempts.set(agentId, attempt);
+    const delayMs = Math.min(30_000, 1_500 * 2 ** (attempt - 1));
+    const timer = setTimeout(() => {
+      reconnectTimers.delete(agentId);
+      if (!disposed && bundles.has(agentId) && isAnyPillEnabled() && desiredLiveSubIds.has(agentId)) {
+        startBundleSubscription(agentId);
+      }
+    }, delayMs);
+    reconnectTimers.set(agentId, timer);
   };
 
   const stopBundleSubscription = (bundle: AgentPillBundle) => {
@@ -757,9 +815,29 @@ export function startPillController(
     if (!bundle || bundle.sub) return;
     clearReconnectTimer(agentId);
     setAgentControllerWatched(agentId, true);
-    if (bundle.rawSnapshotSig) {
-      snapshotSyncLastSig.set(agentId, bundle.rawSnapshotSig);
+    const liveCurrent = client.paseo.agents
+      .ref(agentId)
+      .current() as unknown as RawClientAgentSnapshot | null;
+    if (liveCurrent && liveCurrent.id === agentId && !liveCurrent.archivedAt) {
+      const liveBuilt = buildClientAgentSnapshotPayload(liveCurrent);
+      if (liveBuilt) {
+        const curUpdatedMs =
+          typeof bundle.rawSnapshot?.updatedAt === "string"
+            ? Date.parse(bundle.rawSnapshot.updatedAt)
+            : 0;
+        const liveUpdatedMs =
+          typeof liveCurrent.updatedAt === "string" ? Date.parse(liveCurrent.updatedAt) : 0;
+        if (
+          !bundle.rawSnapshot ||
+          (Number.isFinite(liveUpdatedMs) &&
+            (!Number.isFinite(curUpdatedMs) || liveUpdatedMs >= curUpdatedMs))
+        ) {
+          bundle.rawSnapshot = liveBuilt.patch;
+          bundle.rawSnapshotSig = liveBuilt.sig;
+        }
+      }
     }
+    const sentSnapshotSig = bundle.rawSnapshotSig;
     const handle = client.subscribe(
       watchAgentTelemetrySub,
       bundle.rawSnapshot ? { agentId, initialSnapshot: bundle.rawSnapshot } : { agentId },
@@ -779,30 +857,30 @@ export function startPillController(
             bundle.sub = null;
           }
           setAgentControllerWatched(agentId, false);
-          if (disposed || !bundles.has(agentId) || !isAnyPillEnabled() || !desiredLiveSubIds.has(agentId)) {
-            return;
-          }
-          const attempt = (reconnectAttempts.get(agentId) ?? 0) + 1;
-          if (attempt > MAX_RECONNECT_ATTEMPTS) return;
-          reconnectAttempts.set(agentId, attempt);
-          const delayMs = Math.min(30_000, 1_500 * 2 ** (attempt - 1));
-          const timer = setTimeout(() => {
-            reconnectTimers.delete(agentId);
-            if (!disposed && bundles.has(agentId) && isAnyPillEnabled() && desiredLiveSubIds.has(agentId)) {
-              startBundleSubscription(agentId);
-            }
-          }, delayMs);
-          reconnectTimers.set(agentId, timer);
+          scheduleReconnect(agentId);
         },
       },
     );
     bundle.sub = handle;
-    void handle.ready.catch(() => {
-      if (bundle.sub === handle) {
-        bundle.sub = null;
-      }
-      setAgentControllerWatched(agentId, false);
-    });
+    void handle.ready.then(
+      () => {
+        if (
+          !disposed &&
+          bundle.sub === handle &&
+          sentSnapshotSig &&
+          !snapshotSyncLastSig.has(agentId)
+        ) {
+          snapshotSyncLastSig.set(agentId, sentSnapshotSig);
+        }
+      },
+      () => {
+        if (bundle.sub === handle) {
+          bundle.sub = null;
+        }
+        setAgentControllerWatched(agentId, false);
+        scheduleReconnect(agentId);
+      },
+    );
   };
 
   const computeDesiredLiveSubIds = (): Set<string> => {
@@ -853,7 +931,7 @@ export function startPillController(
     let immediate = 0;
     for (const id of desiredLiveSubIds) {
       const b = bundles.get(id);
-      if (b && !b.sub && !pendingSubSet.has(id)) {
+      if (b && !b.sub && !pendingSubSet.has(id) && !reconnectTimers.has(id)) {
         enqueueSubscription(id, immediate < IMMEDIATE_SUB_LIMIT);
         immediate += 1;
       }
@@ -926,8 +1004,42 @@ export function startPillController(
     if (disposed) return;
     const existing = bundles.get(agentId);
     if (existing) {
+      let needsPresentationUpdate = false;
       if (typeof meta.provider === "string" && meta.provider) {
+        const providerChanged = meta.provider !== existing.provider;
         existing.provider = meta.provider;
+        if (providerChanged && isAntigravityProvider(meta.provider)) {
+          if (existing.cachedSummary?.quotaAvailable) {
+            existing.cachedSummary = {
+              ...existing.cachedSummary,
+              quotaAvailable: false,
+              quotaFiveRem: null,
+              quotaWeekRem: null,
+            };
+          }
+          const persisted = cachedPillSummaries.get(agentId);
+          if (persisted?.quotaAvailable) {
+            cachedPillSummaries.set(agentId, {
+              ...persisted,
+              quotaAvailable: false,
+              quotaFiveRem: null,
+              quotaWeekRem: null,
+            });
+            schedulePillSummaryCacheFlush();
+          }
+          if (existing.latest?.quota.available) {
+            existing.latest = {
+              ...existing.latest,
+              quota: {
+                ...existing.latest.quota,
+                available: false,
+                fiveHourRemainingPct: null,
+                weeklyRemainingPct: null,
+              },
+            };
+          }
+          needsPresentationUpdate = true;
+        }
       }
       if (typeof meta.status === "string" && meta.status) {
         existing.status = meta.status;
@@ -943,8 +1055,11 @@ export function startPillController(
         const fallback = buildFallbackSummaryFromLastUsage(meta.lastUsage);
         if (fallback) {
           existing.cachedSummary = fallback;
-          applyBundlePresentation(existing);
+          needsPresentationUpdate = true;
         }
+      }
+      if (needsPresentationUpdate) {
+        applyBundlePresentation(existing);
       }
       if (reconcileNow) {
         reconcileSubscriptions();
@@ -1097,82 +1212,51 @@ export function startPillController(
 
   // Subscribe to agents list on this host
   let listSubCleanup: (() => void) | null = null;
-  type RawAgentEntry = {
-    id?: string;
-    workspaceId?: string | null;
-    provider?: string | null;
-    model?: string | null;
-    thinkingOptionId?: string | null;
-    title?: string | null;
-    cwd?: string | null;
-    status?: string | null;
-    archivedAt?: string | null;
-    background?: boolean;
-    lastActivityAt?: string | null;
-    updatedAt?: string | null;
-    createdAt?: string | null;
-    lastUsage?: Record<string, unknown> | null;
-    persistence?: Record<string, unknown> | null;
-    runtimeInfo?: Record<string, unknown> | null;
-  };
-  const buildSnapshotPayload = (
-    agent: RawAgentEntry,
-  ): { patch: Record<string, unknown>; sig: string } | null => {
-    const id = agent.id;
-    if (!id) return null;
-    const patch: Record<string, unknown> = { id };
-    if (agent.workspaceId !== undefined) patch.workspaceId = agent.workspaceId;
-    if (agent.provider !== undefined) patch.provider = agent.provider;
-    if (agent.model !== undefined) patch.model = agent.model;
-    if (agent.thinkingOptionId !== undefined) patch.thinkingOptionId = agent.thinkingOptionId;
-    if (agent.title !== undefined) patch.title = agent.title;
-    if (agent.cwd !== undefined) patch.cwd = agent.cwd;
-    if (agent.status !== undefined) patch.status = agent.status;
-    if (agent.updatedAt !== undefined) patch.updatedAt = agent.updatedAt;
-    if (agent.createdAt !== undefined) patch.createdAt = agent.createdAt;
-    if (agent.lastUsage !== undefined) patch.lastUsage = agent.lastUsage;
-    if (agent.persistence !== undefined) patch.persistence = agent.persistence;
-    if (agent.runtimeInfo !== undefined) patch.runtimeInfo = agent.runtimeInfo;
-
-    const lu = agent.lastUsage as Record<string, unknown> | null | undefined;
-    const sig = JSON.stringify([
-      agent.provider ?? null,
-      agent.model ?? null,
-      agent.thinkingOptionId ?? null,
-      agent.status ?? null,
-      agent.title ?? null,
-      lu?.inputTokens ?? null,
-      lu?.cachedInputTokens ?? null,
-      lu?.outputTokens ?? null,
-      lu?.contextWindowUsedTokens ?? null,
-      lu?.contextWindowMaxTokens ?? null,
-      lu?.totalCostUsd ?? null,
-      agent.persistence?.sessionId ?? null,
-      agent.persistence?.nativeHandle ?? null,
-      agent.runtimeInfo?.sessionId ?? null,
-    ]);
-    return { patch, sig };
-  };
+  type RawAgentEntry = RawClientAgentSnapshot;
   const scheduleWatchedSnapshotSync = (
     agent: RawAgentEntry,
     precomputed?: { patch: Record<string, unknown>; sig: string } | null,
+    allowUnwatched = false,
   ) => {
     const id = agent.id;
     if (disposed || !id) return;
     const bundle = bundles.get(id);
-    if (!bundle || !bundle.sub) return;
-    const built = precomputed ?? buildSnapshotPayload(agent);
+    if (!bundle || (!allowUnwatched && !bundle.sub)) return;
+    const built = precomputed ?? buildClientAgentSnapshotPayload(agent);
     if (!built) return;
     const { patch, sig } = built;
-    if (snapshotSyncLastSig.get(id) === sig) return;
-    snapshotSyncLastSig.set(id, sig);
+    if (snapshotSyncLastSig.get(id) === sig && !snapshotSyncTimers.has(id)) return;
+    if (snapshotSyncPendingSig.get(id) === sig) return;
 
     const prevTimer = snapshotSyncTimers.get(id);
     if (prevTimer) clearTimeout(prevTimer);
+    snapshotSyncPendingSig.set(id, sig);
     const timer = setTimeout(() => {
       snapshotSyncTimers.delete(id);
-      if (disposed || !bundles.get(id)?.sub) return;
-      void client.rpc(syncAgentSnapshotRpc, { agentId: id, snapshot: patch }).catch(() => {});
+      const curBundle = bundles.get(id);
+      if (disposed || !curBundle || (!allowUnwatched && !curBundle.sub)) {
+        if (snapshotSyncPendingSig.get(id) === sig) {
+          snapshotSyncPendingSig.delete(id);
+        }
+        return;
+      }
+      void client
+        .rpc(syncAgentSnapshotRpc, { agentId: id, snapshot: patch })
+        .then((res) => {
+          if (disposed) return;
+          const pending = snapshotSyncPendingSig.get(id);
+          if (res?.ok !== false && (pending === undefined || pending === sig)) {
+            snapshotSyncLastSig.set(id, sig);
+          }
+        })
+        .catch(() => {
+          // Leave snapshotSyncLastSig uncommitted so subsequent updates retry cleanly.
+        })
+        .finally(() => {
+          if (snapshotSyncPendingSig.get(id) === sig) {
+            snapshotSyncPendingSig.delete(id);
+          }
+        });
     }, 120);
     snapshotSyncTimers.set(id, timer);
   };
@@ -1188,7 +1272,7 @@ export function startPillController(
       }
       if (!a.id || !a.workspaceId || a.archivedAt || a.background || a.status === "closed") continue;
       liveIds.add(a.id);
-      const snap = buildSnapshotPayload(a);
+      const snap = buildClientAgentSnapshotPayload(a);
       attachOrUpdateAgent(
         a.id,
         a.workspaceId,
@@ -1223,12 +1307,34 @@ export function startPillController(
         void result.subscription?.release().catch(() => {});
         return;
       }
-      syncAgents(result.entries as unknown as Parameters<typeof syncAgents>[0]);
       if (result.subscription) {
         const sub = result.subscription;
+        let syncedFromSub = false;
+        let unsubObserver: (() => void) | null = null;
+        if (typeof sub.subscribe === "function") {
+          unsubObserver = sub.subscribe({
+            snapshot: (snap) => {
+              if (disposed) return;
+              syncedFromSub = true;
+              reconnectAttempts.clear();
+              syncAgents(snap.entries as unknown as Parameters<typeof syncAgents>[0]);
+            },
+            update: () => {},
+          });
+        }
+        if (!syncedFromSub) {
+          syncAgents(result.entries as unknown as Parameters<typeof syncAgents>[0]);
+        }
         listSubCleanup = () => {
+          try {
+            unsubObserver?.();
+          } catch {
+            // ignore
+          }
           void sub.release().catch(() => {});
         };
+      } else {
+        syncAgents(result.entries as unknown as Parameters<typeof syncAgents>[0]);
       }
     })
     .catch(() => {
@@ -1251,11 +1357,18 @@ export function startPillController(
         detachAgent(agent.id);
       } else {
         const existing = bundles.get(agent.id);
+        const prevSig = existing?.rawSnapshotSig ?? null;
         if (existing && existing.workspaceId !== agent.workspaceId) {
           detachAgent(agent.id, false);
         }
         const activityMs = parseActivityMs(agent) || Date.now();
-        const snap = buildSnapshotPayload(agent);
+        const snap = buildClientAgentSnapshotPayload(agent);
+        const unwatchedDrifted =
+          Boolean(existing) &&
+          !existing?.sub &&
+          snap !== null &&
+          prevSig !== null &&
+          snap.sig !== prevSig;
         attachOrUpdateAgent(
           agent.id,
           agent.workspaceId,
@@ -1269,15 +1382,16 @@ export function startPillController(
           },
           true,
         );
-        scheduleWatchedSnapshotSync(agent, snap);
+        scheduleWatchedSnapshotSync(agent, snap, unwatchedDrifted);
       }
     } else if (raw.kind === "remove" && raw.agentId) {
-      const hadSub = Boolean(bundles.get(raw.agentId)?.sub);
+      const hadSynced =
+        Boolean(bundles.get(raw.agentId)?.sub) || snapshotSyncLastSig.has(raw.agentId);
       if (cachedPillSummaries.delete(raw.agentId)) {
         schedulePillSummaryCacheFlush();
       }
       detachAgent(raw.agentId);
-      if (hadSub) {
+      if (hadSynced) {
         void client.rpc(syncAgentSnapshotRpc, { agentId: raw.agentId, removed: true }).catch(() => {});
       }
     }
@@ -1295,6 +1409,7 @@ export function startPillController(
     for (const t of snapshotSyncTimers.values()) clearTimeout(t);
     snapshotSyncTimers.clear();
     snapshotSyncLastSig.clear();
+    snapshotSyncPendingSig.clear();
     reconnectAttempts.clear();
     desiredLiveSubIds.clear();
     if (staggerTimer) {

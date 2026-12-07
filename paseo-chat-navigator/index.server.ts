@@ -20,6 +20,9 @@ export default function contribute(server: PluginServerContext) {
   let disposed = false;
 
   const getSearchService = async (): Promise<SearchService> => {
+    if (disposed) {
+      throw new Error("Plugin disposed");
+    }
     if (searchService) return searchService;
     if (!searchServiceLoading) {
       searchServiceLoading = import("./server/search-service")

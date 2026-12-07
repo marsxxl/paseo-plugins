@@ -62,9 +62,17 @@ const RECOVERY_REFETCH_DEBOUNCE_MS = 260;
 const STREAM_BATCH_FLUSH_MS = 140;
 const MAX_PANEL_ENTRIES = 1500;
 
-function capPanelEntries(entries: TimelineEntryLike[]): TimelineEntryLike[] {
-  if (entries.length <= MAX_PANEL_ENTRIES) return entries;
-  return entries.slice(entries.length - MAX_PANEL_ENTRIES);
+function capPanelEntries(entries: TimelineEntryLike[]): {
+  entries: TimelineEntryLike[];
+  truncated: boolean;
+} {
+  if (entries.length <= MAX_PANEL_ENTRIES) {
+    return { entries, truncated: false };
+  }
+  return {
+    entries: entries.slice(entries.length - MAX_PANEL_ENTRIES),
+    truncated: true,
+  };
 }
 
 // Prevent paseo-theme-studio zhUiPatch from mutating outline/bookmark user titles on web
@@ -433,10 +441,13 @@ function OutlineTabView({
   const getVisibleTurn = useCallback(() => store.getVisibleTurnIndex(), [store]);
   const visibleTurnIndex = useSyncExternalStore(subscribeVisibleTurn, getVisibleTurn);
 
-  const [entries, setEntries] = useState<TimelineEntryLike[]>([]);
+  const [timelineState, setTimelineState] = useState<{
+    entries: TimelineEntryLike[];
+    truncatedByCap: boolean;
+  }>({ entries: [], truncatedByCap: false });
+  const { entries, truncatedByCap } = timelineState;
   const [startCursor, setStartCursor] = useState<TimelineCursor | null>(null);
   const [hasOlder, setHasOlder] = useState(false);
-  const [truncatedByCap, setTruncatedByCap] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [filterText, setFilterText] = useState(() => store.consumeOutlineFilterSeed());
@@ -502,12 +513,17 @@ function OutlineTabView({
     const batch = streamBatchRef.current;
     if (batch.length === 0) return;
     streamBatchRef.current = [];
-    setEntries((prev) => {
-      let next = prev;
+    setTimelineState((prev) => {
+      let next = prev.entries;
       for (let i = 0; i < batch.length; i += 1) {
         next = applyTimelineStreamItem(next, batch[i]);
       }
-      return capPanelEntries(next);
+      if (next === prev.entries) return prev;
+      const capped = capPanelEntries(next);
+      return {
+        entries: capped.entries,
+        truncatedByCap: prev.truncatedByCap || capped.truncated,
+      };
     });
   }, []);
 
@@ -562,7 +578,9 @@ function OutlineTabView({
         }
 
         const compactFetched = compactTimelineEntries(payload.entries);
-        const applyBuffered = (base: TimelineEntryLike[]): TimelineEntryLike[] => {
+        const applyBuffered = (
+          base: TimelineEntryLike[],
+        ): { entries: TimelineEntryLike[]; truncated: boolean } => {
           let next = base;
           for (const evt of buffered) {
             if (typeof evt.seq === "number" && evt.seq <= maxFetchedSeq) continue;
@@ -574,13 +592,23 @@ function OutlineTabView({
         if (replace) {
           historyEpochRef.current += 1;
           hasLoadedOlderRef.current = false;
-          const nextEntries = applyBuffered(compactFetched);
-          setEntries(nextEntries);
-          setTruncatedByCap(compactFetched.length > MAX_PANEL_ENTRIES);
+          const nextResult = applyBuffered(compactFetched);
+          setTimelineState({
+            entries: nextResult.entries,
+            truncatedByCap: nextResult.truncated,
+          });
           setStartCursor(payload.startCursor);
           setHasOlder(payload.hasOlder);
         } else {
-          setEntries((prev) => applyBuffered(mergeTailTimelineEntries(prev, compactFetched)));
+          setTimelineState((prev) => {
+            const nextResult = applyBuffered(
+              mergeTailTimelineEntries(prev.entries, compactFetched),
+            );
+            return {
+              entries: nextResult.entries,
+              truncatedByCap: prev.truncatedByCap || nextResult.truncated,
+            };
+          });
           if (!hasLoadedOlderRef.current) {
             setStartCursor(payload.startCursor);
             setHasOlder(payload.hasOlder);
@@ -621,16 +649,21 @@ function OutlineTabView({
       if (!mountedRef.current || epoch !== historyEpochRef.current) return;
       hasLoadedOlderRef.current = true;
       const compactOlder = compactTimelineEntries(payload.entries);
-      if (entriesCountRef.current + compactOlder.length > MAX_PANEL_ENTRIES) {
-        setTruncatedByCap(true);
-      }
-      setEntries((prev) => {
-        const budget = Math.max(0, MAX_PANEL_ENTRIES - prev.length);
-        if (budget === 0) return prev;
-        const seenSeq = new Set(prev.map((e) => e.seqStart));
+      setTimelineState((prev) => {
+        const budget = Math.max(0, MAX_PANEL_ENTRIES - prev.entries.length);
+        const seenSeq = new Set(prev.entries.map((e) => e.seqStart));
         const older = compactOlder.filter((e) => !seenSeq.has(e.seqStart));
-        const keptOlder = older.length > budget ? older.slice(older.length - budget) : older;
-        return [...keptOlder, ...prev].sort((a, b) => a.seqStart - b.seqStart);
+        if (budget === 0) {
+          return older.length > 0 && !prev.truncatedByCap
+            ? { entries: prev.entries, truncatedByCap: true }
+            : prev;
+        }
+        const hitCap = older.length > budget;
+        const keptOlder = hitCap ? older.slice(older.length - budget) : older;
+        return {
+          entries: [...keptOlder, ...prev.entries].sort((a, b) => a.seqStart - b.seqStart),
+          truncatedByCap: prev.truncatedByCap || hitCap,
+        };
       });
       setStartCursor(payload.startCursor);
       setHasOlder(payload.hasOlder);
@@ -672,10 +705,9 @@ function OutlineTabView({
     pendingRecoveryReplaceRef.current = false;
     streamBatchRef.current = [];
     inFlightStreamQueueRef.current = [];
-    setEntries([]);
+    setTimelineState({ entries: [], truncatedByCap: false });
     setStartCursor(null);
     setHasOlder(false);
-    setTruncatedByCap(false);
 
     const sub = paseo.agents.ref(agentId).timeline.subscribe((event: PaseoAgentTimelineEvent) => {
       if (!mountedRef.current) return;
@@ -800,6 +832,25 @@ function OutlineTabView({
 
   const allTurnsLengthRef = useRef(allTurns.length);
   allTurnsLengthRef.current = allTurns.length;
+  const hasOlderHistory = hasOlder || truncatedByCap;
+  const hasOlderHistoryRef = useRef(hasOlderHistory);
+  hasOlderHistoryRef.current = hasOlderHistory;
+
+  useEffect(() => {
+    const hints = allTurns.map((t) => ({
+      turnIndex: t.turnIndex,
+      matchKey: t.promptText.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 72),
+      ...(t.timestamp ? { timestamp: t.timestamp } : {}),
+    }));
+    store.setOutlineSnapshot(agentId, allTurns.length, hasOlderHistory, hints);
+  }, [agentId, allTurns, hasOlderHistory, store]);
+
+  useEffect(
+    () => () => {
+      store.clearOutlineSnapshot(agentId);
+    },
+    [agentId, store],
+  );
 
   const toggleStarMutation = useMutation({
     mutationFn: async (turn: ConversationTurn) => {
@@ -858,11 +909,13 @@ function OutlineTabView({
     if (!q) return allTurns;
     return allTurns.filter((t) => {
       const idxStr = `#${t.turnIndex}`;
+      const assistantText = t.assistantFullText || t.assistantSnippet;
       return (
         idxStr.includes(q) ||
         String(t.turnIndex) === q ||
         t.promptText.toLowerCase().includes(q) ||
-        t.assistantSnippet.toLowerCase().includes(q)
+        t.promptTitle.toLowerCase().includes(q) ||
+        assistantText.toLowerCase().includes(q)
       );
     });
   }, [allTurns, filterText]);
@@ -872,7 +925,9 @@ function OutlineTabView({
       const result = scrollToTurnInChat({
         turnIndex: turn.turnIndex,
         totalTurns: allTurnsLengthRef.current,
+        hasOlder: hasOlderHistoryRef.current,
         promptText: turn.promptText,
+        turnTimestamp: turn.timestamp,
         accentColor: theme.colors.accent,
       });
       if (result === "unsupported") {
@@ -1618,13 +1673,27 @@ function BookmarksTabView({
       const targetAgentId = getJumpablePaseoAgentId(bm);
       if (!targetAgentId) return;
       if (targetAgentId === currentAgentId && (bm.promptText.trim().length > 0 || bm.turnIndex > 0)) {
+        const outlineMeta = store.getOutlineMeta(targetAgentId);
         const res = scrollToTurnInChat({
           turnIndex: bm.turnIndex,
-          totalTurns: 0,
+          totalTurns: outlineMeta.totalTurns,
+          hasOlder: outlineMeta.hasOlder,
           promptText: bm.promptText,
+          turnTimestamp: bm.turnTimestamp,
           accentColor: theme.colors.accent,
         });
         if (res === "scrolled") return;
+        if (res === "unsupported") {
+          toast.show(copy.toastWebOnlyScroll, { variant: "info", durationMs: 2200 });
+          return;
+        }
+        if (
+          res === "not_found" &&
+          (!navigation?.openAgent || store.getLastActiveAgentId() === targetAgentId)
+        ) {
+          toast.show(copy.toastScrollNotFound, { variant: "warning", durationMs: 2600 });
+          return;
+        }
       }
       if (navigation?.openAgent) {
         navigation.openAgent({
@@ -1633,7 +1702,7 @@ function BookmarksTabView({
         });
       }
     },
-    [currentAgentId, navigation, theme.colors.accent],
+    [copy, currentAgentId, navigation, store, theme.colors.accent, toast],
   );
 
   const handleCopy = useCallback(

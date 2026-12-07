@@ -185,8 +185,8 @@ export class ShareModalStore {
     },
   ): void {
     if (this.disposed) return;
-    if (context?.focused === true) {
-      this.focusedHostId = hostId;
+    if (context?.focused === false && this.focusedHostId === hostId) {
+      this.focusedHostId = null;
     }
     const host = this.hosts.find((h) => h.id === hostId);
     if (!host) return;

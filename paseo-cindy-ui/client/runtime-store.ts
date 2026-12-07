@@ -3,9 +3,7 @@ import {
   type CindyUiSettings,
   DEFAULT_CINDY_UI_SETTINGS,
   MAX_FAVORITE_MODELS,
-  MAX_RECENT_MODELS,
   type ModelFavorite,
-  type RecentModelEntry,
   makeFavoriteKey,
 } from "../shared/settings";
 import {
@@ -214,8 +212,6 @@ export class CindyRuntimeStore {
   private providerRefreshQueued = false;
   private agentRefreshInFlight = false;
   private lastAgentRefreshAtMs = 0;
-  private recentFlushTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingRecentEntry: RecentModelEntry | null = null;
 
   constructor(client: PluginClientContext) {
     this.client = client;
@@ -263,11 +259,6 @@ export class CindyRuntimeStore {
 
   dispose(): void {
     this.disposed = true;
-    if (this.recentFlushTimer !== null) {
-      clearTimeout(this.recentFlushTimer);
-      this.recentFlushTimer = null;
-    }
-    this.pendingRecentEntry = null;
     this.unsubProviders?.();
     this.unsubProviders = null;
     this.unsubAgentEvents?.();
@@ -524,6 +515,29 @@ export class CindyRuntimeStore {
     };
   }
 
+  handoffSettingsPatches(
+    patches: ReadonlyArray<
+      Partial<CindyUiSettings> | ((current: CindyUiSettings) => Partial<CindyUiSettings>)
+    >,
+    sourcePatcher?: SettingsPatchFn,
+  ): void {
+    if (this.disposed || patches.length === 0) return;
+    if (sourcePatcher) {
+      this.settingsPatchers.delete(sourcePatcher);
+    }
+    const nextPatcher = this.getActiveSettingsPatcher();
+    if (nextPatcher) {
+      for (const patch of patches) {
+        nextPatcher(patch);
+      }
+      return;
+    }
+    for (const patch of patches) {
+      if (this.pendingPatches.length >= 16) break;
+      this.pendingPatches.push(patch);
+    }
+  }
+
   ingestSettingsSnapshot(next: CindyUiSettings): void {
     this.settings = next;
     this.syncHideNativeCss();
@@ -581,40 +595,6 @@ export class CindyRuntimeStore {
     }
     this.agents.set(agentId, next);
     this.emitAgent(agentId);
-  }
-
-  recordRecentModel(provider: string, modelId: string, label: string): void {
-    const key = makeFavoriteKey(provider, modelId);
-    const first = this.settings.recentModels[0];
-    if (first && makeFavoriteKey(first.provider, first.modelId) === key) {
-      return;
-    }
-    // Debounce recent-model persistence so rapid model switching never triggers
-    // redundant settings saves or whole-popover re-renders on the click frame.
-    this.pendingRecentEntry = {
-      provider,
-      modelId,
-      label,
-      usedAt: Date.now(),
-    };
-    if (this.recentFlushTimer !== null) {
-      clearTimeout(this.recentFlushTimer);
-    }
-    this.recentFlushTimer = setTimeout(() => {
-      this.recentFlushTimer = null;
-      const entry = this.pendingRecentEntry;
-      this.pendingRecentEntry = null;
-      if (this.disposed || !entry) return;
-      const entryKey = makeFavoriteKey(entry.provider, entry.modelId);
-      this.patchSettings((current) => {
-        const filtered = current.recentModels.filter(
-          (item) => makeFavoriteKey(item.provider, item.modelId) !== entryKey,
-        );
-        return {
-          recentModels: [entry, ...filtered].slice(0, MAX_RECENT_MODELS),
-        };
-      });
-    }, 600);
   }
 
   toggleFavoriteModel(input: {

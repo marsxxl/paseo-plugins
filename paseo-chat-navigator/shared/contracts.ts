@@ -72,8 +72,18 @@ export const DEFAULT_CHAT_NAVIGATOR_SETTINGS: ChatNavigatorSettingsValues = {
 export const chatNavigatorSettings = defineSettings({
   id: SETTINGS_ID,
   scope: "host",
-  version: 1,
+  version: 2,
   schema: ChatNavigatorSettingsSchema,
+  migrate(values, fromVersion) {
+    if (!values || typeof values !== "object" || Array.isArray(values)) {
+      return values;
+    }
+    const next = { ...(values as Record<string, unknown>) };
+    if (fromVersion < 2) {
+      next.showHeaderButton = false;
+    }
+    return next;
+  },
 });
 
 // ---------------------------------------------------------------------------

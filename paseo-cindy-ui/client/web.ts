@@ -86,7 +86,7 @@ interface WebStyleLike {
   removeProperty(name: string): void;
 }
 
-interface WebRectLike {
+export interface CindyWebRect {
   width: number;
   height: number;
   left: number;
@@ -94,6 +94,8 @@ interface WebRectLike {
   top: number;
   bottom: number;
 }
+
+type WebRectLike = CindyWebRect;
 
 interface WebEventLike {
   target: unknown;
@@ -113,6 +115,7 @@ interface WebElementLike {
   parentElement: WebElementLike | null;
   value?: string;
   type?: string;
+  disabled?: boolean;
   placeholder?: string;
   textContent: string | null;
   innerHTML: string;
@@ -309,6 +312,17 @@ const CINDY_WEB_CSS = `
   [data-cindy-breathing="1"] {
     animation: none !important;
   }
+}
+
+/* 5b. Balanced weight for inactive Cindy sidebar session titles on Web.
+   Uses true 500 inheriting host font smoothing (matching top nav fullness), with subtle
+   opacity separation below 600 folders and active rows. */
+[data-cindy-row-title="idle"] {
+  font-weight: 500 !important;
+  opacity: 0.92;
+}
+[role="button"]:hover [data-cindy-row-title="idle"] {
+  opacity: 1;
 }
 
 /* 6. Smooth hover, flyout & context menu micro-interactions on Web (compositor-only). */
@@ -1326,6 +1340,7 @@ export function attachCindyNativeHistoryContextMenu(options: {
   getSidebarRoot: () => unknown;
   sidebarFallbackId: string;
   getKnownHostIds: () => readonly string[];
+  shouldIntercept?: (hit: NativeHistoryRowHit) => boolean;
   resolveSpec: (hit: NativeHistoryRowHit) => Promise<CindyFloatingMenuSpec | null>;
 }): () => void {
   const win = getWebWindow();
@@ -1364,9 +1379,6 @@ export function attachCindyNativeHistoryContextMenu(options: {
     const parsed = parseNativeAgentRowTestId(rowMatch.testId, options.getKnownHostIds());
     if (!parsed) return;
 
-    ev.preventDefault();
-    ev.stopPropagation();
-
     const anchorX = typeof ev.clientX === "number" ? ev.clientX : 24;
     const anchorY = typeof ev.clientY === "number" ? ev.clientY : 24;
     const { hostId, agentId } = parsed;
@@ -1382,6 +1394,14 @@ export function attachCindyNativeHistoryContextMenu(options: {
       hasArchivedBadgeHint: detectArchivedBadgeHint(rowEl),
       markDeleted: () => markNativeHistoryRowDeleted(hostId, agentId, rowEl),
     };
+
+    const intercept = options.shouldIntercept
+      ? options.shouldIntercept(hit)
+      : hit.hasArchivedBadgeHint;
+    if (!intercept) return;
+
+    ev.preventDefault();
+    ev.stopPropagation();
 
     cancelPending();
     const seq = pendingSeq;
@@ -1834,13 +1854,53 @@ function isNativeModelPickerOpen(doc: WebDocumentLike): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
+export interface OpenNativeModelPickerOptions {
+  popoverRect?: CindyWebRect | null;
+  onFailed?: () => void;
+}
+
+export function measureCindyElementRect(
+  elOrNull: unknown,
+  fallbackId?: string,
+): CindyWebRect | null {
+  if (Platform.OS !== "web") return null;
+  const doc = getWebDocument();
+  const el = isWebElement(elOrNull)
+    ? elOrNull
+    : fallbackId && doc
+      ? doc.getElementById(fallbackId)
+      : null;
+  if (!el || el.isConnected === false) return null;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return null;
+  return {
+    width: r.width,
+    height: r.height,
+    left: r.left,
+    right: r.right,
+    top: r.top,
+    bottom: r.bottom,
+  };
+}
+
+function isNativeSelectorUnavailable(button: WebElementLike): boolean {
+  return (
+    button.disabled === true ||
+    button.getAttribute("disabled") !== null ||
+    button.getAttribute("aria-disabled") === "true" ||
+    button.getAttribute("aria-busy") === "true"
+  );
+}
+
 /**
  * Temporarily reveals Paseo's native `[data-testid="combined-model-selector"]` button on the
  * active visible agent composer so the native picker anchors accurately (supporting Paseo 0.19.0+
  * mid-chat provider switching `#11410`), focuses & clicks it after one layout frame, and hides
  * the native button again as soon as the native picker closes. Returns `false` on native/unavailable.
  */
-export function openNativeModelPickerForActiveComposer(): boolean {
+export function openNativeModelPickerForActiveComposer(
+  options?: OpenNativeModelPickerOptions,
+): boolean {
   if (Platform.OS !== "web") return false;
   const win = getWebWindow();
   const doc = win?.document;
@@ -1878,7 +1938,9 @@ export function openNativeModelPickerForActiveComposer(): boolean {
       continue;
     }
     const button = container.querySelector?.('[data-testid="combined-model-selector"]') ?? null;
-    if (!button || typeof button.click !== "function") continue;
+    if (!button || typeof button.click !== "function" || isNativeSelectorUnavailable(button)) {
+      continue;
+    }
     candidates.push({
       container,
       button,
@@ -1889,31 +1951,47 @@ export function openNativeModelPickerForActiveComposer(): boolean {
 
   if (candidates.length === 0) return false;
 
-  let chosen = candidates.find((c) => c.hasFocus) ?? null;
-  if (!chosen && candidates.length > 1) {
-    // When multiple split-pane agent composers are visible, prefer the one nearest to the open Cindy popover.
-    const popovers = doc.querySelectorAll?.(`[${MODEL_POPOVER_ATTR}="1"]`);
+  let chosen: Candidate | null = null;
+  if (candidates.length > 1) {
+    // Prioritize popover proximity BEFORE focus so clicking Pane B's Cindy pill while
+    // Pane A's textarea holds focus opens Pane B's native model picker in split panes.
     let popoverRect: WebRectLike | null = null;
-    if (popovers) {
-      for (let i = 0; i < popovers.length; i += 1) {
-        const pop = popovers[i];
-        if (!pop || pop.isConnected === false) continue;
-        const r = pop.getBoundingClientRect();
-        if (
-          r.width > 0 &&
-          r.height > 0 &&
-          r.right > 0 &&
-          r.left < vw &&
-          r.bottom > 0 &&
-          r.top < vh
-        ) {
-          popoverRect = r;
-          break;
+    const providedRect = options?.popoverRect ?? null;
+    if (
+      providedRect &&
+      providedRect.width > 0 &&
+      providedRect.height > 0 &&
+      providedRect.right > 0 &&
+      providedRect.left < vw &&
+      providedRect.bottom > 0 &&
+      providedRect.top < vh
+    ) {
+      popoverRect = providedRect;
+    } else {
+      const popovers = doc.querySelectorAll?.(`[${MODEL_POPOVER_ATTR}="1"]`);
+      if (popovers) {
+        for (let i = 0; i < popovers.length; i += 1) {
+          const pop = popovers[i];
+          if (!pop || pop.isConnected === false) continue;
+          const r = pop.getBoundingClientRect();
+          if (
+            r.width > 0 &&
+            r.height > 0 &&
+            r.right > 0 &&
+            r.left < vw &&
+            r.bottom > 0 &&
+            r.top < vh
+          ) {
+            popoverRect = r;
+            break;
+          }
         }
       }
     }
     if (popoverRect) {
+      const popCenterX = (popoverRect.left + popoverRect.right) / 2;
       let bestScore = Number.POSITIVE_INFINITY;
+      let bestCenterDist = Number.POSITIVE_INFINITY;
       for (const c of candidates) {
         const hGap = Math.max(0, c.rect.left - popoverRect.right, popoverRect.left - c.rect.right);
         const vGap = Math.min(
@@ -1921,20 +1999,23 @@ export function openNativeModelPickerForActiveComposer(): boolean {
           Math.abs(popoverRect.top - c.rect.bottom),
         );
         const score = hGap + vGap;
-        if (score < bestScore) {
+        const centerDist = Math.abs((c.rect.left + c.rect.right) / 2 - popCenterX);
+        if (score < bestScore || (score === bestScore && centerDist < bestCenterDist)) {
           bestScore = score;
+          bestCenterDist = centerDist;
           chosen = c;
         }
       }
     }
   }
-  const target = chosen ?? candidates[0]!;
+  const target = chosen ?? candidates.find((c) => c.hasFocus) ?? candidates[0]!;
   const { container, button: nativeBtn } = target;
 
   container.setAttribute(NATIVE_REVEAL_ATTR, "1");
 
   let cleaned = false;
   let clicked = false;
+  let failedNotified = false;
   let listenersAttached = false;
   let openRafId: number | null = null;
   let openFallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1942,6 +2023,16 @@ export function openNativeModelPickerForActiveComposer(): boolean {
   let settleTimer1: ReturnType<typeof setTimeout> | null = null;
   let settleTimer2: ReturnType<typeof setTimeout> | null = null;
   let maxSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const notifyFailed = () => {
+    if (failedNotified || !options?.onFailed) return;
+    failedNotified = true;
+    try {
+      options.onFailed();
+    } catch {
+      // Ignore callback error if host surface already unmounted.
+    }
+  };
 
   const clearSettleTimers = () => {
     if (settleTimer1 !== null) {
@@ -2009,7 +2100,11 @@ export function openNativeModelPickerForActiveComposer(): boolean {
   };
 
   const onKeyDown = (ev: WebEventLike) => {
-    if (!cleaned && clicked && (ev.key === "Escape" || ev.key === "Enter")) {
+    if (
+      !cleaned &&
+      clicked &&
+      (ev.key === "Escape" || ev.key === "Enter" || ev.key === " " || ev.key === "Tab")
+    ) {
       scheduleCloseCheck();
     }
   };
@@ -2021,8 +2116,15 @@ export function openNativeModelPickerForActiveComposer(): boolean {
   };
 
   const triggerOpen = () => {
-    if (cleaned || container.isConnected === false || nativeBtn.isConnected === false) {
+    if (
+      cleaned ||
+      container.isConnected === false ||
+      nativeBtn.isConnected === false ||
+      isNativeSelectorUnavailable(nativeBtn)
+    ) {
+      const wasActive = !cleaned;
       cleanup();
+      if (wasActive) notifyFailed();
       return;
     }
     doc.addEventListener("pointerdown", onPointerDown, true);
@@ -2036,6 +2138,7 @@ export function openNativeModelPickerForActiveComposer(): boolean {
       openedCheckTimer = null;
       if (!cleaned && !isNativeModelPickerOpen(doc)) {
         cleanup();
+        notifyFailed();
       }
     }, 450);
   };
@@ -2051,7 +2154,28 @@ export function openNativeModelPickerForActiveComposer(): boolean {
       triggerOpen();
     }, 16);
   }
-  maxSafetyTimer = setTimeout(cleanup, 15_000);
+
+  const SAFETY_STEP_MS = 15_000;
+  const SAFETY_CAP_MS = 120_000;
+  const revealStartedAt = Date.now();
+  const scheduleSafetyCheck = () => {
+    const remaining = SAFETY_CAP_MS - (Date.now() - revealStartedAt);
+    if (remaining <= 0) {
+      cleanup();
+      return;
+    }
+    maxSafetyTimer = setTimeout(() => {
+      maxSafetyTimer = null;
+      if (cleaned) return;
+      if (clicked && isNativeModelPickerOpen(doc) && Date.now() - revealStartedAt < SAFETY_CAP_MS) {
+        scheduleSafetyCheck();
+        return;
+      }
+      cleanup();
+    }, Math.min(SAFETY_STEP_MS, remaining));
+  };
+  scheduleSafetyCheck();
+
   activeNativeRevealCleanup = cleanup;
   return true;
 }

@@ -68,6 +68,7 @@ export default function contribute(client: PluginClientContext) {
       enhancedPickers: s.polish.enhancedPickers,
       hideChipChevrons: s.polish.hideChipChevrons,
       quietHeaderButtons: s.polish.quietHeaderButtons,
+      hideHeaderGitButton: s.polish.hideHeaderGitButton,
       minimalSidebarFooter: s.polish.minimalSidebarFooter,
       hideSchedulesNav: s.polish.hideSchedulesNav,
       windowStyle: s.polish.windowStyle,

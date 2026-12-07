@@ -5,7 +5,7 @@ export const deleteWorkspaceRpc = defineRpc({
   name: "cindy.workspace.delete",
   input: z.object({
     workspaceId: z.string().min(1),
-    hostId: z.string().min(1).optional(),
+    hostId: z.string().min(1),
   }),
   output: z.object({
     ok: z.boolean(),
@@ -20,7 +20,7 @@ export const deleteAgentRpc = defineRpc({
   name: "cindy.agent.delete",
   input: z.object({
     agentId: z.string().min(1),
-    hostId: z.string().min(1).optional(),
+    hostId: z.string().min(1),
     archivedOnly: z.boolean().default(true),
   }),
   output: z.object({

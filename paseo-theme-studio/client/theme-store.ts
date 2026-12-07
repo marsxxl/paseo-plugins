@@ -15,6 +15,7 @@ import { CURATED_PRESETS } from "../shared/presets";
 import {
   applyStudioPolishStyles,
   hasMigratedStudioCacheToDevice,
+  invalidateCachedThemeVars,
   markMigratedStudioCacheToDevice,
   readCachedStudioSettings,
   readHostAppearance,
@@ -179,6 +180,7 @@ export class ThemeStudioStore {
           // ignore cleanup failure
         }
         this.customCleanups.delete(custom.id);
+        invalidateCachedThemeVars(themeCatalogId(custom.id));
       }
       try {
         const remove = this.client.addTheme(toPluginThemeContribution(custom));
@@ -196,6 +198,7 @@ export class ThemeStudioStore {
           // ignore cleanup failure
         }
         this.customCleanups.delete(id);
+        invalidateCachedThemeVars(themeCatalogId(id));
       }
     }
   }

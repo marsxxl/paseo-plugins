@@ -258,6 +258,7 @@ export const translateSelectionRpc = defineRpc({
     sourceLang: z.string(),
     targetLang: z.string(),
     provider: z.string().optional(),
+    truncated: z.boolean().optional(),
     error: z.string().optional(),
   }),
 });

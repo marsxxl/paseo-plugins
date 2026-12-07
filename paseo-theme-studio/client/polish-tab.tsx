@@ -32,6 +32,7 @@ interface PolishTabProps {
   compact: boolean;
   settings: ThemeStudioSettings;
   onPatchSettings(updater: (prev: ThemeStudioSettings) => ThemeStudioSettings): Promise<void>;
+  onBeforeReload?(): Promise<void>;
 }
 
 const UI_FONT_PRESETS = [
@@ -127,6 +128,7 @@ export function PolishTab({
   compact,
   settings,
   onPatchSettings,
+  onBeforeReload,
 }: PolishTabProps) {
   const c = hostTheme.colors;
   const hostAppearance = useMemo(
@@ -175,16 +177,16 @@ export function PolishTab({
   };
 
   const applyTypography = () => {
-    updateHostAppearance(
-      {
-        uiFontFamily: uiFont.trim(),
-        monoFontFamily: monoFont.trim(),
-        contentFontSize: contentSize,
-        codeFontSize: codeSize,
-        syntaxTheme,
-      },
-      { reload: true },
-    );
+    const nextPatch = {
+      uiFontFamily: uiFont.trim(),
+      monoFontFamily: monoFont.trim(),
+      contentFontSize: contentSize,
+      codeFontSize: codeSize,
+      syntaxTheme,
+    };
+    void Promise.resolve(onBeforeReload?.()).then(() => {
+      updateHostAppearance(nextPatch, { reload: true });
+    });
   };
 
   const resetTypography = () => {
@@ -193,16 +195,18 @@ export function PolishTab({
     setContentSize(DEFAULT_HOST_APPEARANCE.contentFontSize);
     setCodeSize(DEFAULT_HOST_APPEARANCE.codeFontSize);
     setSyntaxTheme(DEFAULT_HOST_APPEARANCE.syntaxTheme);
-    updateHostAppearance(
-      {
-        uiFontFamily: "",
-        monoFontFamily: "",
-        contentFontSize: DEFAULT_HOST_APPEARANCE.contentFontSize,
-        codeFontSize: DEFAULT_HOST_APPEARANCE.codeFontSize,
-        syntaxTheme: DEFAULT_HOST_APPEARANCE.syntaxTheme,
-      },
-      { reload: true },
-    );
+    void Promise.resolve(onBeforeReload?.()).then(() => {
+      updateHostAppearance(
+        {
+          uiFontFamily: "",
+          monoFontFamily: "",
+          contentFontSize: DEFAULT_HOST_APPEARANCE.contentFontSize,
+          codeFontSize: DEFAULT_HOST_APPEARANCE.codeFontSize,
+          syntaxTheme: DEFAULT_HOST_APPEARANCE.syntaxTheme,
+        },
+        { reload: true },
+      );
+    });
   };
 
   const cssDirty = cssDraft !== settings.polish.customCss;
@@ -252,6 +256,13 @@ export function PolishTab({
             value={settings.polish.quietHeaderButtons}
             disabled={!canControlHostAppearance}
             onValueChange={(quietHeaderButtons) => updatePolish({ quietHeaderButtons })}
+          />
+          <SettingsSwitch
+            label={strings.polishHideHeaderGitLabel}
+            hint={strings.polishHideHeaderGitHint}
+            value={settings.polish.hideHeaderGitButton}
+            disabled={!canControlHostAppearance}
+            onValueChange={(hideHeaderGitButton) => updatePolish({ hideHeaderGitButton })}
           />
           <SettingsSwitch
             label={strings.polishMinimalFooterLabel}

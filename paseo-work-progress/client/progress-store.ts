@@ -123,12 +123,14 @@ interface InternalAgentState {
   lastStepCompletedAtMs: number | null;
   hadThinking: boolean;
   hadResponse: boolean;
+  hadToolCall: boolean;
   thinkingStartedAtMs: number | null;
   responseStartedAtMs: number | null;
   phaseStartedAtMs: number | null;
   currentPhase: "idle" | "thinking" | "tool" | "responding";
   recentActions: TrackedActivity[];
   lastUpdatedAtMs: number;
+  cachedAgentUpdatedAtMs: number | null;
   lastTouchedAtMs: number;
   revision: number;
   lifecycleSeq: number;
@@ -294,6 +296,7 @@ export class WorkProgressStore {
   private persistCacheDirty = false;
   private foregroundHydrateTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingForegroundAgentId: string | null = null;
+  private pendingForegroundPriority: "focused" | "mounted" | null = null;
   private lastForegroundAgentId: string | null = null;
   private readonly hydrateQueue: Array<{
     state: InternalAgentState;
@@ -557,14 +560,22 @@ export class WorkProgressStore {
     }
   }
 
-  ensureTracked(agentId: string, options?: { explicitOpen?: boolean }): void {
+  ensureTracked(
+    agentId: string,
+    options?: { explicitOpen?: boolean; hydrateIdle?: boolean },
+  ): void {
     if (this.disposed) return;
     const explicitOpen = options?.explicitOpen === true;
+    const hydrateIdle = options?.hydrateIdle === true;
     const existing = this.states.get(agentId);
     if (existing) {
       existing.lastTouchedAtMs = Date.now();
       const isActive = isAgentActiveStatus(existing.agentStatus);
-      if (!existing.hydrated && !existing.hydrating && (explicitOpen || isActive)) {
+      if (
+        !existing.hydrated &&
+        !existing.hydrating &&
+        (explicitOpen || hydrateIdle || isActive)
+      ) {
         this.requestHydrate(existing, { forceRehydrate: false, explicitOpen });
       }
       if (isActive) {
@@ -581,7 +592,7 @@ export class WorkProgressStore {
     }
 
     if (this.pendingFetches.has(agentId) || this.archivedAgentIds.has(agentId)) return;
-    void this.fetchAndTrackAgent(agentId, explicitOpen);
+    void this.fetchAndTrackAgent(agentId, explicitOpen, hydrateIdle);
   }
 
   /**
@@ -594,11 +605,33 @@ export class WorkProgressStore {
   /**
    * Hydrate the single agent tab currently opened/focused by the user in the foreground
    * (debounced so rapid sidebar switching only reads the session the user stops on).
-   * Safe for Antigravity: Paseo itself has already opened this foreground session on screen,
-   * and unopened/background sessions are never fetched.
+   * Respects the Antigravity Safety Guard: idle Antigravity sessions are NOT automatically
+   * refetched here (they rely on localStorage cache + `seedFromMilestone` until explicit open).
    */
-  scheduleForegroundHydrate(agentId: string): void {
+  scheduleForegroundHydrate(
+    agentId: string,
+    priority: "focused" | "mounted" = "mounted",
+  ): void {
     if (this.disposed || !agentId || this.archivedAgentIds.has(agentId)) return;
+    // Never let a hidden keep-alive mounted composer overwrite a pending focused composer slot.
+    if (
+      priority === "mounted" &&
+      this.foregroundHydrateTimer !== null &&
+      this.pendingForegroundPriority === "focused" &&
+      this.pendingForegroundAgentId !== agentId
+    ) {
+      return;
+    }
+    if (
+      priority === "focused" &&
+      this.foregroundHydrateTimer !== null &&
+      this.pendingForegroundAgentId !== agentId
+    ) {
+      clearTimeout(this.foregroundHydrateTimer);
+      this.foregroundHydrateTimer = null;
+      this.pendingForegroundAgentId = null;
+      this.pendingForegroundPriority = null;
+    }
     this.lastForegroundAgentId = agentId;
     const existing = this.states.get(agentId);
     if (existing) {
@@ -607,31 +640,40 @@ export class WorkProgressStore {
         this.ensureTracked(agentId);
         return;
       }
+      if (isAntigravityProvider(existing.provider)) {
+        return;
+      }
       // If restored from localStorage with exact timings for the same updatedAt, skip refetch.
       const cachedEndMs = Math.max(existing.turnEndedAtMs ?? 0, existing.stepsEndedAtMs ?? 0);
+      const cachedFreshMs = Math.max(existing.cachedAgentUpdatedAtMs ?? 0, cachedEndMs);
       if (
         existing.seededFromCache &&
         existing.steps.length > 0 &&
         (existing.turnStartedAtMs !== null || existing.stepsStartedAtMs !== null) &&
-        cachedEndMs > 0 &&
-        existing.lastUpdatedAtMs <= cachedEndMs + 5_000
+        cachedFreshMs > 0 &&
+        existing.lastUpdatedAtMs <= cachedFreshMs + 5_000
       ) {
         return;
       }
     }
     if (this.pendingForegroundAgentId === agentId && this.foregroundHydrateTimer !== null) {
+      if (priority === "focused") {
+        this.pendingForegroundPriority = "focused";
+      }
       return;
     }
     if (this.foregroundHydrateTimer !== null) {
       clearTimeout(this.foregroundHydrateTimer);
     }
     this.pendingForegroundAgentId = agentId;
+    this.pendingForegroundPriority = priority;
     this.foregroundHydrateTimer = setTimeout(() => {
       const targetId = this.pendingForegroundAgentId;
       this.foregroundHydrateTimer = null;
       this.pendingForegroundAgentId = null;
+      this.pendingForegroundPriority = null;
       if (!this.disposed && targetId && !this.archivedAgentIds.has(targetId)) {
-        this.ensureTracked(targetId, { explicitOpen: true });
+        this.ensureTracked(targetId, { hydrateIdle: true });
       }
     }, FOREGROUND_HYDRATE_DEBOUNCE_MS);
   }
@@ -734,6 +776,7 @@ export class WorkProgressStore {
       if (unchanged) return false;
 
       state.seededFromCache = false;
+      state.cachedAgentUpdatedAtMs = null;
       state.source = data.source;
       state.steps = nextSteps;
       state.planNote = data.note ?? null;
@@ -795,9 +838,59 @@ export class WorkProgressStore {
     return false;
   }
 
-  private recordCachedProgress(state: InternalAgentState): void {
+  private recordCachedProgress(
+    state: InternalAgentState,
+    options?: { preserveOnPureFollowUp?: boolean },
+  ): void {
     if (this.disposed || isAgentActiveStatus(state.agentStatus)) return;
-    if (state.steps.length === 0 || !state.source) return;
+    if (state.steps.length === 0 || !state.source) {
+      if (
+        options?.preserveOnPureFollowUp &&
+        !state.hadToolCall &&
+        state.recentActions.length === 0 &&
+        state.lastTurnOutcome !== "failed"
+      ) {
+        const prev = this.cachedProgressMap.get(state.agentId);
+        if (prev && prev.steps.length > 0) {
+          const bumpedUpdatedAtMs = Math.max(
+            prev.cachedAgentUpdatedAtMs ?? 0,
+            state.lastUpdatedAtMs,
+            state.turnEndedAtMs ?? 0,
+          );
+          const refreshed: CachedAgentProgressEntry = {
+            ...prev,
+            cachedAgentUpdatedAtMs:
+              bumpedUpdatedAtMs > 0 ? bumpedUpdatedAtMs : prev.cachedAgentUpdatedAtMs,
+            savedAtMs: Date.now(),
+          };
+          this.cachedProgressMap.delete(state.agentId);
+          this.cachedProgressMap.set(state.agentId, refreshed);
+          this.schedulePersistCachedProgress();
+          return;
+        }
+      }
+      if (this.cachedProgressMap.delete(state.agentId)) {
+        this.schedulePersistCachedProgress();
+      }
+      return;
+    }
+    const hasConfirmedTiming =
+      state.hydrated ||
+      state.cachedAgentUpdatedAtMs !== null ||
+      state.turnStartedAtMs !== null ||
+      state.stepsStartedAtMs !== null;
+    const confirmedUpdatedAtMs = hasConfirmedTiming
+      ? Math.max(
+          state.cachedAgentUpdatedAtMs ?? 0,
+          state.lastUpdatedAtMs,
+          state.turnEndedAtMs ?? 0,
+          state.stepsEndedAtMs ?? 0,
+        )
+      : 0;
+    const cachedAgentUpdatedAtMs = confirmedUpdatedAtMs > 0 ? confirmedUpdatedAtMs : null;
+    if (cachedAgentUpdatedAtMs !== null) {
+      state.cachedAgentUpdatedAtMs = cachedAgentUpdatedAtMs;
+    }
     const entry: CachedAgentProgressEntry = {
       source: state.source,
       steps: state.steps.slice(0, 24).map((s) => ({
@@ -814,13 +907,23 @@ export class WorkProgressStore {
       stepsStartedAtMs: state.stepsStartedAtMs,
       stepsEndedAtMs: state.stepsEndedAtMs,
       lastTurnOutcome: state.lastTurnOutcome,
+      ...(cachedAgentUpdatedAtMs !== null ? { cachedAgentUpdatedAtMs } : {}),
       savedAtMs: Date.now(),
     };
     if (this.cachedProgressMap.has(state.agentId)) {
       this.cachedProgressMap.delete(state.agentId);
-    } else if (this.cachedProgressMap.size >= MAX_CACHED_PROGRESS_ENTRIES) {
-      const oldest = this.cachedProgressMap.keys().next().value;
-      if (oldest !== undefined) this.cachedProgressMap.delete(oldest);
+    }
+    while (this.cachedProgressMap.size >= MAX_CACHED_PROGRESS_ENTRIES) {
+      let oldestKey: string | undefined;
+      let oldestSavedAt = Number.POSITIVE_INFINITY;
+      for (const [key, cached] of this.cachedProgressMap.entries()) {
+        if (cached.savedAtMs < oldestSavedAt) {
+          oldestSavedAt = cached.savedAtMs;
+          oldestKey = key;
+        }
+      }
+      if (oldestKey === undefined) break;
+      this.cachedProgressMap.delete(oldestKey);
     }
     this.cachedProgressMap.set(state.agentId, entry);
     this.schedulePersistCachedProgress();
@@ -866,6 +969,7 @@ export class WorkProgressStore {
       this.foregroundHydrateTimer = null;
     }
     this.pendingForegroundAgentId = null;
+    this.pendingForegroundPriority = null;
     this.lastForegroundAgentId = null;
     if (this.persistCacheTimer !== null) {
       clearTimeout(this.persistCacheTimer);
@@ -1040,6 +1144,7 @@ export class WorkProgressStore {
     }
     if (this.pendingForegroundAgentId === agentId) {
       this.pendingForegroundAgentId = null;
+      this.pendingForegroundPriority = null;
       if (this.foregroundHydrateTimer !== null) {
         clearTimeout(this.foregroundHydrateTimer);
         this.foregroundHydrateTimer = null;
@@ -1058,7 +1163,11 @@ export class WorkProgressStore {
     this.archivedAgentIds.add(agentId);
   }
 
-  private async fetchAndTrackAgent(agentId: string, explicitOpen = false): Promise<void> {
+  private async fetchAndTrackAgent(
+    agentId: string,
+    explicitOpen = false,
+    hydrateIdle = false,
+  ): Promise<void> {
     if (
       this.disposed ||
       this.pendingFetches.has(agentId) ||
@@ -1083,8 +1192,8 @@ export class WorkProgressStore {
       if (isAgentActiveStatus(agent.status)) {
         this.ensureSubscribed(state);
         this.requestHydrate(state, { forceRehydrate: false, explicitOpen });
-      } else if (explicitOpen) {
-        this.requestHydrate(state, { forceRehydrate: false, explicitOpen: true });
+      } else if (explicitOpen || hydrateIdle) {
+        this.requestHydrate(state, { forceRehydrate: false, explicitOpen });
       }
     } catch {
       // Ignore unreachable or deleted agents.
@@ -1101,10 +1210,14 @@ export class WorkProgressStore {
       }
       if (this.pendingForegroundAgentId === update.agentId) {
         this.pendingForegroundAgentId = null;
+        this.pendingForegroundPriority = null;
         if (this.foregroundHydrateTimer !== null) {
           clearTimeout(this.foregroundHydrateTimer);
           this.foregroundHydrateTimer = null;
         }
+      }
+      if (this.cachedProgressMap.delete(update.agentId)) {
+        this.schedulePersistCachedProgress();
       }
       const existing = this.states.get(update.agentId);
       if (!existing) return;
@@ -1177,12 +1290,14 @@ export class WorkProgressStore {
         lastStepCompletedAtMs: null,
         hadThinking: false,
         hadResponse: false,
+        hadToolCall: false,
         thinkingStartedAtMs: null,
         responseStartedAtMs: null,
         phaseStartedAtMs: isAgentActiveStatus(agent.status) ? (turnStartedAtMs ?? now) : null,
         currentPhase: isAgentActiveStatus(agent.status) ? "thinking" : "idle",
         recentActions: [],
         lastUpdatedAtMs: parseIsoMs(agent.updatedAt, now),
+        cachedAgentUpdatedAtMs: null,
         lastTouchedAtMs: now,
         revision: 0,
         lifecycleSeq: 0,
@@ -1219,6 +1334,7 @@ export class WorkProgressStore {
           created.stepsEndedAtMs = cached.stepsEndedAtMs;
           created.lastTurnOutcome =
             agent.status === "error" ? "failed" : cached.lastTurnOutcome;
+          created.cachedAgentUpdatedAtMs = cached.cachedAgentUpdatedAtMs ?? null;
           created.seededFromCache = true;
         }
         const pendingSeed = this.pendingMilestoneSeeds.get(agent.id);
@@ -1577,6 +1693,12 @@ export class WorkProgressStore {
           this.indexWorkspaceAgent(nextWorkspaceId, state.agentId);
         }
         state.provider = payload.agent.provider;
+        if (payload.agent.updatedAt) {
+          const agentUpdatedMs = parseIsoMs(payload.agent.updatedAt, 0);
+          if (agentUpdatedMs > state.lastUpdatedAtMs) {
+            state.lastUpdatedAtMs = agentUpdatedMs;
+          }
+        }
 
         const isTerminalSameTurn =
           !isAgentActiveStatus(state.agentStatus) &&
@@ -1634,6 +1756,7 @@ export class WorkProgressStore {
           recentActions: state.recentActions,
           hadThinking: state.hadThinking,
           hadResponse: state.hadResponse,
+          hadToolCall: state.hadToolCall,
           thinkingStartedAtMs: state.thinkingStartedAtMs,
           responseStartedAtMs: state.responseStartedAtMs,
           phaseStartedAtMs: state.phaseStartedAtMs,
@@ -1656,6 +1779,7 @@ export class WorkProgressStore {
         );
         state.hadThinking = state.hadThinking || savedLive.hadThinking;
         state.hadResponse = state.hadResponse || savedLive.hadResponse;
+        state.hadToolCall = state.hadToolCall || savedLive.hadToolCall;
         state.thinkingStartedAtMs = minNonNull(
           state.thinkingStartedAtMs,
           savedLive.thinkingStartedAtMs,
@@ -1673,14 +1797,18 @@ export class WorkProgressStore {
       } else {
         this.replayEntries(state, payload.entries);
       }
-      // If the latest finished turn had no explicit steps, tools, or thinking and older turns exist,
-      // do one bounded tail backfill so an earlier explicit checklist stays visible.
+      // If the latest finished turn had no explicit steps and no tool calls (including
+      // conversational follow-ups from reasoning models that still emit a thought block)
+      // and older turns exist, do one bounded tail backfill so an earlier explicit checklist
+      // stays visible.
+      let sawFullHistory = !payload.hasOlder && payload.entries.length > 0;
+      let backfillSawLaterToolCall = false;
       if (
         !isAgentActiveStatus(state.agentStatus) &&
         (explicitOpen || !isAntigravityProvider(state.provider)) &&
         state.steps.length === 0 &&
+        !state.hadToolCall &&
         state.recentActions.length === 0 &&
-        !state.hadThinking &&
         payload.hasOlder
       ) {
         const backfill = await this.client.paseo.agents
@@ -1697,6 +1825,27 @@ export class WorkProgressStore {
           state.liveEventSeq === startLiveEventSeq &&
           backfill.entries.length > 0
         ) {
+          if (!backfill.hasOlder) {
+            sawFullHistory = true;
+          }
+          if (savedPriorSeed) {
+            const seedEndMs = Math.max(
+              savedPriorSeed.stepsEndedAtMs ?? 0,
+              savedPriorSeed.turnEndedAtMs ?? 0,
+            );
+            if (seedEndMs > 0) {
+              for (const entry of backfill.entries) {
+                if (
+                  entry.item.type === "tool_call" &&
+                  !isProgressToolName(entry.item.name) &&
+                  parseIsoMs(entry.timestamp, 0) > seedEndMs + 1_000
+                ) {
+                  backfillSawLaterToolCall = true;
+                  break;
+                }
+              }
+            }
+          }
           this.replayEntries(state, backfill.entries);
         }
       }
@@ -1704,9 +1853,13 @@ export class WorkProgressStore {
         savedPriorSeed &&
         !isAgentActiveStatus(state.agentStatus) &&
         state.steps.length === 0 &&
+        !state.hadToolCall &&
         state.recentActions.length === 0 &&
-        !state.hadThinking
+        !backfillSawLaterToolCall &&
+        !sawFullHistory
       ) {
+        const latestFailed =
+          state.agentStatus === "error" || state.lastTurnOutcome === "failed";
         state.source = savedPriorSeed.source;
         state.steps = savedPriorSeed.steps;
         state.planNote = savedPriorSeed.planNote;
@@ -1714,7 +1867,7 @@ export class WorkProgressStore {
         state.turnEndedAtMs = savedPriorSeed.turnEndedAtMs;
         state.stepsStartedAtMs = savedPriorSeed.stepsStartedAtMs;
         state.stepsEndedAtMs = savedPriorSeed.stepsEndedAtMs;
-        state.lastTurnOutcome = savedPriorSeed.lastTurnOutcome;
+        state.lastTurnOutcome = latestFailed ? "failed" : savedPriorSeed.lastTurnOutcome;
       }
       state.hydrated = true;
       state.seededFromCache = false;
@@ -1722,6 +1875,12 @@ export class WorkProgressStore {
       state.seededMilestoneScore = 0;
       state.seededHasReplace = false;
       state.lastTouchedAtMs = Date.now();
+      if (!isAgentActiveStatus(state.agentStatus) && state.steps.length > 0) {
+        state.cachedAgentUpdatedAtMs = Math.max(
+          state.cachedAgentUpdatedAtMs ?? 0,
+          state.lastUpdatedAtMs,
+        );
+      }
       this.rebuildSnapshot(state);
       this.emitAgent(state);
       this.syncTicker();
@@ -1818,6 +1977,7 @@ export class WorkProgressStore {
     state.lastStepCompletedAtMs = null;
     state.hadThinking = false;
     state.hadResponse = false;
+    state.hadToolCall = false;
     state.thinkingStartedAtMs = null;
     state.responseStartedAtMs = null;
     state.phaseStartedAtMs = null;
@@ -1849,14 +2009,20 @@ export class WorkProgressStore {
       this.applyTimelineItem(state, entry.item, ts, entry.turnId, true);
     }
 
-    // If the latest finished turn had no explicit steps, no tool calls, and no reasoning block
-    // (e.g. a quick follow-up reply), preserve the most recent turn's explicit checklist finalized
-    // with that owner turn's own end timestamp and outcome.
+    // If the latest finished turn had no explicit steps and no tool calls (e.g. a pure
+    // conversational follow-up reply, even when a reasoning model emits a thinking block),
+    // preserve the most recent turn's explicit checklist finalized with that owner turn's
+    // own timestamps and outcome. If no earlier checklist exists, fall through to auto stages.
     let preservedEarlierSteps = false;
+    let preservedOwnerRange: {
+      startedAtMs: number | null;
+      endedAtMs: number;
+      outcome: TurnOutcome;
+    } | null = null;
     if (
       state.steps.length === 0 &&
+      !state.hadToolCall &&
       state.recentActions.length === 0 &&
-      !state.hadThinking &&
       !isActive &&
       turnStartIndex > 0
     ) {
@@ -1910,6 +2076,10 @@ export class WorkProgressStore {
 
         if (state.steps.length > 0) {
           preservedEarlierSteps = true;
+          const hasFullOwnerStart = entries[ownerTurnStart]?.item.type === "user_message";
+          const ownerStartTs = hasFullOwnerStart
+            ? parseIsoMs(entries[ownerTurnStart]?.timestamp, state.stepsStartedAtMs ?? Date.now())
+            : null;
           const ownerEndTs = parseIsoMs(
             entries[ownerTurnEnd]?.timestamp ?? entries[lastStepIdx]?.timestamp,
             state.stepsStartedAtMs ?? Date.now(),
@@ -1923,20 +2093,38 @@ export class WorkProgressStore {
           if (state.stepsEndedAtMs === null) {
             state.stepsEndedAtMs = ownerEndTs;
           }
+          preservedOwnerRange = {
+            startedAtMs: ownerStartTs,
+            endedAtMs: ownerEndTs,
+            outcome: ownerOutcome,
+          };
         }
       }
     }
 
     if (!isActive) {
-      const outcome: TurnOutcome =
-        state.agentStatus === "error" || endedWithError
-          ? "failed"
+      const latestTurnFailed = state.agentStatus === "error" || endedWithError;
+      const outcome: TurnOutcome = latestTurnFailed
+        ? "failed"
+        : preservedOwnerRange
+          ? preservedOwnerRange.outcome
           : endedWithCanceled
             ? "canceled"
             : "completed";
-      this.finalizeRunningState(state, lastTs, outcome, {
+      this.finalizeRunningState(state, preservedOwnerRange?.endedAtMs ?? lastTs, outcome, {
         reconcileSteps: !preservedEarlierSteps,
+        recordCache: false,
       });
+      if (preservedOwnerRange) {
+        state.turnStartedAtMs = preservedOwnerRange.startedAtMs;
+        state.turnEndedAtMs = preservedOwnerRange.endedAtMs;
+      }
+      state.lastUpdatedAtMs = Math.max(state.lastUpdatedAtMs, lastTs);
+      state.cachedAgentUpdatedAtMs = Math.max(
+        state.cachedAgentUpdatedAtMs ?? 0,
+        state.lastUpdatedAtMs,
+        lastTs,
+      );
     }
   }
 
@@ -2052,12 +2240,14 @@ export class WorkProgressStore {
     state.turnEndedAtMs = null;
     state.hadThinking = false;
     state.hadResponse = false;
+    state.hadToolCall = false;
     state.thinkingStartedAtMs = null;
     state.responseStartedAtMs = null;
     state.phaseStartedAtMs = startedAtMs;
     state.recentActions = [];
     state.frozenActionCallIds.clear();
     state.seededFromCache = false;
+    state.cachedAgentUpdatedAtMs = null;
     state.seededMilestoneTsMs = null;
     state.seededMilestoneScore = 0;
     state.seededHasReplace = false;
@@ -2103,7 +2293,7 @@ export class WorkProgressStore {
     state: InternalAgentState,
     endedAtMs: number,
     outcome: TurnOutcome,
-    options?: { reconcileSteps?: boolean },
+    options?: { reconcileSteps?: boolean; recordCache?: boolean },
   ): void {
     state.turnEndedAtMs = endedAtMs;
     state.currentPhase = "idle";
@@ -2136,9 +2326,10 @@ export class WorkProgressStore {
     if (options?.reconcileSteps !== false) {
       this.reconcileStepsOnTurnEnd(state, endedAtMs, outcome);
     }
-    this.recordCachedProgress(state);
-
     state.lastUpdatedAtMs = Math.max(state.lastUpdatedAtMs, endedAtMs);
+    if (options?.recordCache !== false) {
+      this.recordCachedProgress(state, { preserveOnPureFollowUp: true });
+    }
   }
 
   private applyTimelineItem(
@@ -2240,6 +2431,9 @@ export class WorkProgressStore {
     }
 
     if (item.type === "tool_call") {
+      if (!isProgressToolName(item.name)) {
+        state.hadToolCall = true;
+      }
       const toolChanged = this.applyToolActivity(state, item, timestampMs);
       if (toolChanged || changed || isReplay || timestampMs - state.lastUpdatedAtMs >= STREAMING_TIMESTAMP_THROTTLE_MS) {
         state.lastUpdatedAtMs = Math.max(state.lastUpdatedAtMs, timestampMs);

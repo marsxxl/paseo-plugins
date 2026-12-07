@@ -64,6 +64,18 @@ export const tasksBoardSettings = defineSettings({
   schema: TasksBoardSettingsSchema,
 });
 
+const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function isSafeRecordKey(key: string): boolean {
+  return key.length > 0 && !FORBIDDEN_RECORD_KEYS.has(key);
+}
+
+export const SafeAgentIdSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((id) => isSafeRecordKey(id), "Invalid agent ID");
+
 export const ReadMarkEntrySchema = z.object({
   kind: z.enum(["read", "unread"]),
   activityAt: z.string(),
@@ -71,13 +83,15 @@ export const ReadMarkEntrySchema = z.object({
 });
 export type ReadMarkEntry = z.output<typeof ReadMarkEntrySchema>;
 
-export const ReadMarksMapSchema = z.record(z.string(), ReadMarkEntrySchema);
+export const ReadMarksMapSchema = z
+  .record(z.string(), ReadMarkEntrySchema)
+  .refine((map) => Object.keys(map).every((key) => isSafeRecordKey(key)), "Invalid mark key");
 export type ReadMarksMap = z.output<typeof ReadMarksMapSchema>;
 
 export const tasksStopAgentRpc = defineRpc({
   name: "tasks.stop-agent",
   input: z.object({
-    agentId: z.string().min(1).max(256),
+    agentId: SafeAgentIdSchema,
   }),
   output: z.object({
     ok: z.boolean(),
@@ -88,7 +102,7 @@ export const tasksStopAgentRpc = defineRpc({
 export const tasksUnarchiveAgentRpc = defineRpc({
   name: "tasks.unarchive-agent",
   input: z.object({
-    agentId: z.string().min(1).max(256),
+    agentId: SafeAgentIdSchema,
   }),
   output: z.object({
     ok: z.boolean(),
@@ -107,7 +121,7 @@ export const tasksListMarksRpc = defineRpc({
 export const tasksSetMarkRpc = defineRpc({
   name: "tasks.set-mark",
   input: z.object({
-    agentId: z.string().min(1).max(256),
+    agentId: SafeAgentIdSchema,
     kind: z.enum(["read", "unread", "clear"]),
     activityAt: z.string().default(""),
   }),
@@ -138,7 +152,7 @@ export type AgentDetailOutput = z.output<typeof AgentDetailOutputSchema>;
 export const tasksAgentDetailRpc = defineRpc({
   name: "tasks.agent-detail",
   input: z.object({
-    agentId: z.string().min(1).max(256),
+    agentId: SafeAgentIdSchema,
     activityKey: z.string().default(""),
   }),
   output: AgentDetailOutputSchema,

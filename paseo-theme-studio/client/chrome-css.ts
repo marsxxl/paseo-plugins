@@ -16,6 +16,7 @@ export const TS_SURFACE_ATTR = "data-ts-surface";
 export const TS_EXPANDED_ATTR = "data-ts-expanded";
 export const TS_FOOTER_EXTRA_ATTR = "data-ts-footer-extra";
 export const TS_SCHEDULES_WRAP_ATTR = "data-ts-schedules-wrap";
+export const TS_HEADER_GIT_WRAP_ATTR = "data-ts-header-git-wrap";
 export const SLASH_GLIDE_MS = 140;
 
 const POP = '[data-testid="combobox-desktop-container"]';
@@ -28,7 +29,7 @@ const PICKER_ROW = '[data-combobox-option-index] > button';
 const PICKER = `${POP}[${TS_PICKER_ATTR}]:not([${TS_PICKER_ATTR}="models-native"]):not([${TS_PICKER_ATTR}="projects"]) ${PICKER_ROW}`;
 
 const SURFACE_EXCLUDE_SEL =
-  ':not([data-ts-ignore], [data-ts-ignore] *, [data-pfd-ignore], [data-pfd-ignore] *, [data-pfd-frame], [data-pfd-frame] *, [data-ptb-root], [data-ptb-root] *, #pfd-context-menu, #pms-floating-context-menu, #ptb-context-menu, #paseo-cindy-ui-context-menu, #paseo-cindy-ui-context-menu *, [data-cindy-model-popover="1"], [data-cindy-model-popover="1"] *)';
+  ':not([data-ts-ignore], [data-ts-ignore] *, [data-pfd-ignore], [data-pfd-ignore] *, [data-pfd-frame], [data-pfd-frame] *, [data-ptb-root], [data-ptb-root] *, #pfd-context-menu, #ptb-context-menu, #paseo-cindy-ui-context-menu, #paseo-cindy-ui-context-menu *, [data-cindy-model-popover="1"], [data-cindy-model-popover="1"] *)';
 export const SURFACE_SELECTOR =
   `:is([data-testid="combobox-desktop-container"], [data-menu-surface="true"], [data-ts-part="menu"], [data-ts-part="host-menu"], [role="menu"], [role="listbox"], [data-testid="command-center-panel"])${SURFACE_EXCLUDE_SEL}`;
 const IN_SURFACE = `[${TS_SURFACE_ATTR}]`;
@@ -1783,9 +1784,18 @@ const HIDE_SCHEDULES_NAV_CSS = `
 }
 `;
 
+const HIDE_HEADER_GIT_CSS = `
+/* Hide Paseo native workspace header Git split button (Commit / Push / Pull / PR) without touching the Changes panel menu. */
+:root[data-ts-hide-header-git="true"] :is([data-testid="changes-primary-cta"], [data-testid="changes-primary-cta-caret"]),
+:root[data-ts-hide-header-git="true"] [${TS_HEADER_GIT_WRAP_ATTR}] {
+  display: none !important;
+}
+`;
+
 /** Static root-attribute-gated rules with ultra-narrow rightmost selectors (mounted once, flipped in O(1)). */
 export const CHROME_ROOT_FLAGS_CSS = [
   POINTER_FOCUS_RING_CSS,
   MINIMAL_SIDEBAR_FOOTER_CSS,
   HIDE_SCHEDULES_NAV_CSS,
+  HIDE_HEADER_GIT_CSS,
 ].join("\n");

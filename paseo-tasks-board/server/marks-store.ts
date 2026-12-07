@@ -3,12 +3,47 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  isSafeRecordKey,
   ReadMarksMapSchema,
   TASKS_PLUGIN_ID,
   type ReadMarksMap,
 } from "../shared/contracts";
 
 const MAX_MARKS = 800;
+
+function createEmptyMarks(): ReadMarksMap {
+  return Object.create(null) as ReadMarksMap;
+}
+
+function cloneToNullProtoMarks(source: ReadMarksMap): ReadMarksMap {
+  const out = createEmptyMarks();
+  for (const key of Object.keys(source)) {
+    if (isSafeRecordKey(key) && Object.hasOwn(source, key)) {
+      out[key] = source[key];
+    }
+  }
+  return out;
+}
+
+function toPlainMarks(source: ReadMarksMap): ReadMarksMap {
+  const out: ReadMarksMap = {};
+  for (const key of Object.keys(source)) {
+    if (isSafeRecordKey(key) && Object.hasOwn(source, key)) {
+      Object.defineProperty(out, key, {
+        value: source[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return out;
+}
+
+function hasUnsafeOwnKeys(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.keys(value as Record<string, unknown>).some((key) => !isSafeRecordKey(key));
+}
 
 function resolveMarksFilePath(): string {
   const paseoHome = process.env.PASEO_HOME?.trim() || join(homedir(), ".paseo");
@@ -31,7 +66,7 @@ export interface SetMarkResult {
 
 export class MarksStore {
   private readonly filePath = resolveMarksFilePath();
-  private marks: ReadMarksMap = {};
+  private marks: ReadMarksMap = createEmptyMarks();
   private loadPromise: Promise<void> | null = null;
   private opChain: Promise<void> = Promise.resolve();
 
@@ -43,7 +78,7 @@ export class MarksStore {
           raw = await readFile(this.filePath, "utf8");
         } catch (err) {
           if (getErrorCode(err) === "ENOENT") {
-            this.marks = {};
+            this.marks = createEmptyMarks();
             return;
           }
           throw err;
@@ -54,18 +89,24 @@ export class MarksStore {
           parsedJson = JSON.parse(raw);
         } catch (parseErr) {
           await this.backupCorruptedFile(parseErr);
-          this.marks = {};
+          this.marks = createEmptyMarks();
+          return;
+        }
+
+        if (hasUnsafeOwnKeys(parsedJson)) {
+          await this.backupCorruptedFile(new Error("Unsafe key in marks.json"));
+          this.marks = createEmptyMarks();
           return;
         }
 
         const parsed = ReadMarksMapSchema.safeParse(parsedJson);
         if (!parsed.success) {
           await this.backupCorruptedFile(new Error("Corrupted marks.json schema"));
-          this.marks = {};
+          this.marks = createEmptyMarks();
           return;
         }
 
-        this.marks = parsed.data;
+        this.marks = cloneToNullProtoMarks(parsed.data);
       })().catch((err) => {
         // Clear loadPromise on failure so subsequent calls can retry instead of caching a rejected load.
         if (this.loadPromise === load) {
@@ -89,10 +130,14 @@ export class MarksStore {
   }
 
   private prune(): void {
-    const entries = Object.entries(this.marks);
+    const entries = Object.entries(this.marks).filter(([key]) => isSafeRecordKey(key));
     if (entries.length <= MAX_MARKS) return;
     entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-    this.marks = Object.fromEntries(entries.slice(0, MAX_MARKS));
+    const next = createEmptyMarks();
+    for (const [key, entry] of entries.slice(0, MAX_MARKS)) {
+      next[key] = entry;
+    }
+    this.marks = next;
   }
 
   private async persistNow(): Promise<void> {
@@ -111,7 +156,7 @@ export class MarksStore {
   async list(): Promise<ReadMarksMap> {
     await this.opChain;
     await this.ensureLoaded();
-    return { ...this.marks };
+    return toPlainMarks(this.marks);
   }
 
   setMark(
@@ -119,18 +164,25 @@ export class MarksStore {
     kind: "read" | "unread" | "clear",
     activityAt: string,
   ): Promise<SetMarkResult> {
+    if (!isSafeRecordKey(agentId)) {
+      return Promise.resolve({
+        ok: false,
+        marks: toPlainMarks(this.marks),
+        error: "Invalid agent ID",
+      });
+    }
     const run = this.opChain.then(async (): Promise<SetMarkResult> => {
       try {
         await this.ensureLoaded();
       } catch (err) {
         return {
           ok: false,
-          marks: { ...this.marks },
+          marks: toPlainMarks(this.marks),
           error: err instanceof Error ? err.message : String(err),
         };
       }
 
-      const prevMarks: ReadMarksMap = { ...this.marks };
+      const prevMarks = cloneToNullProtoMarks(this.marks);
       if (kind === "clear") {
         delete this.marks[agentId];
       } else {
@@ -144,13 +196,13 @@ export class MarksStore {
 
       try {
         await this.persistNow();
-        return { ok: true, marks: { ...this.marks }, error: null };
+        return { ok: true, marks: toPlainMarks(this.marks), error: null };
       } catch (err) {
         // Roll back in-memory state when disk persistence fails so memory matches disk.
         this.marks = prevMarks;
         return {
           ok: false,
-          marks: { ...this.marks },
+          marks: toPlainMarks(this.marks),
           error: err instanceof Error ? err.message : String(err),
         };
       }

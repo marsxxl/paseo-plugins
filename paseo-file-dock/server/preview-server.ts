@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createReadStream, promises as fs } from "node:fs";
+import { createReadStream, promises as fs, realpathSync } from "node:fs";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -64,10 +64,20 @@ const SENSITIVE_EXACT_SEGMENTS = new Set([
   ".ssh",
   ".gnupg",
   ".aws",
+  ".zshrc",
+  ".bashrc",
+  ".bash_profile",
+  ".zprofile",
+  ".gitconfig",
   ".npmrc",
   ".pypirc",
   ".netrc",
+  ".mcp.json",
   ".ds_store",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "credentials.json",
 ]);
 
 const SENSITIVE_DIR_SEGMENTS = new Set([".git", ".ssh", ".gnupg", ".aws"]);
@@ -81,6 +91,7 @@ function isSensitivePathSegment(segment: string): boolean {
     lower.endsWith(".env") ||
     lower.startsWith("id_rsa") ||
     lower.startsWith("id_ed25519") ||
+    lower.startsWith("id_ecdsa") ||
     lower.endsWith(".pem") ||
     lower.endsWith(".key") ||
     lower.endsWith(".p12") ||
@@ -102,17 +113,29 @@ function hasSensitiveDirectorySegment(realDir: string): boolean {
     .some((seg) => SENSITIVE_DIR_SEGMENTS.has(seg.toLowerCase()));
 }
 
+function resolveRealPathOrFallback(dirPath: string): string {
+  try {
+    return realpathSync(dirPath);
+  } catch {
+    return path.resolve(dirPath);
+  }
+}
+
 function isUnsafeDirectoryRoot(realDir: string): boolean {
   const normalized = path.resolve(realDir);
   // Filesystem root (e.g. "/", "C:\\")
   if (path.dirname(normalized) === normalized) return true;
   const home = path.resolve(os.homedir());
+  const realHome = resolveRealPathOrFallback(home);
   const tmp = path.resolve(os.tmpdir());
+  const realTmp = resolveRealPathOrFallback(tmp);
   const lower = normalized.toLowerCase();
   const unsafeExact = new Set(
     [
       home,
+      realHome,
       tmp,
+      realTmp,
       "/users",
       "/home",
       "/etc",
@@ -128,21 +151,24 @@ function isUnsafeDirectoryRoot(realDir: string): boolean {
   );
   if (unsafeExact.has(lower)) return true;
   // Never expose credential / dot-config roots as directory-wide origins.
-  const sensitiveHomeDirs = [
-    path.join(home, ".gemini"),
-    path.join(home, ".claude"),
-    path.join(home, ".codex"),
-    path.join(home, ".ssh"),
-    path.join(home, ".aws"),
-    path.join(home, ".kube"),
-    path.join(home, ".docker"),
-    path.join(home, ".gnupg"),
-    path.join(home, ".config"),
-    path.join(home, ".paseo"),
-    path.join(home, "Library"),
+  const homeRoots = realHome.toLowerCase() === home.toLowerCase() ? [home] : [home, realHome];
+  const sensitiveRelDirs = [
+    ".gemini",
+    ".claude",
+    ".codex",
+    ".ssh",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".gnupg",
+    ".config",
+    ".paseo",
+    "Library",
   ];
-  for (const sensitive of sensitiveHomeDirs) {
-    if (isPathInside(sensitive, normalized)) return true;
+  for (const baseHome of homeRoots) {
+    for (const rel of sensitiveRelDirs) {
+      if (isPathInside(path.join(baseHome, rel), normalized)) return true;
+    }
   }
   return false;
 }

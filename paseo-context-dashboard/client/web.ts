@@ -96,7 +96,8 @@ export function readCachedPillSummaries(): Map<string, CachedPillSummary> {
       ]);
     }
     valid.sort((a, b) => b[1].savedAtMs - a[1].savedAtMs);
-    for (const [agentId, entry] of valid.slice(0, MAX_CACHED_PILL_SUMMARIES)) {
+    // Insert oldest-first so Map iteration order matches LRU eviction (oldest key first).
+    for (const [agentId, entry] of valid.slice(0, MAX_CACHED_PILL_SUMMARIES).reverse()) {
       out.set(agentId, entry);
     }
   } catch {

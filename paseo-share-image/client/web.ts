@@ -547,7 +547,15 @@ function createTurnActionsElement(doc: WebDocument): WebElement {
   return wrapper;
 }
 
-const INJECTED_PLUGIN_ID_PREFIXES = ["pfd-", "pcn-", "psi-", "pms-"] as const;
+const INJECTED_PLUGIN_ID_PREFIXES = [
+  "pfd-",
+  "pcn-",
+  "psi-",
+  "ptb-",
+  "paseo-cindy-ui-",
+  "paseo-theme-studio-",
+  "pwp-",
+] as const;
 const INJECTED_PLUGIN_OVERLAY_ATTRS = new Set<string>([
   TURN_ACTIONS_ATTR,
   TURN_ACTION_BTN_ATTR,
@@ -566,7 +574,7 @@ const INJECTED_PLUGIN_OVERLAY_ATTRS = new Set<string>([
 /**
  * Matches only genuine plugin-injected overlay/toolbar/button containers so in-place
  * decorators stamped onto native message elements (`data-pfd-chip`, `data-pfd-path`,
- * `data-pfd-source`, `data-pfd-copied`, `data-pcn-flash`, `data-ts-part`, `data-pms-glow`)
+ * `data-pfd-source`, `data-pfd-copied`, `data-pcn-flash`, `data-ts-part`)
  * never get stripped during text extraction or blind the MutationObserver.
  */
 function isInjectedPluginOverlayElement(node: WebNode): boolean {
@@ -728,9 +736,14 @@ function resolveAgentIdForChatScroll(
         if (id) return id;
       }
     } else if (selectedTabs.length > 1) {
-      // Split-pane workspace: choose the selected agent tab horizontally aligned with this chat scroll
+      // Split-pane workspace: choose the selected agent tab aligned with this chat scroll
+      // on both X (side-by-side splits) and Y (top/bottom stacked splits).
       let bestId: string | null = null;
-      let bestDist = Number.POSITIVE_INFINITY;
+      let bestTier = Number.POSITIVE_INFINITY;
+      let bestPrimary = Number.POSITIVE_INFINITY;
+      let bestSecondary = Number.POSITIVE_INFINITY;
+      const scrollCenterX = (scrollRect.left + scrollRect.right) / 2;
+      const scrollCenterY = (scrollRect.top + scrollRect.bottom) / 2;
       for (const tab of selectedTabs) {
         const testId = tab.getAttribute("data-testid") ?? "";
         if (!testId.startsWith(AGENT_TAB_PREFIX)) continue;
@@ -738,12 +751,52 @@ function resolveAgentIdForChatScroll(
         if (!id) continue;
         const r = tab.getBoundingClientRect();
         const centerX = (r.left + r.right) / 2;
+        const centerY = (r.top + r.bottom) / 2;
         const insideX = centerX >= scrollRect.left - 24 && centerX <= scrollRect.right + 24;
-        const dist = insideX
+        const dx = insideX
           ? Math.abs(r.left - scrollRect.left)
-          : 100_000 + Math.abs(centerX - (scrollRect.left + scrollRect.right) / 2);
-        if (dist < bestDist) {
-          bestDist = dist;
+          : Math.abs(centerX - scrollCenterX);
+        const yOverlap = r.bottom > scrollRect.top && r.top < scrollRect.bottom;
+        const isBelowPane = r.top >= scrollRect.bottom - 8;
+
+        let tier: number;
+        let primary: number;
+        let secondary: number;
+        if (insideX && r.top <= scrollRect.top + 24 && !isBelowPane) {
+          // Tab header directly above (or overlapping top edge of) this pane.
+          tier = 0;
+          primary = Math.max(0, scrollRect.top - r.bottom);
+          secondary = dx;
+        } else if (insideX && yOverlap && !isBelowPane) {
+          // Tab inside the vertical bounds of this pane.
+          tier = 1;
+          primary = Math.abs(r.top - scrollRect.top);
+          secondary = dx;
+        } else if (insideX) {
+          // Horizontally aligned but strictly below this pane (belongs to a lower stacked pane).
+          tier = 2;
+          primary = Math.max(0, r.top - scrollRect.bottom);
+          secondary = dx;
+        } else if (yOverlap) {
+          // Side-rail tab overlapping vertically with this pane.
+          tier = 3;
+          primary = dx;
+          secondary = Math.abs(centerY - scrollCenterY);
+        } else {
+          // Different column and non-overlapping vertically.
+          tier = 4;
+          primary = dx;
+          secondary = Math.abs(centerY - scrollCenterY);
+        }
+
+        if (
+          tier < bestTier ||
+          (tier === bestTier && primary < bestPrimary) ||
+          (tier === bestTier && primary === bestPrimary && secondary < bestSecondary)
+        ) {
+          bestTier = tier;
+          bestPrimary = primary;
+          bestSecondary = secondary;
           bestId = id;
         }
       }
@@ -889,15 +942,26 @@ function extractStructuredElementText(root: WebElement): string {
   return parts.join("");
 }
 
-const TRAILING_CLOCK_RE =
-  /\s*(?:\b(?:today|yesterday)\b(?:\s+at\b|,)?|今天|昨天)?\s*(?:上午|下午)?\s*(\d{1,2}:\d{2})(?::\d{2})?(?:\s*[AP]M)?$/i;
+const TRAILING_CLOCK_BODY =
+  "(?:\\b(?:today|yesterday)\\b(?:\\s+at\\b|,)?|今天|昨天)?\\s*(?:上午|下午)?\\s*((?:[01]?\\d|2[0-3]):[0-5]\\d)(?::[0-5]\\d)?(?:\\s*[AP]M)?";
+const TRAILING_CLOCK_RE = new RegExp(
+  `(?:(?:\\r?\\n)+[ \\t]*|[ \\t]{2,}|[ \\t]*[·•|][ \\t]*)${TRAILING_CLOCK_BODY}[ \\t]*$`,
+  "i",
+);
 
 function extractUserPromptAndTime(raw: string): { text: string; timeHint: string | null } {
-  const collapsed = raw.replace(/\s+/g, " ").trim();
-  const timeMatch = collapsed.match(TRAILING_CLOCK_RE);
-  const timeHint = timeMatch?.[1] ?? null;
-  const cleaned = collapsed.replace(TRAILING_CLOCK_RE, "").trim();
-  return { text: cleaned, timeHint };
+  const trimmed = raw.trim();
+  if (!trimmed) return { text: "", timeHint: null };
+  // Only strip trailing timestamps cleanly separated from the prompt (own line, multi-space,
+  // or bullet/pipe separator) so inline times ("Meet at 14:30") and bare time prompts ("14:30") stay intact.
+  const timeMatch = trimmed.match(TRAILING_CLOCK_RE);
+  if (timeMatch) {
+    const cleaned = trimmed.slice(0, timeMatch.index).replace(/\s+/g, " ").trim();
+    if (cleaned) {
+      return { text: cleaned, timeHint: timeMatch[1] ?? null };
+    }
+  }
+  return { text: trimmed.replace(/\s+/g, " ").trim(), timeHint: null };
 }
 
 function cleanAssistantText(raw: string): string {
@@ -960,7 +1024,7 @@ function extractTurnTargetHint(chatScroll: WebElement, footer: WebElement): Turn
   const mountedFooterCount = completedFooters.length;
   const { isAtBottom, scrollRatio } = measureScrollState(chatScroll);
   const turnIndexFromEnd =
-    myIdx >= 0 && isAtBottom !== false ? mountedFooterCount - 1 - myIdx : null;
+    myIdx >= 0 && isAtBottom === true ? mountedFooterCount - 1 - myIdx : null;
 
   const allAssistantMsgs = Array.from(chatScroll.querySelectorAll(ASSISTANT_MSG_SELECTOR))
     .filter((el) => belongsDirectlyToChatScroll(el, chatScroll))
@@ -1101,6 +1165,19 @@ function findLowestCommonAncestorWithin(
   return null;
 }
 
+function isUnsafeActionContainer(el: WebElement | null): boolean {
+  if (!el) return true;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "BUTTON" || tag === "SVG" || tag === "A" || tag === "PATH") {
+    return true;
+  }
+  const role = (el.getAttribute("role") || "").toLowerCase();
+  if (role === "button" || role === "link") {
+    return true;
+  }
+  return Boolean(el.closest("button, svg, a"));
+}
+
 function resolveTurnFooterActionContainer(footer: WebElement): WebElement | null {
   const buttons = Array.from(footer.querySelectorAll("button"));
   const nativeButtons: WebElement[] = [];
@@ -1117,24 +1194,32 @@ function resolveTurnFooterActionContainer(footer: WebElement): WebElement | null
       nativeButtons[nativeButtons.length - 1],
       footer,
     );
-    if (lca && lca !== footer && lca.tagName.toUpperCase() !== "BUTTON") {
+    if (lca && lca !== footer && !isUnsafeActionContainer(lca)) {
       return lca;
     }
   } else if (nativeButtons.length === 1) {
     const only = nativeButtons[0];
     if (timingLabel) {
       const lca = findLowestCommonAncestorWithin(only, timingLabel, footer);
-      if (lca && lca !== footer && lca.tagName.toUpperCase() !== "BUTTON") {
+      if (lca && lca !== footer && !isUnsafeActionContainer(lca)) {
         return lca;
       }
     }
     const parent = only.parentElement;
-    if (parent && parent !== footer && parent.children.length > 0) {
+    if (parent && parent !== footer && parent.children.length > 0 && !isUnsafeActionContainer(parent)) {
       return parent;
     }
   }
 
-  return footer.firstElementChild?.firstElementChild ?? footer.firstElementChild;
+  const nested = footer.firstElementChild?.firstElementChild ?? null;
+  if (nested && !isUnsafeActionContainer(nested)) {
+    return nested;
+  }
+  const first = footer.firstElementChild ?? null;
+  if (first && !isUnsafeActionContainer(first)) {
+    return first;
+  }
+  return !isUnsafeActionContainer(footer) ? footer : null;
 }
 
 function injectIntoTurnFooter(

@@ -14,13 +14,19 @@ import type { deleteAgentRpc, deleteWorkspaceRpc } from "../shared/contracts";
  * - Every deletion executes strictly on explicit user click + confirmation, scoped to the local host.
  */
 
-// Disallow leading '-' so CLI flags such as "--all" can never pass validation.
-const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+// Disallow leading '-' (CLI flags like "--all") and require min length 4 to guard against
+// short prefix matching by `paseo agent delete` (exact ID is also verified against daemon state).
+const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{3,127}$/;
 const MAX_LIST_PAGES = 50;
 const PAGE_LIMIT = 200;
 const DELETE_TIMEOUT_MS = 15_000;
+const VERSION_TIMEOUT_MS = 3_000;
 const MAX_CLI_CONCURRENCY = 4;
 const MAX_CLI_QUEUE = 32;
+const TRUNCATED_LIST_ERROR =
+  "Agent list truncated after 10,000 entries; refusing partial permanent delete";
+const CLI_HOME_MISMATCH_ERROR =
+  "Paseo CLI reported agent not found, but it still exists in the connected daemon (check PASEO_HOME / --home)";
 
 interface CliCommand {
   readonly command: string;
@@ -48,6 +54,50 @@ function isSafeEntityId(id: string): boolean {
 
 function isNotFoundError(message: string): boolean {
   return /not found|no such agent|does not exist/i.test(message);
+}
+
+function isCliSpawnError(err: unknown, message: string): boolean {
+  const code =
+    err && typeof err === "object" && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : "";
+  if (
+    code === "ENOENT" ||
+    code === "EACCES" ||
+    code === "ENOTDIR" ||
+    code === "ENOEXEC" ||
+    code === "EISDIR"
+  ) {
+    return true;
+  }
+  return /\b(ENOENT|EACCES|ENOEXEC|ENOTDIR)\b|command not found|permission denied|spawn .* failed/i.test(
+    message,
+  );
+}
+
+function isUnknownCommandError(message: string): boolean {
+  return /unknown command|unrecognized (command|subcommand)/i.test(message);
+}
+
+function parseSemverString(raw: string): string | null {
+  const match = raw.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/);
+  return match?.[1] ?? null;
+}
+
+async function readCandidateCliVersion(candidatePath: string): Promise<string | null> {
+  const resolved = await realpath(candidatePath).catch(() => candidatePath);
+  const directPkgVer = await readPkgVersion(join(dirname(resolved), "..", "package.json"));
+  if (directPkgVer) return directPkgVer;
+
+  try {
+    const res = await execCommand(candidatePath, ["--version"], {
+      timeout: VERSION_TIMEOUT_MS,
+      env: buildCliEnv(),
+    });
+    return parseSemverString(res.stdout) ?? parseSemverString(res.stderr);
+  } catch {
+    return null;
+  }
 }
 
 async function withCliSlot<T>(fn: () => Promise<T>): Promise<T> {
@@ -147,40 +197,78 @@ async function resolveBundledHostCli(entryFile: string | undefined): Promise<Cli
 }
 
 async function locatePaseoCli(): Promise<CliCommand | null> {
+  const serverVer = process.argv[1] ? await findDaemonServerVersion(process.argv[1]) : null;
+
   for (const envCandidate of [process.env.PASEO_BIN?.trim(), process.env.PASEO_CLI?.trim()]) {
     if (envCandidate && (await isExecutableFile(envCandidate))) {
+      if (serverVer) {
+        const cliVer = await readCandidateCliVersion(envCandidate);
+        if (cliVer && cliVer !== serverVer) {
+          console.warn(
+            `[paseo-cindy-ui] CLI override ${envCandidate} version (${cliVer}) differs from daemon (${serverVer})`,
+          );
+        }
+      }
       return { command: envCandidate, args: [] };
     }
   }
 
+  const rawCandidates: string[] = [];
   const candidateNames =
     process.platform === "win32" ? ["paseo.exe", "paseo.cmd", "paseo.bat"] : ["paseo"];
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     const cleanDir = dir.trim().replace(/^"(.*)"$/, "$1");
     if (!cleanDir) continue;
     for (const binName of candidateNames) {
-      const candidate = join(cleanDir, binName);
-      if (await isExecutableFile(candidate)) {
-        return { command: candidate, args: [] };
-      }
+      rawCandidates.push(join(cleanDir, binName));
     }
   }
 
   if (process.platform !== "win32") {
-    const knownPaths = [
+    rawCandidates.push(
       join(homedir(), ".local", "bin", "paseo"),
       "/Applications/Paseo.app/Contents/Resources/bin/paseo",
       "/opt/homebrew/bin/paseo",
       "/usr/local/bin/paseo",
-    ];
-    for (const candidate of knownPaths) {
-      if (await isExecutableFile(candidate)) {
-        return { command: candidate, args: [] };
-      }
+    );
+  }
+
+  const seenRealPaths = new Set<string>();
+  let fallbackCandidate: { command: string; version: string | null } | null = null;
+
+  for (const candidate of rawCandidates) {
+    if (!(await isExecutableFile(candidate))) continue;
+    const real = await realpath(candidate).catch(() => candidate);
+    if (seenRealPaths.has(real)) continue;
+    seenRealPaths.add(real);
+
+    if (!serverVer) {
+      return { command: candidate, args: [] };
+    }
+    const cliVer = await readCandidateCliVersion(candidate);
+    if (cliVer === serverVer) {
+      return { command: candidate, args: [] };
+    }
+    if (!fallbackCandidate) {
+      fallbackCandidate = { command: candidate, version: cliVer };
     }
   }
 
-  return await resolveBundledHostCli(process.argv[1]);
+  const bundled = await resolveBundledHostCli(process.argv[1]);
+  if (bundled) {
+    return bundled;
+  }
+
+  if (fallbackCandidate) {
+    if (serverVer && fallbackCandidate.version && fallbackCandidate.version !== serverVer) {
+      console.warn(
+        `[paseo-cindy-ui] Paseo CLI ${fallbackCandidate.command} version (${fallbackCandidate.version}) differs from daemon (${serverVer}); using as fallback`,
+      );
+    }
+    return { command: fallbackCandidate.command, args: [] };
+  }
+
+  return null;
 }
 
 function getPaseoCli(): Promise<CliCommand | null> {
@@ -204,10 +292,17 @@ async function verifyLocalHost(
   paseo: ServerPaseoApi,
   hostId: string | undefined,
 ): Promise<string | null> {
-  if (!hostId) return null;
+  const normalizedHostId = hostId?.trim() ?? "";
+  if (!normalizedHostId) {
+    return "Local host verification required for permanent deletion";
+  }
   try {
     const hostDirectory = await paseo.hosts.list();
-    if (hostDirectory.self.serverId && hostDirectory.self.serverId !== hostId) {
+    const selfServerId = hostDirectory.self?.serverId?.trim() ?? "";
+    if (!selfServerId) {
+      return "Local host verification required for permanent deletion";
+    }
+    if (selfServerId !== normalizedHostId) {
       return "Cross-host permanent deletion is not supported";
     }
     return null;
@@ -224,6 +319,7 @@ async function listWorkspaceAgentIds(
 ): Promise<string[]> {
   const collected = new Set<string>();
   let cursor: string | undefined;
+  let truncated = false;
 
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     const res = await paseo.agents.list({
@@ -233,16 +329,27 @@ async function listWorkspaceAgentIds(
     });
 
     for (const entry of res.entries) {
-      if (entry.agent.workspaceId === workspaceId && entry.agent.id && isSafeEntityId(entry.agent.id)) {
+      if (entry.agent.workspaceId === workspaceId && entry.agent.id) {
+        if (!isSafeEntityId(entry.agent.id)) {
+          throw new Error(`Refusing permanent delete for invalid agent ID: ${entry.agent.id}`);
+        }
         collected.add(entry.agent.id);
       }
     }
 
     const nextCursor = res.pageInfo.nextCursor;
-    if (!res.pageInfo.hasMore || !nextCursor) {
+    if (!res.pageInfo.hasMore) {
+      break;
+    }
+    if (!nextCursor || page === MAX_LIST_PAGES - 1) {
+      truncated = true;
       break;
     }
     cursor = nextCursor;
+  }
+
+  if (truncated) {
+    throw new Error(TRUNCATED_LIST_ERROR);
   }
 
   return Array.from(collected);
@@ -252,9 +359,13 @@ async function inspectAgentArchivedState(
   paseo: ServerPaseoApi,
   agentId: string,
 ): Promise<"archived" | "active" | "missing"> {
+  let refreshError: unknown = null;
   try {
     const snap = await paseo.agents.ref(agentId).refresh();
     if (snap?.agent) {
+      if (snap.agent.id !== agentId) {
+        throw new Error(`Agent ID mismatch: expected ${agentId}, received ${snap.agent.id}`);
+      }
       return snap.agent.archivedAt ? "archived" : "active";
     }
   } catch (err) {
@@ -262,10 +373,12 @@ async function inspectAgentArchivedState(
     if (isNotFoundError(msg)) {
       return "missing";
     }
+    refreshError = err;
   }
 
-  // Fallback scan in case refresh() returned null for an archived session.
+  // Fallback scan in case refresh() returned null (e.g. archived session).
   let cursor: string | undefined;
+  let truncated = false;
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     const res = await paseo.agents.list({
       includeBackground: true,
@@ -278,16 +391,102 @@ async function inspectAgentArchivedState(
       }
     }
     const nextCursor = res.pageInfo.nextCursor;
-    if (!res.pageInfo.hasMore || !nextCursor) {
+    if (!res.pageInfo.hasMore) {
+      break;
+    }
+    if (!nextCursor || page === MAX_LIST_PAGES - 1) {
+      truncated = true;
       break;
     }
     cursor = nextCursor;
   }
 
+  if (truncated) {
+    throw new Error(TRUNCATED_LIST_ERROR);
+  }
+
+  if (refreshError !== null) {
+    throw refreshError instanceof Error ? refreshError : new Error(String(refreshError));
+  }
+
   return "missing";
 }
 
+async function verifyAgentExistsInConnectedDaemon(
+  paseo: ServerPaseoApi,
+  agentId: string,
+): Promise<{ state: "exists" | "missing" | "unknown"; error?: string }> {
+  try {
+    const state = await inspectAgentArchivedState(paseo, agentId);
+    return { state: state === "missing" ? "missing" : "exists" };
+  } catch (err) {
+    return { state: "unknown", error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function extractInspectedAgentId(stdout: string): string | null {
+  try {
+    const parsed = JSON.parse(stdout) as { id?: unknown; agent?: { id?: unknown } };
+    if (typeof parsed?.id === "string" && parsed.id.trim()) return parsed.id.trim();
+    if (typeof parsed?.agent?.id === "string" && parsed.agent.id.trim()) {
+      return parsed.agent.id.trim();
+    }
+  } catch {
+    // Ignore non-JSON preamble/output; exit code still verified lookup.
+  }
+  return null;
+}
+
+async function preflightWorkspaceCliHomeMatch(
+  paseo: ServerPaseoApi,
+  cli: CliCommand,
+  homeArgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+  agentList: readonly string[],
+): Promise<string | null> {
+  for (const agentId of agentList) {
+    try {
+      const res = await withCliSlot(() =>
+        execCommand(
+          cli.command,
+          [...cli.args, "agent", "inspect", ...homeArgs, "--json", "--", agentId],
+          { timeout: DELETE_TIMEOUT_MS, env },
+        ),
+      );
+      const inspectedId = extractInspectedAgentId(res.stdout);
+      if (inspectedId && inspectedId !== agentId) {
+        return `Paseo CLI resolved unexpected agent ID (${inspectedId} !== ${agentId}); refusing delete`;
+      }
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isCliSpawnError(err, msg)) {
+        cachedCliPromise = null;
+        return msg;
+      }
+      if (isUnknownCommandError(msg)) {
+        // Older CLI without `agent inspect`; fall back to post-delete verification.
+        return null;
+      }
+      if (isNotFoundError(msg)) {
+        const check = await verifyAgentExistsInConnectedDaemon(paseo, agentId);
+        if (check.state === "exists") {
+          return CLI_HOME_MISMATCH_ERROR;
+        }
+        if (check.state === "unknown") {
+          return `Paseo CLI reported agent not found, and daemon verification failed: ${check.error ?? msg}`;
+        }
+        // Agent genuinely disappeared concurrently; probe next agent if any.
+        continue;
+      }
+      return msg;
+    }
+  }
+  return null;
+}
+
 async function execDeleteAgent(
+  paseo: ServerPaseoApi,
   cli: CliCommand,
   homeArgs: readonly string[],
   env: NodeJS.ProcessEnv,
@@ -305,7 +504,21 @@ async function execDeleteAgent(
     return { deleted: true, error: null };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (isCliSpawnError(err, msg)) {
+      cachedCliPromise = null;
+      return { deleted: false, error: msg };
+    }
     if (isNotFoundError(msg)) {
+      const check = await verifyAgentExistsInConnectedDaemon(paseo, agentId);
+      if (check.state === "exists") {
+        return { deleted: false, error: CLI_HOME_MISMATCH_ERROR };
+      }
+      if (check.state === "unknown") {
+        return {
+          deleted: false,
+          error: `Paseo CLI reported agent not found, and daemon verification failed: ${check.error ?? msg}`,
+        };
+      }
       return { deleted: false, error: null };
     }
     return { deleted: false, error: msg };
@@ -354,8 +567,8 @@ async function runDeleteWorkspace(
     };
   }
 
-  // Verify CLI availability before archiving when there are sessions to hard-delete,
-  // so a missing CLI doesn't silently leave the workspace archived without deleting sessions.
+  // Verify CLI availability and PASEO_HOME parity BEFORE archiving when there are sessions
+  // to hard-delete, so a missing or mismatched CLI never leaves the workspace archived.
   const cli = agentList.length > 0 ? await getPaseoCli() : null;
   if (agentList.length > 0 && !cli) {
     return {
@@ -365,6 +578,27 @@ async function runDeleteWorkspace(
       error: "Paseo CLI is not available on this host",
       partialError: null,
     };
+  }
+
+  const homeArgs = getDaemonHomeArgs();
+  const env = buildCliEnv();
+  if (cli && agentList.length > 0) {
+    const preflightError = await preflightWorkspaceCliHomeMatch(
+      paseo,
+      cli,
+      homeArgs,
+      env,
+      agentList,
+    );
+    if (preflightError) {
+      return {
+        ok: false,
+        deletedAgentCount: 0,
+        archivedWorkspace: false,
+        error: preflightError,
+        partialError: null,
+      };
+    }
   }
 
   // Archive the workspace BEFORE hard-deleting its agents so a failed archive
@@ -402,8 +636,6 @@ async function runDeleteWorkspace(
     };
   }
 
-  const homeArgs = getDaemonHomeArgs();
-  const env = buildCliEnv();
   let deletedAgentCount = 0;
   const failures: string[] = [];
 
@@ -415,7 +647,7 @@ async function runDeleteWorkspace(
         const agentId = agentList[cursor];
         cursor += 1;
         if (!agentId) continue;
-        const result = await execDeleteAgent(cli, homeArgs, env, agentId);
+        const result = await execDeleteAgent(paseo, cli, homeArgs, env, agentId);
         if (result.error) {
           failures.push(`${agentId}: ${result.error}`);
         } else if (result.deleted) {
@@ -459,28 +691,28 @@ async function runDeleteAgent(
     return { ok: false, deletedAgentCount: 0, error: hostError };
   }
 
-  if (archivedOnly !== false) {
-    let state: "archived" | "active" | "missing";
-    try {
-      state = await inspectAgentArchivedState(paseo, agentId);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return {
-        ok: false,
-        deletedAgentCount: 0,
-        error: `Failed to verify archived state: ${msg}`,
-      };
-    }
-    if (state === "missing") {
-      return { ok: true, deletedAgentCount: 0, error: null };
-    }
-    if (state === "active") {
-      return {
-        ok: false,
-        deletedAgentCount: 0,
-        error: "Conversation is no longer archived",
-      };
-    }
+  // Always verify exact agent ID existence against the connected daemon before calling CLI,
+  // preventing `paseo agent delete` prefix matching even when `archivedOnly === false`.
+  let state: "archived" | "active" | "missing";
+  try {
+    state = await inspectAgentArchivedState(paseo, agentId);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      deletedAgentCount: 0,
+      error: `Failed to verify agent state: ${msg}`,
+    };
+  }
+  if (state === "missing") {
+    return { ok: true, deletedAgentCount: 0, error: null };
+  }
+  if (archivedOnly !== false && state === "active") {
+    return {
+      ok: false,
+      deletedAgentCount: 0,
+      error: "Conversation is no longer archived",
+    };
   }
 
   const cli = await getPaseoCli();
@@ -492,7 +724,7 @@ async function runDeleteAgent(
     };
   }
 
-  const result = await execDeleteAgent(cli, getDaemonHomeArgs(), buildCliEnv(), agentId);
+  const result = await execDeleteAgent(paseo, cli, getDaemonHomeArgs(), buildCliEnv(), agentId);
   if (result.error) {
     return { ok: false, deletedAgentCount: 0, error: result.error };
   }

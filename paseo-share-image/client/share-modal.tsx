@@ -623,7 +623,6 @@ function ShareModalBody({
   const conversationRef = useRef(conversation);
   conversationRef.current = conversation;
   const busyRef = useRef(false);
-  busyRef.current = copying || exporting;
   const loadGenRef = useRef(0);
 
   useEffect(() => {
@@ -1065,23 +1064,26 @@ function ShareModalBody({
 
   const handleCopyImage = useCallback(async () => {
     if (busyRef.current) return;
-    const payload = buildCurrentExportPayload();
-    if (!payload) return;
-
-    const seqAtClick = requestSeq;
-    const targetAgentAtClick = activeAgentIdRef.current;
-    const genAtClick = loadGenRef.current;
-
-    // Start browser clipboard write SYNCHRONOUSLY before any await or state update
-    // so Safari / Chrome / Electron / Windows preserve the click user-activation gesture.
-    const cachedBytes =
-      exportCacheRef.current?.key === payload.key ? exportCacheRef.current.bytes : null;
-    const webCopyPromise = isWebPlatform()
-      ? copyPngPromiseInBrowser(() => renderExportPngForPayload(payload), cachedBytes)
-      : null;
-
-    setCopying(true);
+    busyRef.current = true;
+    let startedState = false;
     try {
+      const payload = buildCurrentExportPayload();
+      if (!payload) return;
+
+      const seqAtClick = requestSeq;
+      const targetAgentAtClick = activeAgentIdRef.current;
+      const genAtClick = loadGenRef.current;
+
+      // Start browser clipboard write SYNCHRONOUSLY before any await or state update
+      // so Safari / Chrome / Electron / Windows preserve the click user-activation gesture.
+      const cachedBytes =
+        exportCacheRef.current?.key === payload.key ? exportCacheRef.current.bytes : null;
+      const webCopyPromise = isWebPlatform()
+        ? copyPngPromiseInBrowser(() => renderExportPngForPayload(payload), cachedBytes)
+        : null;
+
+      startedState = true;
+      setCopying(true);
       if (webCopyPromise) {
         const webRes = await webCopyPromise;
         if (webRes.renderError) {
@@ -1150,20 +1152,24 @@ function ShareModalBody({
         toast.error(err instanceof Error ? err.message : "复制图片失败");
       }
     } finally {
-      if (mountedRef.current) setCopying(false);
+      busyRef.current = false;
+      if (startedState && mountedRef.current) setCopying(false);
     }
   }, [buildCurrentExportPayload, renderExportPngForPayload, requestSeq, store, toast, onDone]);
 
   const handleExportPng = useCallback(async () => {
     if (busyRef.current) return;
-    const payload = buildCurrentExportPayload();
-    if (!payload) return;
-
-    const seqAtClick = requestSeq;
-    const targetAgentAtClick = activeAgentIdRef.current;
-    const genAtClick = loadGenRef.current;
-    setExporting(true);
+    busyRef.current = true;
+    let startedState = false;
     try {
+      const payload = buildCurrentExportPayload();
+      if (!payload) return;
+
+      const seqAtClick = requestSeq;
+      const targetAgentAtClick = activeAgentIdRef.current;
+      const genAtClick = loadGenRef.current;
+      startedState = true;
+      setExporting(true);
       const filename = makeSafeDownloadFilename(payload.titleForFile);
       if (isWebPlatform()) {
         const bytes = await renderExportPngForPayload(payload);
@@ -1224,7 +1230,8 @@ function ShareModalBody({
         toast.error(err instanceof Error ? err.message : "导出 PNG 失败");
       }
     } finally {
-      if (mountedRef.current) setExporting(false);
+      busyRef.current = false;
+      if (startedState && mountedRef.current) setExporting(false);
     }
   }, [buildCurrentExportPayload, renderExportPngForPayload, requestSeq, store, toast, onDone]);
 

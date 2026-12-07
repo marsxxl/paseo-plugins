@@ -1,5 +1,10 @@
-const CJK_CHAR_RE = /[\u4e00-\u9fff]/g;
+const HIRAGANA_KATAKANA_RE = /[\u3040-\u309f\u30a0-\u30ff\uff66-\uff9f]/g;
+const HANGUL_RE = /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/g;
+const CJK_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/g;
 const LATIN_CHAR_RE = /[A-Za-z]/g;
+const MYMEMORY_QUOTA_BANNER_RE = /^MYMEMORY WARNING\s*:/i;
+const MYMEMORY_ERROR_BANNER_RE =
+  /^(?:PLEASE SELECT TWO DISTINCT LANGUAGES|QUERY LENGTH LIMIT EXCEEDED|INVALID LANGUAGE PAIR|NO QUERY SPECIFIED|.+ IS AN INVALID (?:SOURCE|TARGET) LANGUAGE)/i;
 
 const MAX_CACHE_ENTRIES = 300;
 const FETCH_TIMEOUT_MS = 6000;
@@ -14,6 +19,7 @@ interface TranslationResult {
   readonly sourceLang: string;
   readonly targetLang: string;
   readonly provider?: string;
+  readonly truncated?: boolean;
   readonly error?: string;
 }
 
@@ -38,20 +44,66 @@ export function resetTranslatorState(): void {
   activeControllers.clear();
 }
 
+function detectSourceLang(text: string): "ja" | "ko" | "zh-CN" | "en" {
+  const kanaCount = (text.match(HIRAGANA_KATAKANA_RE) ?? []).length;
+  const hangulCount = (text.match(HANGUL_RE) ?? []).length;
+  const cjkCount = (text.match(CJK_CHAR_RE) ?? []).length;
+  const latinCount = (text.match(LATIN_CHAR_RE) ?? []).length;
+
+  const totalScript = kanaCount + hangulCount + cjkCount + latinCount;
+  if (kanaCount > 0 && (kanaCount >= 2 || (totalScript > 0 && kanaCount / totalScript >= 0.05))) {
+    return "ja";
+  }
+  if (
+    hangulCount > 0 &&
+    (hangulCount >= 2 || (totalScript > 0 && hangulCount / totalScript >= 0.15))
+  ) {
+    return "ko";
+  }
+  const totalCjkLatin = cjkCount + latinCount;
+  if (totalCjkLatin > 0 && cjkCount / totalCjkLatin >= 0.25) {
+    return "zh-CN";
+  }
+  return "en";
+}
+
 function detectTargetLang(text: string, requested: "auto" | "zh-CN" | "en"): {
   sourceLang: string;
   targetLang: "zh-CN" | "en";
 } {
-  if (requested === "zh-CN") return { sourceLang: "auto", targetLang: "zh-CN" };
-  if (requested === "en") return { sourceLang: "auto", targetLang: "en" };
-
-  const cjkCount = (text.match(CJK_CHAR_RE) ?? []).length;
-  const latinCount = (text.match(LATIN_CHAR_RE) ?? []).length;
-  const totalLetters = cjkCount + latinCount;
-  if (totalLetters > 0 && cjkCount / totalLetters >= 0.25) {
+  const detected = detectSourceLang(text);
+  if (requested === "zh-CN") {
+    return { sourceLang: detected === "zh-CN" ? "en" : detected, targetLang: "zh-CN" };
+  }
+  if (requested === "en") {
+    return { sourceLang: detected === "en" ? "zh-CN" : detected, targetLang: "en" };
+  }
+  if (detected === "zh-CN") {
     return { sourceLang: "zh-CN", targetLang: "en" };
   }
-  return { sourceLang: "auto", targetLang: "zh-CN" };
+  return { sourceLang: detected, targetLang: "zh-CN" };
+}
+
+function classifyMyMemoryBanner(
+  rawText: string,
+  quotaFinished?: boolean,
+): { isError: true; isQuota: boolean; message: string } | { isError: false } {
+  const trimmed = rawText.replace(/\s+/g, " ").trim();
+  if (quotaFinished === true || MYMEMORY_QUOTA_BANNER_RE.test(trimmed)) {
+    return {
+      isError: true,
+      isQuota: true,
+      message: "Translation quota limit reached. Please try again later.",
+    };
+  }
+  if (MYMEMORY_ERROR_BANNER_RE.test(trimmed)) {
+    return {
+      isError: true,
+      isQuota: false,
+      message: trimmed.slice(0, 160),
+    };
+  }
+  return { isError: false };
 }
 
 function setCached(key: string, value: TranslationResult): void {
@@ -170,21 +222,32 @@ async function translateViaMyMemory(
   text: string,
   sourceLang: string,
   targetLang: "zh-CN" | "en",
-): Promise<{ ok: true; text: string } | { ok: false }> {
-  if (Date.now() < myMemoryCooldownUntil) return { ok: false };
+): Promise<{ ok: true; text: string; truncated: boolean } | { ok: false; error?: string }> {
+  if (Date.now() < myMemoryCooldownUntil) {
+    return { ok: false, error: "Translation service is temporarily rate-limited. Please retry shortly." };
+  }
   // MyMemory expects concrete source language (not "auto")
   const sl = sourceLang === "auto" ? (targetLang === "zh-CN" ? "en" : "zh-CN") : sourceLang;
+  if (sl.toLowerCase() === targetLang.toLowerCase()) {
+    return { ok: false, error: "Source and target languages are identical." };
+  }
   // MyMemory enforces a ~500 UTF-8 byte query limit per request.
-  const chunks = splitTextByUtf8Bytes(text, MYMEMORY_MAX_UTF8_BYTES).slice(0, MYMEMORY_MAX_CHUNKS);
+  const allChunks = splitTextByUtf8Bytes(text, MYMEMORY_MAX_UTF8_BYTES);
+  const truncated = allChunks.length > MYMEMORY_MAX_CHUNKS;
+  const chunks = truncated ? allChunks.slice(0, MYMEMORY_MAX_CHUNKS) : allChunks;
   if (chunks.length === 0) return { ok: false };
 
   const out: string[] = new Array(chunks.length);
   const batchController = new AbortController();
   let nextIdx = 0;
   let failed = false;
+  let failureError: string | undefined;
 
-  const abortBatch = () => {
+  const abortBatch = (reason?: string) => {
     failed = true;
+    if (reason && !failureError) {
+      failureError = reason;
+    }
     if (!batchController.signal.aborted) {
       batchController.abort();
     }
@@ -207,18 +270,34 @@ async function translateViaMyMemory(
       }
       const data = fetched.data as {
         responseStatus?: number | string;
+        quotaFinished?: boolean;
+        responseDetails?: string;
         responseData?: { translatedText?: string };
       } | null;
       const statusNum = Number(data?.responseStatus);
-      if (!data || statusNum !== 200 || typeof data.responseData?.translatedText !== "string") {
+      const rawTranslated = data?.responseData?.translatedText;
+      if (!data || statusNum !== 200 || typeof rawTranslated !== "string") {
         // Only trip global cooldown on rate-limit / server errors, not bad-input rejections.
-        if (statusNum === 429 || statusNum >= 500) {
+        if (statusNum === 429 || statusNum >= 500 || data?.quotaFinished === true) {
           myMemoryCooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS;
         }
-        abortBatch();
+        abortBatch(
+          typeof data?.responseDetails === "string" && data.responseDetails.trim()
+            ? data.responseDetails.trim().slice(0, 160)
+            : undefined,
+        );
         return;
       }
-      out[idx] = normalizeTranslation(data.responseData.translatedText, targetLang);
+      // Guard against MyMemory HTTP 200 quota/warning text banners (never cache them!).
+      const banner = classifyMyMemoryBanner(rawTranslated, data.quotaFinished);
+      if (banner.isError) {
+        if (banner.isQuota) {
+          myMemoryCooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS;
+        }
+        abortBatch(banner.message);
+        return;
+      }
+      out[idx] = normalizeTranslation(rawTranslated, targetLang);
     }
   };
 
@@ -228,9 +307,9 @@ async function translateViaMyMemory(
   );
   await Promise.all(workers);
 
-  if (failed) return { ok: false };
+  if (failed) return { ok: false, ...(failureError ? { error: failureError } : {}) };
   const joined = out.join("\n").trim();
-  return joined ? { ok: true, text: joined } : { ok: false };
+  return joined ? { ok: true, text: joined, truncated } : { ok: false };
 }
 
 export async function translateSelectionText(input: {
@@ -249,7 +328,7 @@ export async function translateSelectionText(input: {
   }
 
   const { sourceLang, targetLang } = detectTargetLang(cleaned, input.targetLang ?? "auto");
-  const cacheKey = `${targetLang}::${cleaned}`;
+  const cacheKey = `${sourceLang}:${targetLang}::${cleaned}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
@@ -266,8 +345,10 @@ export async function translateSelectionText(input: {
         sourceLang: sourceLang === "auto" ? (targetLang === "zh-CN" ? "en" : "zh-CN") : sourceLang,
         targetLang,
         provider: "mymemory",
+        ...(myMem.truncated ? { truncated: true } : {}),
       };
-      if (gen === stateGeneration) {
+      // Never cache truncated partial translations as complete results.
+      if (gen === stateGeneration && !myMem.truncated) {
         setCached(cacheKey, res);
       }
       return res;
@@ -278,7 +359,8 @@ export async function translateSelectionText(input: {
       translated: "",
       sourceLang,
       targetLang,
-      error: "Translation service unavailable. Please check network and try again.",
+      error:
+        myMem.error || "Translation service unavailable. Please check network and try again.",
     };
   })();
 

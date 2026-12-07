@@ -31,7 +31,11 @@ export function createCindySettingsScreen(options: {
   return function CindySettingsScreen({ theme, layout }: PluginSurfaceProps) {
     const settingsState = useSettings(cindyUiSettings);
     const toast = useToast();
-    const patchSettings = useQueuedSettingsPatch(settingsState, (err) => toast.error(err));
+    const patchSettings = useQueuedSettingsPatch(
+      settingsState,
+      (err) => toast.error(err),
+      (pending, source) => store.handoffSettingsPatches(pending, source),
+    );
 
     const values: CindyUiSettings =
       settingsState.status === "ready" ? settingsState.values : store.getSettings();
@@ -41,6 +45,10 @@ export function createCindySettingsScreen(options: {
         store.ingestSettingsSnapshot(settingsState.values);
       }
     }, [settingsState]);
+
+    useEffect(() => {
+      return store.registerSettingsPatcher(patchSettings);
+    }, [patchSettings]);
 
     const locale = resolveLocale(values.language, hostLocale);
     const strings = getStrings(locale);

@@ -84,6 +84,12 @@ const TS_IGNORE = (
   Platform.OS === "web" ? { dataSet: { tsIgnore: "1", pfdIgnore: "1" } } : {}
 ) as Pick<ViewProps, never>;
 
+const ROW_TITLE_IDLE_WEB = (
+  Platform.OS === "web"
+    ? { dataSet: { tsIgnore: "1", pfdIgnore: "1", cindyRowTitle: "idle" } }
+    : {}
+) as Pick<ViewProps, never>;
+
 const SEARCH_DEBOUNCE_MS = 150;
 const MAX_PARSED_MS_CACHE = 2048;
 const parsedMsCache = new Map<string, number>();
@@ -855,10 +861,10 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
             styles.rowTitle,
             {
               color: isActive ? tokens.textEmphasis : tokens.textPrimary,
-              fontWeight: isActive ? "500" : "400",
+              fontWeight: isActive ? "600" : "500",
             },
           ]}
-          {...TS_IGNORE}
+          {...(isActive ? TS_IGNORE : ROW_TITLE_IDLE_WEB)}
         >
           {title}
         </Text>
@@ -1834,9 +1840,23 @@ export function createCindySidebarView(options: {
       },
       [toast],
     );
-    const saveSettingsPatch = useQueuedSettingsPatch(settingsState, handleSettingsError);
+    const saveSettingsPatch = useQueuedSettingsPatch(
+      settingsState,
+      handleSettingsError,
+      (pending, source) => store.handoffSettingsPatches(pending, source),
+    );
     const settings =
       settingsState.status === "ready" ? settingsState.values : store.getSettings();
+
+    useEffect(() => {
+      if (settingsState.status === "ready") {
+        store.ingestSettingsSnapshot(settingsState.values);
+      }
+    }, [settingsState]);
+
+    useEffect(() => {
+      return store.registerSettingsPatcher(saveSettingsPatch);
+    }, [saveSettingsPatch]);
     const providers = useSyncExternalStore(store.subscribeProviders, store.getProviders);
 
     const locale = resolveLocale(settings.language, hostLocale);
@@ -2387,9 +2407,28 @@ export function createCindySidebarView(options: {
         if (target.isArchived) {
           if (!target.agentId) return false;
           try {
+            let resolvedHostId = target.hostId.trim();
+            if (!resolvedHostId) {
+              resolvedHostId = localHostIdRef.current?.trim() ?? "";
+            }
+            if (!resolvedHostId) {
+              try {
+                const dir = await paseo.hosts.list();
+                if (dir.self.serverId) {
+                  resolvedHostId = dir.self.serverId.trim();
+                  localHostIdRef.current = resolvedHostId;
+                }
+              } catch {
+                // Handled below via fail-closed check.
+              }
+            }
+            if (!resolvedHostId) {
+              toast.error(strings.toastDeleteFailed);
+              return false;
+            }
             const result = await deleteAgent({
               agentId: target.agentId,
-              hostId: target.hostId || undefined,
+              hostId: resolvedHostId,
               archivedOnly: true,
             });
             if (!result.ok) {
@@ -2397,10 +2436,8 @@ export function createCindySidebarView(options: {
               return false;
             }
             setArchivedItems((prev) => prev.filter((item) => item.id !== target.agentId));
-            if (target.hostId) {
-              markNativeHistoryRowDeleted(target.hostId, target.agentId);
-            }
-            leaveAgentIfActive(target.agentId, target.hostId);
+            markNativeHistoryRowDeleted(resolvedHostId, target.agentId);
+            leaveAgentIfActive(target.agentId, resolvedHostId);
             toast.show(strings.toastDeleted, { variant: "success", durationMs: 1800 });
             return true;
           } catch (err) {
@@ -2411,10 +2448,15 @@ export function createCindySidebarView(options: {
         }
 
         if (!target.ref) return false;
+        const workspaceHostId = target.ref.hostId.trim();
+        if (!workspaceHostId) {
+          toast.error(strings.toastDeleteFailed);
+          return false;
+        }
         try {
           const result = await deleteWorkspace({
             workspaceId: target.ref.id,
-            hostId: target.ref.hostId,
+            hostId: workspaceHostId,
           });
           if (!result.ok) {
             if (result.archivedWorkspace && result.partialError) {
@@ -2459,6 +2501,7 @@ export function createCindySidebarView(options: {
         leaveAgentIfActive,
         leaveWorkspaceIfActive,
         loadArchived,
+        paseo,
         toast,
         strings,
       ],
@@ -2485,6 +2528,11 @@ export function createCindySidebarView(options: {
       ],
     );
 
+    const archivedItemIdSet = useMemo(
+      () => new Set(archivedItems.map((item) => item.id)),
+      [archivedItems],
+    );
+
     // Attach one lightweight delegated right-click listener for Paseo Desktop's native History screen.
     // Reads exact `data-testid="agent-row-${serverId}-${agentId}"` — zero MutationObserver, zero timers.
     const nativeHistoryCtxRef = useRef({
@@ -2492,23 +2540,53 @@ export function createCindySidebarView(options: {
       tokens,
       strings,
       menuCallbacks,
+      archivedItemIdSet,
     });
     nativeHistoryCtxRef.current = {
       hosts,
       tokens,
       strings,
       menuCallbacks,
+      archivedItemIdSet,
     };
 
     useEffect(() => {
       if (Platform.OS !== "web") return;
-      return attachCindyNativeHistoryContextMenu({
+      let cancelled = false;
+      if (!localHostIdRef.current) {
+        void paseo.hosts
+          .list()
+          .then((dir) => {
+            if (!cancelled && dir.self.serverId) {
+              localHostIdRef.current = dir.self.serverId;
+            }
+          })
+          .catch(() => {
+            // Keep null; shouldIntercept fails closed on multi-host setups until resolved.
+          });
+      }
+      const detach = attachCindyNativeHistoryContextMenu({
         getSidebarRoot: () => rootRef.current,
         sidebarFallbackId: rootDomId,
         getKnownHostIds: () => {
           const ids = nativeHistoryCtxRef.current.hosts.map((h) => h.serverId);
           if (localHostIdRef.current) ids.push(localHostIdRef.current);
           return ids;
+        },
+        shouldIntercept: (hit) => {
+          const localServerId = localHostIdRef.current;
+          if (localServerId) {
+            if (hit.hostId !== localServerId) return false;
+          } else {
+            const knownHosts = nativeHistoryCtxRef.current.hosts;
+            if (knownHosts.length !== 1 || knownHosts[0]?.serverId !== hit.hostId) {
+              return false;
+            }
+          }
+          return (
+            hit.hasArchivedBadgeHint ||
+            nativeHistoryCtxRef.current.archivedItemIdSet.has(hit.agentId)
+          );
         },
         resolveSpec: async (hit) => {
           let localServerId = localHostIdRef.current;
@@ -2523,48 +2601,45 @@ export function createCindySidebarView(options: {
               // Server RPC still enforces host ownership on delete.
             }
           }
-          const isLocal = !localServerId || hit.hostId === localServerId;
+          const isLocal = Boolean(localServerId) && hit.hostId === localServerId;
+          if (!isLocal) return null;
 
-          let isArchived = hit.hasArchivedBadgeHint;
+          let isArchived =
+            hit.hasArchivedBadgeHint ||
+            nativeHistoryCtxRef.current.archivedItemIdSet.has(hit.agentId);
           let directory: string | null = null;
           let workspaceId = "";
           let indicator = "idle";
           let modelLabel: string | null = null;
           let snapTitle = "";
 
-          if (isLocal) {
-            try {
-              const snap = await paseo.agents.ref(hit.agentId).refresh();
-              if (snap?.agent) {
-                isArchived = Boolean(snap.agent.archivedAt);
-                directory = snap.agent.cwd || null;
-                workspaceId = snap.agent.workspaceId ?? "";
-                snapTitle = (snap.agent.title ?? "").trim();
-                indicator =
-                  snap.agent.status === "running" || snap.agent.status === "initializing"
-                    ? "running"
-                    : (snap.agent.pendingPermissions?.length ?? 0) > 0
-                      ? "needs_input"
-                      : "idle";
-                const modelMeta = store.findModelInfo(snap.agent.provider, snap.agent.model);
-                modelLabel = compactModelDisplayName(snap.agent.model, modelMeta?.label) || null;
-              }
-            } catch {
-              // Keep DOM badge hint; server RPC verifies archivedAt authoritatively before deleting.
+          try {
+            const snap = await paseo.agents.ref(hit.agentId).refresh();
+            if (snap?.agent) {
+              isArchived = Boolean(snap.agent.archivedAt);
+              directory = snap.agent.cwd || null;
+              workspaceId = snap.agent.workspaceId ?? "";
+              snapTitle = (snap.agent.title ?? "").trim();
+              indicator =
+                snap.agent.status === "running" || snap.agent.status === "initializing"
+                  ? "running"
+                  : (snap.agent.pendingPermissions?.length ?? 0) > 0
+                    ? "needs_input"
+                    : "idle";
+              const modelMeta = store.findModelInfo(snap.agent.provider, snap.agent.model);
+              modelLabel = compactModelDisplayName(snap.agent.model, modelMeta?.label) || null;
             }
+          } catch {
+            // Keep DOM badge hint; server RPC verifies archivedAt authoritatively before deleting.
           }
+
+          if (!isArchived) return null;
 
           const latest = nativeHistoryCtxRef.current;
           const title =
             hit.workspaceTitle || hit.agentTitle || snapTitle || hit.projectName || hit.agentId;
-          const hostLabel =
-            !isLocal
-              ? latest.hosts.find((h) => h.serverId === hit.hostId)?.label || hit.hostId
-              : null;
           const projectDisplayName =
-            [hit.projectName || extractFolderName(directory), hostLabel]
-              .filter(Boolean)
-              .join(" · ") || title;
+            hit.projectName || extractFolderName(directory) || title;
 
           const target: CindyWorkspaceActionTarget = {
             ref: null,
@@ -2607,6 +2682,10 @@ export function createCindySidebarView(options: {
           };
         },
       });
+      return () => {
+        cancelled = true;
+        detach();
+      };
     }, [paseo, rootDomId, store]);
 
     const handleQuickArchive = useCallback(

@@ -40,6 +40,7 @@ import {
   applyBuiltinAppTheme,
   applyPluginAppTheme,
   canControlHostAppearance,
+  invalidateCachedThemeVars,
   readHostAppearance,
 } from "./web";
 
@@ -120,6 +121,7 @@ function StudioScreenBody({
     savedValues: ThemeStudioSettings;
   } | null>(null);
   const watchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleWaitersRef = useRef<Array<() => void>>([]);
   const [optimisticValues, setOptimisticValues] = useState<ThemeStudioSettings | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -409,6 +411,8 @@ function StudioScreenBody({
       postReloadSuccessRef.current = null;
       const dropped = queueRef.current.splice(0);
       for (const item of dropped) item.resolve(false);
+      const waiters = idleWaitersRef.current.splice(0);
+      for (const resolve of waiters) resolve();
     };
   }, []);
 
@@ -523,17 +527,57 @@ function StudioScreenBody({
     });
   };
 
+  useEffect(() => {
+    if (
+      !isSaving &&
+      phaseRef.current === "idle" &&
+      queueRef.current.length === 0 &&
+      !latestSettingsRef.current.saving &&
+      idleWaitersRef.current.length > 0
+    ) {
+      const waiters = idleWaitersRef.current.splice(0);
+      for (const resolve of waiters) resolve();
+    }
+  }, [isSaving, readyRevision, settingsState.saving]);
+
+  const drainPendingSaves = (timeoutMs = 2500): Promise<void> => {
+    if (
+      phaseRef.current === "idle" &&
+      queueRef.current.length === 0 &&
+      !latestSettingsRef.current.saving
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const idx = idleWaitersRef.current.indexOf(finish);
+        if (idx >= 0) idleWaitersRef.current.splice(idx, 1);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      idleWaitersRef.current.push(finish);
+    });
+  };
+
   const handleApplyPluginTheme = (item: ThemeLike) => {
     if (!canControlHostAppearance) {
       toast.show(strings.toastMobileThemeNote(item.name), { variant: "info", durationMs: 2800 });
       return;
     }
-    applyPluginAppTheme(themeCatalogId(item.id));
+    void drainPendingSaves().then(() => {
+      applyPluginAppTheme(themeCatalogId(item.id));
+    });
   };
 
   const handleApplyBuiltinTheme = (spec: PaseoBuiltinThemeSpec) => {
     if (!canControlHostAppearance) return;
-    applyBuiltinAppTheme(spec.id);
+    void drainPendingSaves().then(() => {
+      applyBuiltinAppTheme(spec.id);
+    });
   };
 
   const createCustomThemeFrom = async (
@@ -632,8 +676,11 @@ function StudioScreenBody({
       }),
       andApply,
     );
-    if (ok && andApply) {
-      handleApplyPluginTheme(stamped);
+    if (ok) {
+      invalidateCachedThemeVars(themeCatalogId(stamped.id));
+      if (andApply) {
+        handleApplyPluginTheme(stamped);
+      }
     }
     return ok;
   };
@@ -655,12 +702,15 @@ function StudioScreenBody({
       true,
     ).then((ok) => {
       if (ok) {
+        invalidateCachedThemeVars(themeCatalogId(id));
         if (selectedEditId === id) {
           setSelectedEditId(deleteRef.nextEditId);
         }
         toast.show(strings.toastDeleted, { variant: "info", durationMs: 1800 });
         if (wasActive) {
-          applyBuiltinAppTheme("auto");
+          void drainPendingSaves().then(() => {
+            applyBuiltinAppTheme("auto");
+          });
         }
       }
     });
@@ -1018,6 +1068,7 @@ function StudioScreenBody({
           onPatchSettings={async (updater) => {
             await persistSettings(updater);
           }}
+          onBeforeReload={drainPendingSaves}
         />
       ) : null}
 

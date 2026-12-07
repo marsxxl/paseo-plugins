@@ -78,6 +78,8 @@ export const PolishOptionsSchema = z.object({
   hideChipChevrons: z.boolean().default(true),
   /** Strip resting borders and heavy fills from workspace header buttons (reveal soft hover fill). */
   quietHeaderButtons: z.boolean().default(true),
+  /** Hide Paseo's native Commit / Git split action button in the top-right workspace header. */
+  hideHeaderGitButton: z.boolean().default(false),
   /** Keep only Add Project and Settings in the sidebar footer (hide Usage / Hosts / Help icons). */
   minimalSidebarFooter: z.boolean().default(true),
   /** Hide Paseo's built-in Schedules entry in the left sidebar navigation. */
@@ -245,9 +247,9 @@ export function buildStudioPolishCssSlices(
   let porcelainMaterial = "";
   if (polish.uiSurfaceSkin && activePluginThemeId === PORCELAIN_SKY_CATALOG_ID) {
     porcelainMaterial = `:root.pluginLight {
-  --colors-status-success: #12b886 !important;
-  --colors-status-warning: #d99b26 !important;
-  --colors-status-danger: #d95f59 !important;
+  --colors-status-success: #077a57 !important;
+  --colors-status-warning: #946200 !important;
+  --colors-status-danger: #c0392b !important;
   --ts-pop-shadow-light: 0 10px 26px rgba(24, 58, 108, 0.11), 0 1px 3px rgba(24, 58, 108, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --ts-pop-shadow-sm-light: 0 6px 18px rgba(24, 58, 108, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
@@ -264,6 +266,7 @@ export function buildStudioPolishCssSlices(
 }
 :root.pluginLight [data-testid="composer-fullscreen"] [data-ts-part="composer"] {
   background-color: transparent !important;
+  border-color: transparent !important;
   box-shadow: none !important;
 }
 :root.pluginLight [data-testid="user-message"] {
@@ -272,7 +275,7 @@ export function buildStudioPolishCssSlices(
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88);
 }
 :root.pluginLight ::selection {
-  background-color: rgba(47, 124, 246, 0.18);
+  background-color: rgba(28, 105, 219, 0.18);
   color: #111824;
 }`;
   } else if (polish.uiSurfaceSkin && activePluginThemeId === PORCELAIN_OBSIDIAN_CATALOG_ID) {
@@ -296,6 +299,7 @@ export function buildStudioPolishCssSlices(
 }
 :root.pluginDark [data-testid="composer-fullscreen"] [data-ts-part="composer"] {
   background-color: transparent !important;
+  border-color: transparent !important;
   box-shadow: none !important;
 }
 :root.pluginDark [data-testid="user-message"] {
@@ -342,7 +346,7 @@ export function buildStudioPolishCssSlices(
     : "";
 
   const boldSidebar = polish.boldSidebarText
-    ? `[data-ts-win="left"] [dir],
+    ? `[data-ts-win="left"] [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
 [data-testid="sidebar-nav-scroll"] [dir],
 [data-testid="sidebar-scroll-body"] [dir],
 [data-testid="sidebar-pinned-section"] [dir],
@@ -401,7 +405,7 @@ export function buildStudioPolishCssSlices(
 [data-ts-win="panel"] :is(input, textarea) {
   font-weight: 500 !important;
 }
-[data-ts-win="left"] [dir],
+[data-ts-win="left"] [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
 [data-testid="sidebar-nav-scroll"] [dir],
 [data-testid="sidebar-scroll-body"] [dir],
 [data-testid="sidebar-pinned-section"] [dir],

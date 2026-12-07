@@ -151,6 +151,7 @@ declare const MutationObserver:
 const WEB_BRIDGE_SINGLETON_KEY = Symbol.for("paseo.chat-navigator.web");
 const STYLE_TAG_ID = "pcn-chat-navigator-styles";
 const STICKY_BAR_ID = "pcn-sticky-prompt-bar";
+const FALLBACK_TOAST_ID = "pcn-fallback-toast";
 const CHAT_SCROLL_SELECTOR = '[data-testid="agent-chat-scroll"]';
 const USER_MSG_SELECTOR = '[data-testid="user-message"]';
 const DECK_SELECTOR = '[data-testid^="workspace-deck-entry-"]';
@@ -215,9 +216,22 @@ export interface StickyBarThemeColors {
   readonly accentForeground: string;
 }
 
+export interface OutlineTurnMatchHint {
+  readonly turnIndex: number;
+  readonly matchKey: string;
+  readonly timestamp?: string;
+}
+
+export interface OutlineSnapshotHint {
+  readonly totalTurns: number;
+  readonly hasOlder?: boolean;
+  readonly turns: readonly OutlineTurnMatchHint[];
+}
+
 export interface WebBridgeConfig {
   readonly stickyPromptEnabled: boolean;
   readonly outlinePanelOpen?: boolean;
+  readonly outlineSnapshot?: OutlineSnapshotHint;
   readonly strings: StickyBarStrings;
   readonly themeColors?: StickyBarThemeColors;
 }
@@ -315,17 +329,37 @@ function cleanUserPromptText(raw: string): string {
     .trim();
 }
 
+const IGNORED_PLUGIN_NODE_IDS = new Set([
+  FALLBACK_TOAST_ID,
+  "pfd-copy-toast",
+  "pfd-drop-badge",
+  "ptb-quick-toast",
+]);
+
+const IGNORED_PLUGIN_ATTRS = new Set([
+  "data-pcn-ignore",
+  "data-pcn-flash",
+  "data-pfd-ignore",
+  "data-psi-turn-actions",
+  "data-pms-glow",
+  "data-cindy-breathing",
+  "data-ts-rail",
+  "data-ts-tip",
+  "data-ts-default",
+  "data-ts-desc",
+  "data-ts-hint",
+  "data-ts-ghost",
+  "data-ts-loader-overlay",
+]);
+
 function hasIgnoredPluginAttr(node: WebNode): boolean {
+  if (node.id && IGNORED_PLUGIN_NODE_IDS.has(node.id)) {
+    return true;
+  }
   const attrs = node.attributes;
   if (!attrs) return false;
   for (let i = 0; i < attrs.length; i += 1) {
-    const name = attrs[i].name;
-    if (
-      name.startsWith("data-pfd-") ||
-      name === "data-pms-glow" ||
-      name.startsWith("data-ts-") ||
-      name === "data-pcn-flash"
-    ) {
+    if (IGNORED_PLUGIN_ATTRS.has(attrs[i].name)) {
       return true;
     }
   }
@@ -536,8 +570,86 @@ function ensureStylesInjected(doc: WebDocument): void {
   opacity: 1;
   background: rgba(128, 128, 128, 0.15);
 }
+#${FALLBACK_TOAST_ID} {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2147483000;
+  max-width: 360px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--colors-border, rgba(128, 128, 128, 0.35));
+  background-color: var(--colors-surface2, #27272a);
+  color: var(--colors-foreground, #ffffff);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 140ms ease-out, transform 140ms ease-out;
+}
+#${FALLBACK_TOAST_ID}[data-visible="1"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+#${FALLBACK_TOAST_ID}[data-variant="error"] {
+  border-color: var(--colors-status-danger, #ef4444);
+}
+#${FALLBACK_TOAST_ID}[data-variant="warning"] {
+  border-color: var(--colors-status-warning, #f59e0b);
+}
+#${FALLBACK_TOAST_ID}[data-variant="success"] {
+  border-color: var(--colors-status-success, #10b981);
+}
 `;
   host.appendChild(styleEl);
+}
+
+let fallbackToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearFallbackWebToast(doc?: WebDocument): void {
+  if (fallbackToastTimer !== null) {
+    clearTimeout(fallbackToastTimer);
+    fallbackToastTimer = null;
+  }
+  doc?.getElementById(FALLBACK_TOAST_ID)?.remove();
+}
+
+export function showFallbackWebToast(
+  message: string,
+  variant: "default" | "info" | "success" | "warning" | "error" = "info",
+): void {
+  const globals = getWebGlobals();
+  const body = globals?.doc.body;
+  if (!globals || !body) return;
+  const { doc } = globals;
+  ensureStylesInjected(doc);
+  let el = doc.getElementById(FALLBACK_TOAST_ID);
+  if (!el) {
+    el = doc.createElement("div");
+    el.id = FALLBACK_TOAST_ID;
+    el.setAttribute("data-pcn-ignore", "1");
+    el.setAttribute("data-pfd-ignore", "1");
+    el.setAttribute("data-ts-ignore", "1");
+    body.appendChild(el);
+  }
+  el.textContent = message;
+  el.setAttribute("data-variant", variant);
+  el.setAttribute("data-visible", "1");
+  if (fallbackToastTimer !== null) {
+    clearTimeout(fallbackToastTimer);
+  }
+  fallbackToastTimer = setTimeout(() => {
+    fallbackToastTimer = null;
+    const current = getWebGlobals()?.doc.getElementById(FALLBACK_TOAST_ID);
+    current?.setAttribute("data-visible", "0");
+  }, 2400);
 }
 
 const flashTimers = new Map<WebElement, ReturnType<typeof setTimeout>>();
@@ -599,10 +711,104 @@ function scrollMessageIntoView(
   flashElement(doc, msgEl, accentColor);
 }
 
+function doesPromptMatchElement(needle: string, elText: string): boolean {
+  if (!needle || !elText) return false;
+  if (needle.length < 3) {
+    return elText === needle;
+  }
+  if (elText.includes(needle)) return true;
+  const prefixSample = elText.slice(0, 48);
+  const boundaryChar = needle[prefixSample.length];
+  const exactPrefixWithBoundary =
+    prefixSample.length >= 16 &&
+    needle.startsWith(prefixSample) &&
+    (boundaryChar === undefined || /[\s.,!?;:()[\]{}"'，。！？；：]/.test(boundaryChar));
+  return (
+    (elText.length >= 24 &&
+      elText.length >= needle.length * 0.6 &&
+      needle.includes(prefixSample)) ||
+    exactPrefixWithBoundary
+  );
+}
+
+function extractDomClockMinutes(rawText: string): number | null {
+  const trimmed = rawText.replace(/\s+/g, " ").trim();
+  const match = trimmed.match(/(上午|下午)?\s*(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*([AP]M))?$/i);
+  if (!match) return null;
+  const cnPeriod = match[1];
+  let hour = Number.parseInt(match[2], 10);
+  const minute = Number.parseInt(match[3], 10);
+  const enPeriod = match[4]?.toUpperCase();
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || minute < 0 || minute > 59) {
+    return null;
+  }
+  if (enPeriod === "AM" || cnPeriod === "上午") {
+    if (hour === 12) hour = 0;
+  } else if (enPeriod === "PM" || cnPeriod === "下午") {
+    if (hour < 12) hour += 12;
+  }
+  if (hour < 0 || hour > 23) return null;
+  return hour * 60 + minute;
+}
+
+function parseIsoClockMinutes(iso?: string): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  return d.getHours() * 60 + d.getMinutes();
+}
+
+function matchMountedMessageToOutlineTurn(
+  rawDomText: string,
+  mountedIdx: number,
+  mountedCount: number,
+  outline: OutlineSnapshotHint,
+): number | null {
+  const elText = normalizeMatchKey(cleanUserPromptText(rawDomText));
+  const expectedTurn = outline.totalTurns - (mountedCount - 1 - mountedIdx);
+  if (elText) {
+    let bestTurn: number | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < outline.turns.length; i += 1) {
+      const hint = outline.turns[i];
+      if (!hint.matchKey) continue;
+      if (doesPromptMatchElement(hint.matchKey, elText)) {
+        const dist = Math.abs(hint.turnIndex - expectedTurn);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestTurn = hint.turnIndex;
+        }
+      }
+    }
+    if (bestTurn !== null) return bestTurn;
+  }
+
+  // Unique local clock match fallback for blank / attachment-only turns.
+  const domClock = extractDomClockMinutes(rawDomText);
+  if (domClock !== null && elText.length < 3) {
+    let matchedTurn: number | null = null;
+    let matchCount = 0;
+    for (let i = 0; i < outline.turns.length; i += 1) {
+      const hint = outline.turns[i];
+      if (parseIsoClockMinutes(hint.timestamp) === domClock) {
+        matchedTurn = hint.turnIndex;
+        matchCount += 1;
+        if (matchCount > 1) return null;
+      }
+    }
+    if (matchCount === 1) return matchedTurn;
+  }
+
+  return null;
+}
+
 export function scrollToTurnInChat(options: {
   turnIndex: number;
   totalTurns: number;
+  hasOlder?: boolean;
   promptText?: string;
+  turnTimestamp?: string;
   accentColor?: string;
 }): "scrolled" | "not_found" | "unsupported" {
   const globals = getWebGlobals();
@@ -616,54 +822,56 @@ export function scrollToTurnInChat(options: {
   if (userMessages.length === 0) return "not_found";
 
   let targetEl: WebElement | null = null;
+  const needle = options.promptText ? normalizeMatchKey(options.promptText).slice(0, 72) : "";
+  const expectedIdx =
+    options.totalTurns > 0
+      ? userMessages.length - 1 - (options.totalTurns - options.turnIndex)
+      : options.turnIndex - 1;
 
   // 1. Best match: match prompt text snippet against mounted DOM user-message elements
-  if (options.promptText) {
-    const needle = normalizeMatchKey(options.promptText).slice(0, 72);
-    if (needle.length >= 3) {
-      // If multiple turns share text, pick the one closest to the expected offset from tail
-      const expectedIdx =
-        options.totalTurns > 0
-          ? userMessages.length - 1 - (options.totalTurns - options.turnIndex)
-          : options.turnIndex - 1;
-      let bestDist = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < userMessages.length; i += 1) {
-        const elText = normalizeMatchKey(cleanUserPromptText(userMessages[i].textContent ?? ""));
-        if (!elText) continue;
-        const forwardMatch = elText.includes(needle);
-        const prefixSample = elText.slice(0, 48);
-        const boundaryChar = needle[prefixSample.length];
-        const exactPrefixWithBoundary =
-          prefixSample.length >= 16 &&
-          needle.startsWith(prefixSample) &&
-          (boundaryChar === undefined || /[\s.,!?;:()[\]{}"'，。！？；：]/.test(boundaryChar));
-        const reverseMatch =
-          (elText.length >= 24 &&
-            elText.length >= needle.length * 0.6 &&
-            needle.includes(prefixSample)) ||
-          exactPrefixWithBoundary;
-        if (forwardMatch || reverseMatch) {
-          const dist = Math.abs(i - expectedIdx);
-          if (dist < bestDist) {
-            bestDist = dist;
-            targetEl = userMessages[i];
-          }
+  if (needle.length >= 1) {
+    // If multiple turns share text, pick the one closest to the expected offset from tail
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < userMessages.length; i += 1) {
+      const elText = normalizeMatchKey(cleanUserPromptText(userMessages[i].textContent ?? ""));
+      if (!elText) continue;
+      if (doesPromptMatchElement(needle, elText)) {
+        const dist = Math.abs(i - expectedIdx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          targetEl = userMessages[i];
         }
       }
     }
   }
 
-  // 2. Fallback: offset from tail (handles partially loaded older history)
-  if (!targetEl && options.totalTurns > 0) {
-    const offsetFromTail = options.totalTurns - options.turnIndex;
-    const candidateIdx = userMessages.length - 1 - offsetFromTail;
-    if (candidateIdx >= 0 && candidateIdx < userMessages.length) {
-      targetEl = userMessages[candidateIdx];
+  // 2. Fallback: unique clock match for empty / very short (e.g. attachment-only) turns
+  if (!targetEl && needle.length < 3 && options.turnTimestamp) {
+    const targetClock = parseIsoClockMinutes(options.turnTimestamp);
+    if (targetClock !== null) {
+      let uniqueMatch: WebElement | null = null;
+      let matchCount = 0;
+      for (let i = 0; i < userMessages.length; i += 1) {
+        if (extractDomClockMinutes(userMessages[i].textContent ?? "") === targetClock) {
+          uniqueMatch = userMessages[i];
+          matchCount += 1;
+          if (matchCount > 1) break;
+        }
+      }
+      if (matchCount === 1 && uniqueMatch) {
+        targetEl = uniqueMatch;
+      }
     }
   }
 
-  // 3. Fallback: direct 1-based index
-  if (!targetEl) {
+  // 3. Exact 1:1 index fallback ONLY when all turns are confirmed mounted (not virtualized / unknown).
+  // Never blindly jump to an unrelated mounted DOM node when mountedCount !== totalTurns or totalTurns <= 0.
+  if (
+    !targetEl &&
+    options.totalTurns > 0 &&
+    !options.hasOlder &&
+    userMessages.length === options.totalTurns
+  ) {
     const directIdx = options.turnIndex - 1;
     if (directIdx >= 0 && directIdx < userMessages.length) {
       targetEl = userMessages[directIdx];
@@ -968,7 +1176,21 @@ export function installChatNavigatorWebBridge(
       }
     }
 
-    const activeTurnNumber = activeVisibleIdx + 1;
+    const outline = config.outlineSnapshot;
+    const isVirtualizedOrPartial = Boolean(
+      outline &&
+        outline.totalTurns > 0 &&
+        (userMessages.length !== outline.totalTurns || outline.hasOlder),
+    );
+    const activeTurnNumber: number | null =
+      isVirtualizedOrPartial && outline
+        ? matchMountedMessageToOutlineTurn(
+            userMessages[activeVisibleIdx].textContent ?? "",
+            activeVisibleIdx,
+            userMessages.length,
+            outline,
+          )
+        : activeVisibleIdx + 1;
     if (activeTurnNumber !== lastReportedTurn) {
       lastReportedTurn = activeTurnNumber;
       callbacks.onVisibleTurnChange?.(activeTurnNumber);
@@ -1035,7 +1257,19 @@ export function installChatNavigatorWebBridge(
     applyThemeAndStrings(chatScroll);
     currentStickyIdx = lastPassedIdx;
 
-    const nextBadge = `#${lastPassedIdx + 1}/${userMessages.length}`;
+    const matchedStickyTurn =
+      isVirtualizedOrPartial && outline
+        ? matchMountedMessageToOutlineTurn(
+            userMessages[lastPassedIdx].textContent ?? "",
+            lastPassedIdx,
+            userMessages.length,
+            outline,
+          )
+        : null;
+    const nextBadge =
+      matchedStickyTurn !== null && outline
+        ? `#${matchedStickyTurn}/${outline.totalTurns}`
+        : `#${lastPassedIdx + 1}/${userMessages.length}`;
     if (nextBadge !== lastBadge) {
       lastBadge = nextBadge;
       badgeEl.textContent = nextBadge;
@@ -1260,6 +1494,7 @@ export function installChatNavigatorWebBridge(
     clearInitDeferred();
     detachListeners();
     clearAllFlashTimers();
+    clearFallbackWebToast(doc);
     activeChatScroll = null;
     currentDomMessages = [];
     currentStickyIdx = -1;

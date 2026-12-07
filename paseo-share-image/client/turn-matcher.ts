@@ -80,36 +80,93 @@ function compactForFallback(norm: string): string {
   return norm.replace(COMPACT_STRIP_RE, "");
 }
 
-function snippetMatches(haystack: string, needle: string, minLen: number): boolean {
-  if (!haystack || !needle) return false;
-  if (haystack === needle) return true;
+type SnippetMatchStrength = 0 | 1 | 2 | 3;
+
+/**
+ * Ranks snippet match fidelity:
+ * - `3`: full containment (exact or compact)
+ * - `2`: both prefix and suffix probes matched in order (e.g. minor inline DOM difference in the middle)
+ * - `1`: only a single 48-char prefix OR suffix probe matched (weak fallback)
+ * - `0`: no match
+ * This keeps boilerplate headings/closings from scoring identically to full snippet matches.
+ */
+function snippetMatchStrength(
+  haystack: string,
+  needle: string,
+  minLen: number,
+): SnippetMatchStrength {
+  if (!haystack || !needle) return 0;
+  if (haystack === needle) return 3;
   if (needle.length >= minLen && haystack.includes(needle)) {
-    return true;
+    return 3;
   }
   if (haystack.length >= minLen && needle.includes(haystack)) {
-    return true;
-  }
-  // Handle partial prefix/suffix overlap when DOM includes minor chrome or truncation
-  const probeLen = Math.min(48, needle.length);
-  if (probeLen >= Math.max(minLen, 10)) {
-    const prefix = needle.slice(0, probeLen);
-    if (haystack.includes(prefix)) return true;
-    const suffix = needle.slice(-probeLen);
-    if (haystack.includes(suffix)) return true;
+    return 3;
   }
 
-  // Secondary compact check (ignores minor whitespace/punctuation differences between DOM & Markdown)
-  const compactNeedle = compactForFallback(needle);
-  if (compactNeedle.length >= Math.max(minLen + 6, 14)) {
-    const compactHay = compactForFallback(haystack);
-    if (compactHay.includes(compactNeedle)) return true;
-    const compactProbe = Math.min(36, compactNeedle.length);
-    if (compactProbe >= 14) {
-      if (compactHay.includes(compactNeedle.slice(0, compactProbe))) return true;
-      if (compactHay.includes(compactNeedle.slice(-compactProbe))) return true;
+  let best: SnippetMatchStrength = 0;
+
+  // Handle partial prefix/suffix overlap when DOM includes minor chrome or truncation.
+  const probeLen = Math.min(48, needle.length);
+  if (probeLen >= Math.max(minLen, 10) && needle.length > probeLen) {
+    const prefix = needle.slice(0, probeLen);
+    const suffix = needle.slice(-probeLen);
+    const prefixIdx = haystack.indexOf(prefix);
+    const suffixIdx = haystack.lastIndexOf(suffix);
+    if (prefixIdx !== -1 && suffixIdx >= prefixIdx) {
+      best = 2;
+    } else if (prefixIdx !== -1 || suffixIdx !== -1) {
+      best = 1;
     }
   }
-  return false;
+
+  // Secondary compact check (ignores minor whitespace/punctuation differences between DOM & Markdown).
+  const compactMin = Math.max(minLen + 6, 14);
+  const compactNeedle = compactForFallback(needle);
+  if (compactNeedle.length >= compactMin) {
+    const compactHay = compactForFallback(haystack);
+    if (
+      compactHay.includes(compactNeedle) ||
+      (compactHay.length >= compactMin && compactNeedle.includes(compactHay))
+    ) {
+      return 3;
+    }
+    const compactProbe = Math.min(36, compactNeedle.length);
+    if (compactProbe >= 14 && compactNeedle.length > compactProbe) {
+      const prefixIdx = compactHay.indexOf(compactNeedle.slice(0, compactProbe));
+      const suffixIdx = compactHay.lastIndexOf(compactNeedle.slice(-compactProbe));
+      if (prefixIdx !== -1 && suffixIdx >= prefixIdx && best < 2) {
+        best = 2;
+      } else if ((prefixIdx !== -1 || suffixIdx !== -1) && best < 1) {
+        best = 1;
+      }
+    }
+  }
+  return best;
+}
+
+function bestSnippetStrength(
+  primaryHaystack: string,
+  fallbackHaystack: string,
+  needle: string,
+  minLen: number,
+): SnippetMatchStrength {
+  const first = snippetMatchStrength(primaryHaystack, needle, minLen);
+  if (first === 3) return 3;
+  const second = snippetMatchStrength(fallbackHaystack, needle, minLen);
+  return second > first ? second : first;
+}
+
+function weightedSnippetScore(
+  strength: SnippetMatchStrength,
+  fullWeight: number,
+  dualEdgeWeight: number,
+  singleEdgeWeight: number,
+): number {
+  if (strength === 3) return fullWeight;
+  if (strength === 2) return dualEdgeWeight;
+  if (strength === 1) return singleEdgeWeight;
+  return 0;
 }
 
 function matchesClockHint(iso: string | undefined, hint: string): boolean {
@@ -271,8 +328,8 @@ export function resolveTargetTurnIndex(
     ? normalizeTextForMatch(target.nextTurnUserSnippet)
     : "";
 
-  // DOM turnIndexFromEnd is only trustworthy when the chat scroll container is near the bottom.
-  const canTrustEndOffset = target.isAtBottom !== false;
+  // DOM turnIndexFromEnd is only trustworthy when the chat scroll container is confirmed near the bottom.
+  const canTrustEndOffset = target.isAtBottom === true;
   const expectedFromEnd =
     canTrustEndOffset &&
     typeof target.turnIndexFromEnd === "number" &&
@@ -311,34 +368,38 @@ export function resolveTargetTurnIndex(
       let score = 0;
       let primaryMatch = false;
 
-      if (
-        normTail &&
-        (snippetMatches(cur.lastAssistantNorm, normTail, 6) ||
-          snippetMatches(cur.assistantNorm, normTail, 6))
-      ) {
-        score += 4;
-        primaryMatch = true;
+      if (normTail) {
+        const strength = bestSnippetStrength(cur.lastAssistantNorm, cur.assistantNorm, normTail, 6);
+        if (strength > 0) {
+          score += weightedSnippetScore(strength, 4, 3, 1);
+          primaryMatch = true;
+        }
       }
-      if (
-        normHead &&
-        (snippetMatches(cur.lastAssistantNorm, normHead, 6) ||
-          snippetMatches(cur.assistantNorm, normHead, 6))
-      ) {
-        score += 3;
-        primaryMatch = true;
+      if (normHead) {
+        const strength = bestSnippetStrength(cur.lastAssistantNorm, cur.assistantNorm, normHead, 6);
+        if (strength > 0) {
+          score += weightedSnippetScore(strength, 3, 2, 1);
+          primaryMatch = true;
+        }
       }
-      if (
-        normFirstHead &&
-        normFirstHead !== normHead &&
-        (snippetMatches(cur.firstAssistantNorm, normFirstHead, 6) ||
-          snippetMatches(cur.assistantNorm, normFirstHead, 6))
-      ) {
-        score += 2;
-        primaryMatch = true;
+      if (normFirstHead && normFirstHead !== normHead) {
+        const strength = bestSnippetStrength(
+          cur.firstAssistantNorm,
+          cur.assistantNorm,
+          normFirstHead,
+          6,
+        );
+        if (strength > 0) {
+          score += weightedSnippetScore(strength, 2, 1, 1);
+          primaryMatch = true;
+        }
       }
-      if (normUser && snippetMatches(cur.userNorm, normUser, 3)) {
-        score += 4;
-        primaryMatch = true;
+      if (normUser) {
+        const strength = snippetMatchStrength(cur.userNorm, normUser, 3);
+        if (strength > 0) {
+          score += weightedSnippetScore(strength, 4, 3, 1);
+          primaryMatch = true;
+        }
       }
 
       if (!primaryMatch) continue;
@@ -355,17 +416,24 @@ export function resolveTargetTurnIndex(
         if (i > 0) {
           const prev = preparedTurns[i - 1];
           let prevHit = false;
-          if (
-            normPrevAssistant &&
-            (snippetMatches(prev.lastAssistantNorm, normPrevAssistant, 6) ||
-              snippetMatches(prev.assistantNorm, normPrevAssistant, 6))
-          ) {
-            score += 3;
-            prevHit = true;
+          if (normPrevAssistant) {
+            const strength = bestSnippetStrength(
+              prev.lastAssistantNorm,
+              prev.assistantNorm,
+              normPrevAssistant,
+              6,
+            );
+            if (strength > 0) {
+              score += weightedSnippetScore(strength, 3, 2, 1);
+              prevHit = true;
+            }
           }
-          if (normPrevUser && snippetMatches(prev.userNorm, normPrevUser, 4)) {
-            score += 2;
-            prevHit = true;
+          if (normPrevUser) {
+            const strength = snippetMatchStrength(prev.userNorm, normPrevUser, 4);
+            if (strength > 0) {
+              score += weightedSnippetScore(strength, 2, 1, 1);
+              prevHit = true;
+            }
           }
           if (prevHit) neighborMatched = true;
           else neighborMismatch = true;
@@ -378,17 +446,24 @@ export function resolveTargetTurnIndex(
         if (i + 1 < preparedTurns.length) {
           const next = preparedTurns[i + 1];
           let nextHit = false;
-          if (
-            normNextAssistant &&
-            (snippetMatches(next.firstAssistantNorm, normNextAssistant, 6) ||
-              snippetMatches(next.assistantNorm, normNextAssistant, 6))
-          ) {
-            score += 3;
-            nextHit = true;
+          if (normNextAssistant) {
+            const strength = bestSnippetStrength(
+              next.firstAssistantNorm,
+              next.assistantNorm,
+              normNextAssistant,
+              6,
+            );
+            if (strength > 0) {
+              score += weightedSnippetScore(strength, 3, 2, 1);
+              nextHit = true;
+            }
           }
-          if (normNextUser && snippetMatches(next.userNorm, normNextUser, 4)) {
-            score += 2;
-            nextHit = true;
+          if (normNextUser) {
+            const strength = snippetMatchStrength(next.userNorm, normNextUser, 4);
+            if (strength > 0) {
+              score += weightedSnippetScore(strength, 2, 1, 1);
+              nextHit = true;
+            }
           }
           if (nextHit) neighborMatched = true;
           else neighborMismatch = true;

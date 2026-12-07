@@ -30,6 +30,7 @@ interface CachedTranscript {
   workspaceName: string;
   cwd?: string;
   messages: IndexedMessage[];
+  truncatedHead: boolean;
   approxBytes: number;
   lastAccessed: number;
 }
@@ -42,6 +43,8 @@ interface PaseoAgentLookup {
   provider: string;
   cwd: string;
   updatedAt: string;
+  primarySessionIds: ReadonlySet<string>;
+  hasSecondarySessions: boolean;
 }
 
 interface PaseoDirectoryIndex {
@@ -83,6 +86,8 @@ const LIVE_TIMELINE_TTL_MS = 25_000;
 const MAX_LIVE_CACHE_ENTRIES = 80;
 const MAX_LIVE_CACHE_BYTES = 10 * 1024 * 1024;
 const DISCOVERY_TTL_MS = 12_000;
+const PARTIAL_DISCOVERY_TTL_MS = 4_000;
+const DISCOVERY_DEADLINE_MS = 1_800;
 const STAT_CONCURRENCY = 16;
 const MAX_REGEX_LENGTH = 120;
 const MAX_REGEX_QUANTIFIERS = 6;
@@ -720,6 +725,18 @@ function computeDateShardUpperBoundMs(dateParts: readonly number[]): number | nu
 interface WalkFilesResult {
   files: Array<{ filePath: string; mtimeMs: number; size: number }>;
   partial: boolean;
+  capped: boolean;
+}
+
+interface DiscoveryOutcome {
+  files: DiscoveredFile[];
+  partial: boolean;
+  capped: boolean;
+}
+
+interface DiscoveryResult {
+  files: DiscoveredFile[];
+  truncated: boolean;
 }
 
 async function walkFiles(
@@ -744,6 +761,7 @@ async function walkFiles(
   let visitedFiles = 0;
   let visitedDirs = 0;
   let partial = false;
+  let capped = false;
 
   const isStopped = (): boolean => {
     if (options.isDisposed?.()) {
@@ -759,6 +777,7 @@ async function walkFiles(
 
   const foldFileEntry = (item: FileEntry) => {
     if (topFiles.length >= topK && item.mtimeMs <= minTopMtime) {
+      capped = true;
       return;
     }
     topFiles.push(item);
@@ -766,6 +785,7 @@ async function walkFiles(
       topFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
       topFiles.length = topK;
       minTopMtime = topFiles[topK - 1].mtimeMs;
+      capped = true;
     } else if (topFiles.length === topK) {
       topFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
       minTopMtime = topFiles[topK - 1].mtimeMs;
@@ -826,12 +846,11 @@ async function walkFiles(
   }
 
   async function visit(dir: string, depth: number, dateParts: readonly number[]): Promise<void> {
-    if (
-      isStopped() ||
-      depth > options.maxDepth ||
-      visitedFiles >= maxVisitedFiles ||
-      visitedDirs >= MAX_WALK_DIRS
-    ) {
+    if (isStopped() || depth > options.maxDepth) {
+      return;
+    }
+    if (visitedFiles >= maxVisitedFiles || visitedDirs >= MAX_WALK_DIRS) {
+      capped = true;
       return;
     }
     visitedDirs += 1;
@@ -851,7 +870,10 @@ async function walkFiles(
         if (entry.name === "node_modules" || entry.name === ".git") continue;
         childDirs.push({ name: entry.name, fullPath });
       } else if (entry.isFile() && options.accept(entry.name, fullPath)) {
-        if (visitedFiles >= maxVisitedFiles) continue;
+        if (visitedFiles >= maxVisitedFiles) {
+          capped = true;
+          continue;
+        }
         visitedFiles += 1;
         pendingPaths.push(fullPath);
         if (pendingPaths.length >= WALK_STAT_BATCH_SIZE) {
@@ -860,15 +882,18 @@ async function walkFiles(
       }
     }
 
-    if (
-      !isStopped() &&
-      depth < options.maxDepth &&
-      childDirs.length > 0 &&
-      visitedFiles < maxVisitedFiles
-    ) {
+    if (!isStopped() && depth < options.maxDepth && childDirs.length > 0) {
+      if (visitedFiles >= maxVisitedFiles || visitedDirs >= MAX_WALK_DIRS) {
+        capped = true;
+        return;
+      }
       const { entries: ordered, allNumeric } = await orderSubdirs(childDirs);
       for (const child of ordered) {
-        if (isStopped() || visitedFiles >= maxVisitedFiles || visitedDirs >= MAX_WALK_DIRS) {
+        if (isStopped()) {
+          break;
+        }
+        if (visitedFiles >= maxVisitedFiles || visitedDirs >= MAX_WALK_DIRS) {
+          capped = true;
           break;
         }
         const nextDateParts =
@@ -885,6 +910,7 @@ async function walkFiles(
           if (topFiles.length >= topK) {
             const folderUpperBound = computeDateShardUpperBoundMs(nextDateParts);
             if (folderUpperBound !== null && folderUpperBound < minTopMtime) {
+              capped = true;
               break;
             }
           }
@@ -903,8 +929,9 @@ async function walkFiles(
   topFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
   if (topFiles.length > topK) {
     topFiles.length = topK;
+    capped = true;
   }
-  return { files: topFiles, partial };
+  return { files: topFiles, partial, capped };
 }
 
 class BoundedMessageWindow {
@@ -1048,7 +1075,16 @@ function parseClaudeTranscript(raw: BoundedFileText, file: DiscoveredFile): Cach
     customTitle ??
     makeTitleFromMessages(messages, workspaceName || sessionId, headerFirstUserText ?? window.firstUserText);
 
-  return buildCachedTranscript(file, "claude", sessionId, sessionTitle, workspaceName, cwd, messages);
+  return buildCachedTranscript(
+    file,
+    "claude",
+    sessionId,
+    sessionTitle,
+    workspaceName,
+    cwd,
+    messages,
+    raw.truncatedHead,
+  );
 }
 
 function parseCodexTranscript(raw: BoundedFileText, file: DiscoveredFile): CachedTranscript {
@@ -1137,7 +1173,16 @@ function parseCodexTranscript(raw: BoundedFileText, file: DiscoveredFile): Cache
     workspaceName,
     headerFirstUserText ?? window.firstUserText,
   );
-  return buildCachedTranscript(file, "codex", sessionId, sessionTitle, workspaceName, cwd, messages);
+  return buildCachedTranscript(
+    file,
+    "codex",
+    sessionId,
+    sessionTitle,
+    workspaceName,
+    cwd,
+    messages,
+    raw.truncatedHead,
+  );
 }
 
 function parseAntigravityTranscript(raw: BoundedFileText, file: DiscoveredFile): CachedTranscript {
@@ -1240,6 +1285,7 @@ function parseAntigravityTranscript(raw: BoundedFileText, file: DiscoveredFile):
     workspaceName,
     cwd,
     messages,
+    raw.truncatedHead,
   );
 }
 
@@ -1354,7 +1400,16 @@ function parsePaseoFileTranscript(raw: BoundedFileText, file: DiscoveredFile): C
   const workspaceName = basenameSafe(cwd) || "Paseo";
   const sessionTitle =
     title ?? makeTitleFromMessages(messages, workspaceName, headerFirstUserText ?? window.firstUserText);
-  return buildCachedTranscript(file, "paseo", sessionId, sessionTitle, workspaceName, cwd, messages);
+  return buildCachedTranscript(
+    file,
+    "paseo",
+    sessionId,
+    sessionTitle,
+    workspaceName,
+    cwd,
+    messages,
+    raw.truncatedHead,
+  );
 }
 
 function buildCachedTranscript(
@@ -1365,6 +1420,7 @@ function buildCachedTranscript(
   workspaceName: string,
   cwd: string | undefined,
   messages: IndexedMessage[],
+  truncatedHead: boolean,
 ): CachedTranscript {
   let approxBytes = 256;
   for (const m of messages) {
@@ -1380,6 +1436,7 @@ function buildCachedTranscript(
     workspaceName,
     cwd,
     messages,
+    truncatedHead,
     approxBytes,
     lastAccessed: Date.now(),
   };
@@ -1476,9 +1533,9 @@ export class SearchService {
   private liveCacheBytes = 0;
   private readonly discoveryCache = new Map<
     ChatProviderSource,
-    { fetchedAtMs: number; files: DiscoveredFile[] }
+    { fetchedAtMs: number; files: DiscoveredFile[]; partial: boolean; capped: boolean }
   >();
-  private readonly discoveryInFlight = new Map<ChatProviderSource, Promise<DiscoveredFile[]>>();
+  private readonly discoveryInFlight = new Map<ChatProviderSource, Promise<DiscoveryResult>>();
   private paseoIndexCache: { fetchedAtMs: number; index: PaseoDirectoryIndex } | null = null;
   private paseoIndexInFlight: Promise<PaseoDirectoryIndex> | null = null;
   private idlePurgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1642,35 +1699,43 @@ export class SearchService {
     return task;
   }
 
-  private async getDiscoveredFiles(
-    provider: ChatProviderSource,
-    deadlineMs?: number,
-  ): Promise<DiscoveredFile[]> {
-    if (this.disposed) return [];
+  private async getDiscoveredFiles(provider: ChatProviderSource): Promise<DiscoveryResult> {
+    if (this.disposed) return { files: [], truncated: true };
     const now = Date.now();
     const cached = this.discoveryCache.get(provider);
-    if (cached && now - cached.fetchedAtMs < DISCOVERY_TTL_MS) {
-      return cached.files;
+    if (cached) {
+      const ttl = cached.partial ? PARTIAL_DISCOVERY_TTL_MS : DISCOVERY_TTL_MS;
+      if (now - cached.fetchedAtMs < ttl) {
+        return { files: cached.files, truncated: cached.partial || cached.capped };
+      }
     }
     const inFlight = this.discoveryInFlight.get(provider);
     if (inFlight) {
       return inFlight;
     }
-    const loader: () => Promise<{ files: DiscoveredFile[]; partial: boolean }> =
+    // Give shared discovery its own bounded deadline budget so concurrent callers
+    // never inherit a nearly-expired deadline from an earlier search request.
+    const sharedDeadlineMs = now + DISCOVERY_DEADLINE_MS;
+    const loader: () => Promise<DiscoveryOutcome> =
       provider === "paseo"
-        ? () => this.discoverPaseoFiles(deadlineMs)
+        ? () => this.discoverPaseoFiles(sharedDeadlineMs)
         : provider === "claude"
-          ? () => this.discoverClaudeFiles(deadlineMs)
+          ? () => this.discoverClaudeFiles(sharedDeadlineMs)
           : provider === "codex"
-            ? () => this.discoverCodexFiles(deadlineMs)
-            : () => this.discoverAntigravityFiles(deadlineMs);
+            ? () => this.discoverCodexFiles(sharedDeadlineMs)
+            : () => this.discoverAntigravityFiles(sharedDeadlineMs);
 
     const task = loader()
-      .then(({ files, partial }) => {
-        if (!this.disposed && !partial) {
-          this.discoveryCache.set(provider, { fetchedAtMs: Date.now(), files });
+      .then(({ files, partial, capped }): DiscoveryResult => {
+        if (!this.disposed && (!partial || files.length > 0)) {
+          this.discoveryCache.set(provider, {
+            fetchedAtMs: Date.now(),
+            files,
+            partial,
+            capped,
+          });
         }
-        return files;
+        return { files, truncated: partial || capped };
       })
       .finally(() => {
         this.discoveryInFlight.delete(provider);
@@ -1722,25 +1787,15 @@ export class SearchService {
         const workspaceId = agent.workspaceId ?? "";
         const workspaceName =
           workspaceNameById.get(workspaceId) || basenameSafe(agent.cwd) || "Paseo";
-        const lookup: PaseoAgentLookup = {
-          agentId: agent.id,
-          workspaceId,
-          workspaceName,
-          title: agent.title || workspaceName || agent.id.slice(0, 8),
-          provider: agent.provider,
-          cwd: agent.cwd,
-          updatedAt: agent.updatedAt,
-        };
-        byAgentId.set(agent.id, lookup);
-        bySessionId.set(agent.id, lookup);
+        const primarySessionIds = new Set<string>([agent.id]);
         if (agent.persistence?.sessionId) {
-          bySessionId.set(agent.persistence.sessionId, lookup);
+          primarySessionIds.add(agent.persistence.sessionId);
         }
         if (agent.persistence?.nativeHandle) {
-          bySessionId.set(agent.persistence.nativeHandle, lookup);
+          primarySessionIds.add(agent.persistence.nativeHandle);
         }
         if (agent.runtimeInfo?.sessionId) {
-          bySessionId.set(agent.runtimeInfo.sessionId, lookup);
+          primarySessionIds.add(agent.runtimeInfo.sessionId);
         }
         const extraIds = new Set<string>();
         const rawAgent = agent as unknown as Record<string, unknown>;
@@ -1750,6 +1805,28 @@ export class SearchService {
         collectSecondarySessionIds(agent.runtimeInfo, extraIds, 0);
         collectSecondarySessionIds(agent.runtimeInfo?.extra, extraIds, 0);
         collectSecondarySessionIds(rawAgent.metadata, extraIds, 0);
+        let hasSecondarySessions = false;
+        for (const sid of extraIds) {
+          if (!primarySessionIds.has(sid)) {
+            hasSecondarySessions = true;
+            break;
+          }
+        }
+        const lookup: PaseoAgentLookup = {
+          agentId: agent.id,
+          workspaceId,
+          workspaceName,
+          title: agent.title || workspaceName || agent.id.slice(0, 8),
+          provider: agent.provider,
+          cwd: agent.cwd,
+          updatedAt: agent.updatedAt,
+          primarySessionIds,
+          hasSecondarySessions,
+        };
+        byAgentId.set(agent.id, lookup);
+        for (const sid of primarySessionIds) {
+          bySessionId.set(sid, lookup);
+        }
         for (const sid of extraIds) {
           if (!bySessionId.has(sid)) {
             bySessionId.set(sid, lookup);
@@ -1762,11 +1839,9 @@ export class SearchService {
     return { byAgentId, bySessionId, recentAgents };
   }
 
-  private async discoverClaudeFiles(
-    deadlineMs?: number,
-  ): Promise<{ files: DiscoveredFile[]; partial: boolean }> {
+  private async discoverClaudeFiles(deadlineMs?: number): Promise<DiscoveryOutcome> {
     const root = path.join(os.homedir(), ".claude", "projects");
-    const { files, partial } = await walkFiles(root, {
+    const { files, partial, capped } = await walkFiles(root, {
       maxDepth: 4,
       topK: MAX_FILES_PER_PROVIDER,
       deadlineMs,
@@ -1775,6 +1850,7 @@ export class SearchService {
     });
     return {
       partial,
+      capped,
       files: files.map((f) => {
         const stem = path.basename(f.filePath, ".jsonl");
         const parentDir = path.dirname(f.filePath);
@@ -1792,11 +1868,9 @@ export class SearchService {
     };
   }
 
-  private async discoverCodexFiles(
-    deadlineMs?: number,
-  ): Promise<{ files: DiscoveredFile[]; partial: boolean }> {
+  private async discoverCodexFiles(deadlineMs?: number): Promise<DiscoveryOutcome> {
     const root = path.join(os.homedir(), ".codex", "sessions");
-    const { files, partial } = await walkFiles(root, {
+    const { files, partial, capped } = await walkFiles(root, {
       maxDepth: 5,
       topK: MAX_FILES_PER_PROVIDER,
       deadlineMs,
@@ -1806,6 +1880,7 @@ export class SearchService {
     });
     return {
       partial,
+      capped,
       files: files.map((f) => ({
         ...f,
         provider: "codex" as const,
@@ -1814,19 +1889,18 @@ export class SearchService {
     };
   }
 
-  private async discoverAntigravityFiles(
-    deadlineMs?: number,
-  ): Promise<{ files: DiscoveredFile[]; partial: boolean }> {
+  private async discoverAntigravityFiles(deadlineMs?: number): Promise<DiscoveryOutcome> {
     const brainRoot = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
     let dirs;
     try {
       dirs = await fs.readdir(brainRoot, { withFileTypes: true });
     } catch {
-      return { files: [], partial: false };
+      return { files: [], partial: false, capped: false };
     }
-    if (this.disposed) return { files: [], partial: true };
+    if (this.disposed) return { files: [], partial: true, capped: false };
 
     let partial = false;
+    let capped = false;
     const isStopped = () => {
       if (this.disposed || (deadlineMs !== undefined && Date.now() >= deadlineMs)) {
         partial = true;
@@ -1835,8 +1909,46 @@ export class SearchService {
       return false;
     };
 
-    const dirNames = dirs.filter((d) => d.isDirectory()).map((d) => d.name);
-    const resolved = await mapWithConcurrency(dirNames, STAT_CONCURRENCY, async (dirName) => {
+    const allDirSet = new Set<string>();
+    const allDirNames: string[] = [];
+    for (const d of dirs) {
+      if (!d.isDirectory()) continue;
+      allDirSet.add(d.name);
+      allDirNames.push(d.name);
+    }
+
+    // Prioritize known active/recent Antigravity session IDs (from Paseo index & prior cache) first.
+    const priorityOrder: string[] = [];
+    const prioritySet = new Set<string>();
+    const addPriority = (id: string | undefined) => {
+      if (!id || prioritySet.has(id) || !allDirSet.has(id)) return;
+      prioritySet.add(id);
+      priorityOrder.push(id);
+    };
+    const recentAgents = this.paseoIndexCache?.index.recentAgents;
+    if (recentAgents) {
+      for (const agent of recentAgents) {
+        if (!isMatchingTranscriptProvider("antigravity", agent.provider)) continue;
+        for (const sid of agent.primarySessionIds) {
+          addPriority(sid);
+        }
+      }
+    }
+    const prevCached = this.discoveryCache.get("antigravity");
+    if (prevCached) {
+      for (const f of prevCached.files) {
+        addPriority(f.hintSessionId);
+      }
+    }
+
+    let otherDirs = allDirNames.filter((name) => !prioritySet.has(name));
+    if (priorityOrder.length + otherDirs.length > MAX_WALK_DIRS) {
+      capped = true;
+      const remainingBudget = Math.max(0, MAX_WALK_DIRS - priorityOrder.length);
+      otherDirs = otherDirs.slice(0, remainingBudget);
+    }
+
+    const resolveTranscript = async (dirName: string): Promise<DiscoveredFile | null> => {
       if (isStopped()) return null;
       const logsDir = path.join(brainRoot, dirName, ".system_generated", "logs");
       const compactPath = path.join(logsDir, "transcript.jsonl");
@@ -1874,16 +1986,64 @@ export class SearchService {
         // Ignore directories without transcript logs.
       }
       return null;
-    });
+    };
 
-    const found = resolved.filter((item): item is NonNullable<typeof item> => item !== null);
+    const found: DiscoveredFile[] = [];
+    const resolveInBatches = async (names: readonly string[]) => {
+      for (let i = 0; i < names.length; i += WALK_STAT_BATCH_SIZE) {
+        if (isStopped()) break;
+        const batch = names.slice(i, i + WALK_STAT_BATCH_SIZE);
+        const resolved = await mapWithConcurrency(batch, STAT_CONCURRENCY, resolveTranscript);
+        for (const item of resolved) {
+          if (item) found.push(item);
+        }
+      }
+    };
+
+    // Phase 1: resolve prioritized active/recent conversation directories immediately.
+    if (priorityOrder.length > 0) {
+      await resolveInBatches(priorityOrder);
+    }
+
+    // Phase 2: when many remaining brain dirs exist, stat top-level dirs first and scan newest-first
+    // instead of blindly running 2x deep transcript stats in unsorted UUID order.
+    if (!isStopped() && otherDirs.length > 0) {
+      let orderedOther = otherDirs;
+      if (otherDirs.length > MAX_FILES_PER_PROVIDER) {
+        const statedDirs: Array<{ name: string; mtimeMs: number }> = [];
+        for (let i = 0; i < otherDirs.length; i += WALK_STAT_BATCH_SIZE) {
+          if (isStopped()) break;
+          const batch = otherDirs.slice(i, i + WALK_STAT_BATCH_SIZE);
+          const batchStats = await mapWithConcurrency(batch, STAT_CONCURRENCY, async (name) => {
+            if (isStopped()) return null;
+            try {
+              const st = await fs.stat(path.join(brainRoot, name));
+              return { name, mtimeMs: st.mtimeMs };
+            } catch {
+              return null;
+            }
+          });
+          for (const st of batchStats) {
+            if (st) statedDirs.push(st);
+          }
+        }
+        statedDirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        orderedOther = statedDirs.map((d) => d.name);
+      }
+
+      if (!isStopped() && orderedOther.length > 0) {
+        await resolveInBatches(orderedOther);
+      }
+    }
+
     found.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    return { files: found.slice(0, MAX_FILES_PER_PROVIDER), partial };
+    if (found.length > MAX_FILES_PER_PROVIDER) {
+      capped = true;
+    }
+    return { files: found.slice(0, MAX_FILES_PER_PROVIDER), partial, capped };
   }
 
-  private async discoverPaseoFiles(
-    deadlineMs?: number,
-  ): Promise<{ files: DiscoveredFile[]; partial: boolean }> {
+  private async discoverPaseoFiles(deadlineMs?: number): Promise<DiscoveryOutcome> {
     const roots = new Set<string>([path.join(os.homedir(), ".paseo", "agents")]);
     if (process.env.PASEO_HOME) {
       roots.add(path.join(process.env.PASEO_HOME, "agents"));
@@ -1892,12 +2052,13 @@ export class SearchService {
     const found: DiscoveredFile[] = [];
     const seenPaths = new Set<string>();
     let anyPartial = false;
+    let anyCapped = false;
     for (const root of roots) {
       if (this.disposed || (deadlineMs !== undefined && Date.now() >= deadlineMs)) {
         anyPartial = true;
         break;
       }
-      const { files, partial } = await walkFiles(root, {
+      const { files, partial, capped } = await walkFiles(root, {
         maxDepth: 4,
         topK: MAX_FILES_PER_PROVIDER,
         deadlineMs,
@@ -1910,9 +2071,13 @@ export class SearchService {
         },
       });
       if (partial) anyPartial = true;
+      if (capped) anyCapped = true;
       for (const f of files) {
         if (seenPaths.has(f.filePath)) continue;
-        if (f.filePath.endsWith(".json") && f.size > MAX_FILE_READ_BYTES) continue;
+        if (f.filePath.endsWith(".json") && f.size > MAX_FILE_READ_BYTES) {
+          anyCapped = true;
+          continue;
+        }
         seenPaths.add(f.filePath);
         const rel = path.relative(root, f.filePath);
         const topSegment = rel.split(path.sep)[0];
@@ -1929,7 +2094,14 @@ export class SearchService {
     }
 
     found.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    return { files: found.slice(0, MAX_FILES_PER_PROVIDER), partial: anyPartial };
+    if (found.length > MAX_FILES_PER_PROVIDER) {
+      anyCapped = true;
+    }
+    return {
+      files: found.slice(0, MAX_FILES_PER_PROVIDER),
+      partial: anyPartial,
+      capped: anyCapped,
+    };
   }
 
   private async loadLivePaseoAgentMessages(
@@ -2087,14 +2259,16 @@ export class SearchService {
       };
     }
 
-    // Discover files in parallel across enabled providers (12s TTL cached, bounded by search deadline)
-    const [paseoFiles, claudeFiles, codexFiles, agyFiles] = await Promise.all([
-      shouldScanProvider("paseo") ? this.getDiscoveredFiles("paseo", deadline) : Promise.resolve([]),
-      shouldScanProvider("claude") ? this.getDiscoveredFiles("claude", deadline) : Promise.resolve([]),
-      shouldScanProvider("codex") ? this.getDiscoveredFiles("codex", deadline) : Promise.resolve([]),
+    // Discover files in parallel across enabled providers (12s complete / 4s partial TTL cached,
+    // each shared discovery promise uses its own bounded deadline budget).
+    const emptyDiscovery: DiscoveryResult = { files: [], truncated: false };
+    const [paseoDisc, claudeDisc, codexDisc, agyDisc] = await Promise.all([
+      shouldScanProvider("paseo") ? this.getDiscoveredFiles("paseo") : Promise.resolve(emptyDiscovery),
+      shouldScanProvider("claude") ? this.getDiscoveredFiles("claude") : Promise.resolve(emptyDiscovery),
+      shouldScanProvider("codex") ? this.getDiscoveredFiles("codex") : Promise.resolve(emptyDiscovery),
       shouldScanProvider("antigravity")
-        ? this.getDiscoveredFiles("antigravity", deadline)
-        : Promise.resolve([]),
+        ? this.getDiscoveredFiles("antigravity")
+        : Promise.resolve(emptyDiscovery),
     ]);
     if (this.disposed) {
       return {
@@ -2108,18 +2282,21 @@ export class SearchService {
     }
 
     const allFiles: DiscoveredFile[] = [
-      ...paseoFiles,
-      ...claudeFiles,
-      ...codexFiles,
-      ...agyFiles,
+      ...paseoDisc.files,
+      ...claudeDisc.files,
+      ...codexDisc.files,
+      ...agyDisc.files,
     ];
     allFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     const hits: SearchHit[] = [];
     let totalMatches = 0;
     let scannedSessions = 0;
-    let truncated = false;
+    let truncated =
+      paseoDisc.truncated || claudeDisc.truncated || codexDisc.truncated || agyDisc.truncated;
     const coveredPaseoAgentIds = new Set<string>();
+    const paseoUnifiedCoveredIds = new Set<string>();
+    const seenProvidersByAgent = new Map<string, Set<ChatProviderSource>>();
     const hitDedupeKeys = new Set<string>();
     const shortHitTimestamps = new Map<string, number[]>();
     const collectCap = Math.min(effectiveLimit * 3, 450);
@@ -2222,8 +2399,18 @@ export class SearchService {
         truncated = true;
         break;
       }
-      for (const transcript of loadedBatch) {
-        if (!transcript) continue;
+      for (let b = 0; b < loadedBatch.length; b += 1) {
+        const file = batch[b];
+        const transcript = loadedBatch[b];
+        if (!transcript) {
+          if (file.filePath.endsWith(".json") && file.size > MAX_FILE_READ_BYTES) {
+            truncated = true;
+          }
+          continue;
+        }
+        if (transcript.truncatedHead) {
+          truncated = true;
+        }
         scannedSessions += 1;
         statsMap[transcript.provider].filesScanned += 1;
 
@@ -2240,8 +2427,34 @@ export class SearchService {
             transcript.provider,
             linkedAgent.provider,
           );
-          if (!isStale && sameProvider) {
-            coveredPaseoAgentIds.add(linkedAgent.agentId);
+          let seenProviders = seenProvidersByAgent.get(linkedAgent.agentId);
+          if (!seenProviders) {
+            seenProviders = new Set<ChatProviderSource>();
+            seenProvidersByAgent.set(linkedAgent.agentId, seenProviders);
+          }
+          seenProviders.add(transcript.provider);
+
+          if (transcript.provider === "paseo") {
+            if (!isStale) {
+              paseoUnifiedCoveredIds.add(linkedAgent.agentId);
+              coveredPaseoAgentIds.add(linkedAgent.agentId);
+            }
+          } else {
+            // Mid-chat provider switch / handoff guard: do not let a single secondary or
+            // post-switch provider transcript suppress unified live Paseo timeline scanning.
+            const isPrimarySession = linkedAgent.primarySessionIds.has(transcript.sessionId);
+            const hasMultipleProviders = seenProviders.size > 1;
+            if (
+              !isStale &&
+              sameProvider &&
+              isPrimarySession &&
+              !linkedAgent.hasSecondarySessions &&
+              !hasMultipleProviders
+            ) {
+              coveredPaseoAgentIds.add(linkedAgent.agentId);
+            } else if (hasMultipleProviders && !paseoUnifiedCoveredIds.has(linkedAgent.agentId)) {
+              coveredPaseoAgentIds.delete(linkedAgent.agentId);
+            }
           }
         }
 
@@ -2265,43 +2478,51 @@ export class SearchService {
     }
 
     // Supplement with live Paseo agent timelines not covered by plain disk JSON/JSONL files
-    if (!this.disposed && shouldScanProvider("paseo") && Date.now() < deadline && hits.length < collectCap) {
-      const uncoveredAgents = paseoIndex.recentAgents
-        .filter((a) => !coveredPaseoAgentIds.has(a.agentId))
-        .slice(0, LIVE_TIMELINE_MAX_AGENTS);
+    if (!this.disposed && shouldScanProvider("paseo")) {
+      const allUncovered = paseoIndex.recentAgents.filter(
+        (a) => !coveredPaseoAgentIds.has(a.agentId),
+      );
+      if (allUncovered.length > LIVE_TIMELINE_MAX_AGENTS) {
+        truncated = true;
+      }
+      if (allUncovered.length > 0 && (Date.now() >= deadline || hits.length >= collectCap)) {
+        truncated = true;
+      } else if (allUncovered.length > 0) {
+        const uncoveredAgents = allUncovered.slice(0, LIVE_TIMELINE_MAX_AGENTS);
 
-      const LIVE_BATCH = 4;
-      for (let i = 0; i < uncoveredAgents.length; i += LIVE_BATCH) {
-        if (this.disposed || Date.now() > deadline || hits.length >= collectCap) {
-          truncated = true;
-          break;
+        const LIVE_BATCH = 4;
+        for (let i = 0; i < uncoveredAgents.length; i += LIVE_BATCH) {
+          if (this.disposed || Date.now() > deadline || hits.length >= collectCap) {
+            truncated = true;
+            break;
+          }
+          const batch = uncoveredAgents.slice(i, i + LIVE_BATCH);
+          const batchMessages = await Promise.all(
+            batch.map((agent) => this.loadLivePaseoAgentMessages(paseo, agent)),
+          );
+          if (this.disposed) {
+            truncated = true;
+            break;
+          }
+          for (let j = 0; j < batch.length; j += 1) {
+            const agent = batch[j];
+            const messages = batchMessages[j];
+            if (messages.length === 0) continue;
+            scannedSessions += 1;
+            statsMap.paseo.filesScanned += 1;
+            scanMessages({
+              provider: "paseo",
+              sessionId: agent.agentId,
+              sessionTitle: agent.title,
+              workspaceName: agent.workspaceName,
+              cwd: agent.cwd,
+              paseoAgentId: agent.agentId,
+              paseoWorkspaceId: agent.workspaceId || undefined,
+              messages,
+            });
+          }
+          await yieldEventLoop();
         }
-        const batch = uncoveredAgents.slice(i, i + LIVE_BATCH);
-        const batchMessages = await Promise.all(
-          batch.map((agent) => this.loadLivePaseoAgentMessages(paseo, agent)),
-        );
-        if (this.disposed) {
-          truncated = true;
-          break;
-        }
-        for (let j = 0; j < batch.length; j += 1) {
-          const agent = batch[j];
-          const messages = batchMessages[j];
-          if (messages.length === 0) continue;
-          scannedSessions += 1;
-          statsMap.paseo.filesScanned += 1;
-          scanMessages({
-            provider: "paseo",
-            sessionId: agent.agentId,
-            sessionTitle: agent.title,
-            workspaceName: agent.workspaceName,
-            cwd: agent.cwd,
-            paseoAgentId: agent.agentId,
-            paseoWorkspaceId: agent.workspaceId || undefined,
-            messages,
-          });
-        }
-        await yieldEventLoop();
       }
     }
 

@@ -46,7 +46,9 @@ function createSettingsSyncBridge(store: CindyRuntimeStore) {
   return function CindySettingsSyncBridge() {
     const composer = useComposer();
     const settingsState = useSettings(cindyUiSettings);
-    const patchSettings = useQueuedSettingsPatch(settingsState);
+    const patchSettings = useQueuedSettingsPatch(settingsState, undefined, (pending, source) => {
+      store.handoffSettingsPatches(pending, source);
+    });
     const markerRef = useRef<View | null>(null);
     const rawId = useId();
     const markerId = `cindy-agent-marker-${rawId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
@@ -97,7 +99,7 @@ export default function contribute(client: PluginClientContext) {
   // 1. Install lightweight pure-CSS styles (scoped native button hide + breathing pause on hidden window).
   installCindyWebStyles();
 
-  // 2. Initialize pure client event-driven store (zero server subprocess, zero polling, zero quota probes).
+  // 2. Initialize client event-driven store (zero polling, zero quota probes; minimal server subprocess handles explicit permanent delete RPCs).
   const store = new CindyRuntimeStore(client);
   store.start();
 

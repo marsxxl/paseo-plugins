@@ -1,4 +1,5 @@
-import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { settingsRpc } from "@getpaseo/plugin";
+import { useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import {
   Icon,
   Loading,
@@ -28,11 +29,20 @@ import {
 import { useDockSnapshot, type DockSettingsTab, type FileDockStore } from "./dock-store";
 import { TitleStyleTab } from "./title-style-tab";
 
+const FILE_DOCK_SETTINGS_RPC = settingsRpc(fileDockSettings.id);
+
 export function createSettingsScreen(store: FileDockStore) {
   return function FileDockSettingsScreen({ theme, layout }: PluginSurfaceProps) {
     const settings = useSettings(fileDockSettings);
+    const readSettingsRpc = useRpc(FILE_DOCK_SETTINGS_RPC.read);
+    const writeSettingsRpc = useRpc(FILE_DOCK_SETTINGS_RPC.write);
+    const resetSettingsRpc = useRpc(FILE_DOCK_SETTINGS_RPC.reset);
     const snapshot = useDockSnapshot(store);
     const toast = useToast();
+    const settingsRef = useRef(settings);
+    settingsRef.current = settings;
+    const rpcRef = useRef({ readSettingsRpc, writeSettingsRpc, resetSettingsRpc });
+    rpcRef.current = { readSettingsRpc, writeSettingsRpc, resetSettingsRpc };
     const pendingRef = useRef<FileDockSettingsValues | null>(null);
     const pendingResetRef = useRef(false);
     const inFlightRef = useRef(false);
@@ -43,10 +53,83 @@ export function createSettingsScreen(store: FileDockStore) {
     const readyRevision = settings.status === "ready" ? settings.revision : null;
     const readyValues = settings.status === "ready" ? settings.values : null;
 
+    const flushWriteViaRpc = async (valuesToSave: FileDockSettingsValues): Promise<void> => {
+      try {
+        const { readSettingsRpc: readRpc, writeSettingsRpc: writeRpc } = rpcRef.current;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const current = await readRpc({});
+          if (current.status !== "ready") return;
+          const res = await writeRpc({ revision: current.revision, values: valuesToSave });
+          if (res.status !== "conflict") return;
+        }
+      } catch (err) {
+        console.warn("[file-dock] failed flushing pending settings on unmount:", err);
+      }
+    };
+
+    const flushResetViaRpc = async (): Promise<void> => {
+      try {
+        const { readSettingsRpc: readRpc, resetSettingsRpc: resetRpc } = rpcRef.current;
+        const current = await readRpc({});
+        if (current.status !== "ready" && current.status !== "invalid") return;
+        await resetRpc({ revision: current.revision });
+      } catch (err) {
+        console.warn("[file-dock] failed flushing pending settings reset on unmount:", err);
+      }
+    };
+
+    const flushPendingAfterUnmount = () => {
+      if (pendingResetRef.current) {
+        pendingResetRef.current = false;
+        pendingRef.current = null;
+        void flushResetViaRpc();
+        return;
+      }
+      if (pendingRef.current) {
+        const queued = pendingRef.current;
+        pendingRef.current = null;
+        void flushWriteViaRpc(queued);
+      }
+    };
+
     useEffect(() => {
       mountedRef.current = true;
       return () => {
         mountedRef.current = false;
+        if (inFlightRef.current) {
+          // Wait for the active save/reset promise's finally handler to flush with a fresh revision.
+          return;
+        }
+        const latest = settingsRef.current;
+        if (pendingResetRef.current) {
+          pendingResetRef.current = false;
+          pendingRef.current = null;
+          if (!latest.saving) {
+            void latest
+              .reset()
+              .then((ok) => (ok ? undefined : flushResetViaRpc()))
+              .catch((err) => {
+                console.warn("[file-dock] settings reset on unmount failed:", err);
+              });
+          } else {
+            void flushResetViaRpc();
+          }
+          return;
+        }
+        if (pendingRef.current) {
+          const queued = pendingRef.current;
+          pendingRef.current = null;
+          if (latest.status === "ready" && !latest.saving) {
+            void latest
+              .save(queued, latest.revision)
+              .then((ok) => (ok ? undefined : flushWriteViaRpc(queued)))
+              .catch((err) => {
+                console.warn("[file-dock] settings save on unmount failed:", err);
+              });
+          } else {
+            void flushWriteViaRpc(queued);
+          }
+        }
       };
     }, []);
 
@@ -90,7 +173,9 @@ export function createSettingsScreen(store: FileDockStore) {
           })
           .finally(() => {
             inFlightRef.current = false;
-            if (mountedRef.current && (pendingRef.current || pendingResetRef.current)) {
+            if (!mountedRef.current) {
+              flushPendingAfterUnmount();
+            } else if (pendingRef.current || pendingResetRef.current) {
               setQueueTick((n) => n + 1);
             }
           });
@@ -109,13 +194,17 @@ export function createSettingsScreen(store: FileDockStore) {
         .then(async (ok) => {
           if (!ok) {
             failed = true;
-            pendingRef.current = null;
-            await settings.reload();
+            if (mountedRef.current) {
+              pendingRef.current = null;
+              await settings.reload();
+            }
           }
         })
         .finally(() => {
           inFlightRef.current = false;
-          if (mountedRef.current && (pendingRef.current || pendingResetRef.current || failed)) {
+          if (!mountedRef.current) {
+            flushPendingAfterUnmount();
+          } else if (pendingRef.current || pendingResetRef.current || failed) {
             setQueueTick((n) => n + 1);
           }
         });

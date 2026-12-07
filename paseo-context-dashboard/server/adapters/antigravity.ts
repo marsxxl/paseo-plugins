@@ -44,6 +44,9 @@ const DIR_LIST_TTL_MS = 20_000;
 const FALLBACK_PATH_TTL_MS = 10_000;
 const NEGATIVE_PATH_TTL_MS = 5_000;
 const IO_CONCURRENCY = 8;
+const SKILL_HEAD_MAX_BYTES = 4_096;
+const MAX_ACTIVE_HOGS = 32;
+const KEEP_TOP_HOGS = 14;
 
 const parsedCache = new Map<string, { mtimeMs: number; size: number; parsed: ParsedSessionLog }>();
 const parsedInFlight = new Map<string, Promise<ParsedSessionLog | null>>();
@@ -55,6 +58,7 @@ interface AntigravityTranscriptEntry {
 }
 let brainListCache: { at: number; files: AntigravityTranscriptEntry[] } | null = null;
 let brainListInFlight: Promise<AntigravityTranscriptEntry[]> | null = null;
+let brainListInFlightEpoch = -1;
 
 interface AgentPathCacheEntry {
   path: string | null;
@@ -81,6 +85,8 @@ export function evictAntigravityAgentCache(agentId: string): void {
 export function invalidateAntigravityPathCaches(): void {
   cacheEpoch += 1;
   brainListCache = null;
+  brainListInFlight = null;
+  brainListInFlightEpoch = -1;
   agentPathCache.clear();
   parsedCache.clear();
   skillsOverheadCache.clear();
@@ -112,19 +118,74 @@ function antigravityBrainRoot(): string {
   return join(homedir(), ".gemini", "antigravity-cli", "brain");
 }
 
+async function readSkillHead(
+  filePath: string,
+  maxBytes = SKILL_HEAD_MAX_BYTES,
+): Promise<{ head: string; totalBytes: number; realPath: string } | null> {
+  let fh: fs.FileHandle | null = null;
+  try {
+    fh = await fs.open(filePath, "r");
+    const st = await fh.stat();
+    if (!st.isFile()) return null;
+    const toRead = Math.min(maxBytes, Math.max(0, st.size));
+    let head = "";
+    if (toRead > 0) {
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await fh.read(buf, 0, toRead, 0);
+      let end = bytesRead;
+      if (bytesRead === maxBytes && end > 0) {
+        let back = 0;
+        while (back < 3 && end - 1 - back >= 0 && (buf[end - 1 - back]! & 0xc0) === 0x80) {
+          back += 1;
+        }
+        const leadIdx = end - 1 - back;
+        if (leadIdx >= 0) {
+          const lead = buf[leadIdx]!;
+          const expected =
+            (lead & 0x80) === 0
+              ? 1
+              : (lead & 0xe0) === 0xc0
+                ? 2
+                : (lead & 0xf0) === 0xe0
+                  ? 3
+                  : (lead & 0xf8) === 0xf0
+                    ? 4
+                    : 1;
+          if (back + 1 < expected) {
+            end = leadIdx;
+          }
+        }
+      }
+      head = buf.subarray(0, end).toString("utf8");
+    }
+    let realPath = filePath;
+    try {
+      realPath = await fs.realpath(filePath);
+    } catch {
+      // Fall back to declared path if realpath fails.
+    }
+    return { head, totalBytes: st.size, realPath };
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
 export async function estimateLocalAntigravityConfigTokens(cwd: string): Promise<SkillsOverheadEntry> {
   const cacheKey = normalizeCwd(cwd);
+  const epoch = cacheEpoch;
+  const inFlightKey = `${epoch}\0${cacheKey}`;
   const now = Date.now();
   const cached = skillsOverheadCache.get(cacheKey);
   if (cached && now - cached.at < 60_000) {
     return cached;
   }
-  const existing = skillsOverheadInFlight.get(cacheKey);
+  const existing = skillsOverheadInFlight.get(inFlightKey);
   if (existing) {
     return existing;
   }
 
-  const epoch = cacheEpoch;
   const job = (async (): Promise<SkillsOverheadEntry> => {
     const mcpTokens = 2_800; // Paseo MCP tool definitions baseline
     const pluginsTokens = 1_200; // Built-in slash/plugin instructions baseline
@@ -147,14 +208,22 @@ export async function estimateLocalAntigravityConfigTokens(cwd: string): Promise
       }),
     );
 
-    const skillTargets: Array<{ name: string; skillPath: string; scope: string }> = [];
+    const skillTargets: Array<{
+      name: string;
+      entryDir: string;
+      skillPath: string;
+      scope: string;
+      isSymlink: boolean;
+    }> = [];
     for (const { dir, scope, entries } of dirListings) {
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const skillPath = join(dir, entry.name, "SKILL.md");
+        const isSymlink = entry.isSymbolicLink();
+        if (!entry.isDirectory() && !isSymlink) continue;
+        const entryDir = join(dir, entry.name);
+        const skillPath = join(entryDir, "SKILL.md");
         if (seenFiles.has(skillPath)) continue;
         seenFiles.add(skillPath);
-        skillTargets.push({ name: entry.name, skillPath, scope });
+        skillTargets.push({ name: entry.name, entryDir, skillPath, scope, isSymlink });
       }
     }
 
@@ -177,28 +246,62 @@ export async function estimateLocalAntigravityConfigTokens(cwd: string): Promise
       ruleTargets.push(candidate);
     }
 
-    const [skillContents, ruleContents] = await Promise.all([
-      Promise.all(skillTargets.map((t) => safeReadText(t.skillPath))),
+    const skillContents: Array<{ head: string; totalBytes: number; realPath: string } | null> =
+      new Array(skillTargets.length).fill(null);
+    let skillCursor = 0;
+    const skillWorkers = Array.from(
+      { length: Math.min(IO_CONCURRENCY, skillTargets.length) },
+      async () => {
+        while (skillCursor < skillTargets.length) {
+          const idx = skillCursor++;
+          const target = skillTargets[idx]!;
+          if (target.isSymlink) {
+            try {
+              const dirStat = await fs.stat(target.entryDir);
+              if (!dirStat.isDirectory()) continue;
+            } catch {
+              // Broken symlink or symlink cycle (ELOOP): skip safely.
+              continue;
+            }
+          }
+          skillContents[idx] = await readSkillHead(target.skillPath, SKILL_HEAD_MAX_BYTES);
+        }
+      },
+    );
+
+    const [, ruleContents] = await Promise.all([
+      Promise.all(skillWorkers),
       Promise.all(ruleTargets.map((t) => safeReadText(t.file))),
     ]);
 
     let skillsTokens = 0;
+    const seenRealSkillPaths = new Set<string>();
     for (let i = 0; i < skillTargets.length; i += 1) {
-      const skillMd = skillContents[i];
-      if (!skillMd) continue;
+      const readRes = skillContents[i];
+      if (!readRes || !readRes.head) continue;
+      if (seenRealSkillPaths.has(readRes.realPath)) continue;
+      seenRealSkillPaths.add(readRes.realPath);
       const target = skillTargets[i]!;
-      const fmMatch = /^---\s*\n([\s\S]*?)\n---/.exec(skillMd);
-      const snippet = fmMatch ? fmMatch[1]! : skillMd.slice(0, 260);
+      const skillHead = readRes.head;
+      const fmMatch = /^---\s*\n([\s\S]*?)\n---/.exec(skillHead);
+      const snippet = fmMatch ? fmMatch[1]! : skillHead.slice(0, 260);
       const tok = estimateTokensFromText(snippet);
       skillsTokens += tok;
+      const headBytes = Buffer.byteLength(skillHead, "utf8");
+      const estCharLength =
+        readRes.totalBytes <= SKILL_HEAD_MAX_BYTES
+          ? skillHead.length
+          : headBytes > 0
+            ? Math.round(skillHead.length * (readRes.totalBytes / headBytes))
+            : readRes.totalBytes;
       items.push({
         label: `${target.name} / SKILL.md`,
         detail: target.scope,
         filePath: target.skillPath,
         kind: "skill",
         tokens: tok,
-        charLength: skillMd.length,
-        byteLength: Buffer.byteLength(skillMd, "utf8"),
+        charLength: estCharLength,
+        byteLength: readRes.totalBytes,
       });
     }
 
@@ -240,22 +343,23 @@ export async function estimateLocalAntigravityConfigTokens(cwd: string): Promise
     return entry;
   })();
 
-  skillsOverheadInFlight.set(cacheKey, job);
+  skillsOverheadInFlight.set(inFlightKey, job);
   try {
     return await job;
   } finally {
-    if (skillsOverheadInFlight.get(cacheKey) === job) {
-      skillsOverheadInFlight.delete(cacheKey);
+    if (skillsOverheadInFlight.get(inFlightKey) === job) {
+      skillsOverheadInFlight.delete(inFlightKey);
     }
   }
 }
 
 async function listAntigravityTranscripts(force = false): Promise<AntigravityTranscriptEntry[]> {
+  const epoch = cacheEpoch;
   const now = Date.now();
   if (!force && brainListCache && now - brainListCache.at < DIR_LIST_TTL_MS) {
     return brainListCache.files;
   }
-  if (!force && brainListInFlight) {
+  if (!force && brainListInFlight && brainListInFlightEpoch === epoch) {
     return brainListInFlight;
   }
 
@@ -265,7 +369,9 @@ async function listAntigravityTranscripts(force = false): Promise<AntigravityTra
     try {
       entries = await fs.readdir(brainRoot);
     } catch {
-      brainListCache = { at: Date.now(), files: [] };
+      if (epoch === cacheEpoch) {
+        brainListCache = { at: Date.now(), files: [] };
+      }
       return [];
     }
 
@@ -281,19 +387,26 @@ async function listAntigravityTranscripts(force = false): Promise<AntigravityTra
     });
     await Promise.all(workers);
 
-    brainListCache = { at: Date.now(), files: out };
+    if (epoch === cacheEpoch) {
+      brainListCache = { at: Date.now(), files: out };
+    }
     return out;
   })();
 
   brainListInFlight = job;
+  brainListInFlightEpoch = epoch;
   try {
     return await job;
   } finally {
-    if (brainListInFlight === job) brainListInFlight = null;
+    if (brainListInFlight === job) {
+      brainListInFlight = null;
+      brainListInFlightEpoch = -1;
+    }
   }
 }
 
 export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Promise<string | null> {
+  const epoch = cacheEpoch;
   const sessionKey = `${hint.sessionId ?? ""}|${hint.nativeHandle ?? ""}`;
   const now = Date.now();
   const cached = agentPathCache.get(hint.agentId);
@@ -303,7 +416,7 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
         if (await safeStat(cached.path)) {
           return cached.path;
         }
-        agentPathCache.delete(hint.agentId);
+        if (epoch === cacheEpoch) agentPathCache.delete(hint.agentId);
       } else if (
         cached.updatedAt === hint.updatedAt &&
         now - cached.checkedAtMs < FALLBACK_PATH_TTL_MS
@@ -311,7 +424,7 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
         if (!isPathOwnedByOtherAgent(cached.path, hint.agentId) && (await safeStat(cached.path))) {
           return cached.path;
         }
-        agentPathCache.delete(hint.agentId);
+        if (epoch === cacheEpoch) agentPathCache.delete(hint.agentId);
       }
     } else if (
       cached.updatedAt === hint.updatedAt &&
@@ -332,12 +445,14 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
   for (const convId of directIds) {
     const direct = join(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
     if (await safeStat(direct)) {
-      setBoundedCache(
-        agentPathCache,
-        hint.agentId,
-        { path: direct, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-        256,
-      );
+      if (epoch === cacheEpoch) {
+        setBoundedCache(
+          agentPathCache,
+          hint.agentId,
+          { path: direct, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
+          256,
+        );
+      }
       return direct;
     }
   }
@@ -345,12 +460,14 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
   // If Paseo already gave us an authoritative conversation ID and its transcript has not been written yet,
   // NEVER fall back to binding an unrelated conversation's transcript.
   if (hasAuthoritativeId) {
-    setBoundedCache(
-      agentPathCache,
-      hint.agentId,
-      { path: null, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-      256,
-    );
+    if (epoch === cacheEpoch) {
+      setBoundedCache(
+        agentPathCache,
+        hint.agentId,
+        { path: null, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
+        256,
+      );
+    }
     return null;
   }
 
@@ -454,12 +571,14 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
     }
   }
 
-  setBoundedCache(
-    agentPathCache,
-    hint.agentId,
-    { path: fallbackPath, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-    256,
-  );
+  if (epoch === cacheEpoch) {
+    setBoundedCache(
+      agentPathCache,
+      hint.agentId,
+      { path: fallbackPath, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
+      256,
+    );
+  }
   return fallbackPath;
 }
 
@@ -477,19 +596,21 @@ export async function parseAntigravityTranscript(
   const st = await safeStat(filePath);
   if (!st) return null;
 
-  const cached = parsedCache.get(filePath);
+  const epoch = cacheEpoch;
+  const normCwd = normalizeCwd(cwd);
+  const parsedCacheKey = `${epoch}\0${filePath}\0${normCwd}`;
+  const cached = parsedCache.get(parsedCacheKey);
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
     return cached.parsed;
   }
 
-  const inFlightKey = `${filePath}:${st.mtimeMs}:${st.size}`;
+  const inFlightKey = `${parsedCacheKey}:${st.mtimeMs}:${st.size}`;
   const existingJob = parsedInFlight.get(inFlightKey);
   if (existingJob) {
     return existingJob;
   }
 
-  const epoch = cacheEpoch;
-  const job = parseAntigravityTranscriptUncached(filePath, cwd, st, epoch);
+  const job = parseAntigravityTranscriptUncached(filePath, cwd, st, epoch, parsedCacheKey);
   parsedInFlight.set(inFlightKey, job);
   try {
     return await job;
@@ -505,6 +626,7 @@ async function parseAntigravityTranscriptUncached(
   cwd: string,
   st: { mtimeMs: number; size: number },
   epoch: number,
+  parsedCacheKey: string,
 ): Promise<ParsedSessionLog | null> {
   const configBaseline = await estimateLocalAntigravityConfigTokens(cwd);
 
@@ -530,15 +652,25 @@ async function parseAntigravityTranscriptUncached(
   const fixedOverheadBaseline =
     4_800 + 8_900 + 2_200 + Math.max(configBaseline.skillsTokens, 1_800) + configBaseline.rulesTokens + configBaseline.mcpTokens + configBaseline.pluginsTokens;
 
-  // Lightweight hot-path top hog candidates (reset after compaction so Popover shows live hogs!)
-  let activeHogs: Array<{
+  // Lightweight bounded hot-path top hog candidates (reset after compaction so Popover shows live hogs!)
+  interface ActiveHogCandidate {
     id: string;
     category: CategoryKey;
     toolName: string | null;
     label: string;
     tokens: number;
     step: number;
-  }> = [];
+  }
+  let activeHogs: ActiveHogCandidate[] = [];
+  const pushActiveHog = (hog: ActiveHogCandidate) => {
+    activeHogs.push(hog);
+    if (activeHogs.length > MAX_ACTIVE_HOGS) {
+      const recent = activeHogs.slice(-2);
+      const older = activeHogs.slice(0, -2);
+      older.sort((a, b) => b.tokens - a.tokens);
+      activeHogs = [...older.slice(0, KEEP_TOP_HOGS), ...recent];
+    }
+  };
   interface AntigravityPendingTool {
     name: string;
     label: string;
@@ -635,7 +767,7 @@ async function parseAntigravityTranscriptUncached(
       const tok = estimateTranscriptTextTokens(text).tokens;
       rawCat.user += tok;
       if (tok >= 400) {
-        activeHogs.push({
+        pushActiveHog({
           id: `u-${i}`,
           category: "user",
           toolName: null,
@@ -675,7 +807,7 @@ async function parseAntigravityTranscriptUncached(
       rawCat.assistant += asstEst;
       if (asstEst >= 800) {
         const text = typeof obj.content === "string" ? obj.content : "";
-        activeHogs.push({
+        pushActiveHog({
           id: `a-${i}`,
           category: "assistant",
           toolName: null,
@@ -779,7 +911,7 @@ async function parseAntigravityTranscriptUncached(
         "tool";
       const totalTok = tok + (matched?.callTokens ?? 0);
       if (totalTok >= 500 && (matched || src === "TOOL" || typeof obj.tool_name === "string")) {
-        activeHogs.push({
+        pushActiveHog({
           id: `t-${i}`,
           category: "tool_io",
           toolName: directToolName.replace(/^default_api:/, ""),
@@ -855,7 +987,12 @@ async function parseAntigravityTranscriptUncached(
   };
 
   if (epoch === cacheEpoch) {
-    setBoundedCache(parsedCache, filePath, { mtimeMs: st.mtimeMs, size: st.size, parsed }, MAX_PARSED_CACHE_ENTRIES);
+    setBoundedCache(
+      parsedCache,
+      parsedCacheKey,
+      { mtimeMs: st.mtimeMs, size: st.size, parsed },
+      MAX_PARSED_CACHE_ENTRIES,
+    );
   }
   return parsed;
 }
