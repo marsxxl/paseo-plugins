@@ -205,9 +205,14 @@ export default function contribute(client: PluginClientContext) {
     icon: "PanelRight",
     keywords: ["file", "preview", "dock", "finder", "explorer", "文件", "预览", "访达"],
     context: "workspace",
-    onSelect({ workspace, openPanel }) {
+    onSelect({ workspace, workspaceLayout }) {
       store.markActiveWorkspace(workspace.id);
-      openPanel(FILE_DOCK_PANEL_ID, { location: store.getSettings().panelLocation });
+      const loc = store.getSettings().panelLocation;
+      const placement = loc === "explorer" ? ({ type: "explorer" } as const) : ({ type: "focused" } as const);
+      workspaceLayout.open({ panelId: FILE_DOCK_PANEL_ID }, { placement });
+      if (placement.type === "explorer" && !workspaceLayout.get().explorer.visible) {
+        workspaceLayout.explorer.show();
+      }
     },
   });
 
@@ -391,8 +396,7 @@ export default function contribute(client: PluginClientContext) {
       },
       onEnsureDockInExplorer(workspaceId, locationHint) {
         try {
-          store.openPanelSurface(workspaceId, locationHint, "explorer");
-          return true;
+          return store.openPanelSurface(workspaceId, locationHint, "explorer");
         } catch {
           return false;
         }

@@ -1785,9 +1785,9 @@ const HIDE_SCHEDULES_NAV_CSS = `
 `;
 
 const HIDE_HEADER_GIT_CSS = `
-/* Hide Paseo native workspace header Git split button (Commit / Push / Pull / PR) without touching the Changes panel menu. */
-:root[data-ts-hide-header-git="true"] :is([data-testid="changes-primary-cta"], [data-testid="changes-primary-cta-caret"]),
-:root[data-ts-hide-header-git="true"] [${TS_HEADER_GIT_WRAP_ATTR}] {
+/* Hide Paseo native workspace header Git split button (Commit / Push / Pull / PR) without touching the Explorer/Changes sidebar. */
+:root[data-ts-hide-header-git="true"] :is([data-testid="changes-primary-cta"], [data-testid="changes-primary-cta-caret"]):not([data-testid="workspace-explorer-sidebar"] *),
+:root[data-ts-hide-header-git="true"] [${TS_HEADER_GIT_WRAP_ATTR}]:not([data-testid="workspace-explorer-sidebar"] *) {
   display: none !important;
 }
 `;

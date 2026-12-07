@@ -19,7 +19,7 @@ Chat Navigator & Search adds conversation navigation, persistent bookmarks, cros
 
 ## Setup and requirements
 
-- **Paseo version**: Requires Paseo `>=0.18.0`.
+- **Paseo version**: Requires Paseo `>=0.19.0`.
 - **Operating systems**: Works on macOS, Linux, and Windows hosts running the Paseo daemon; client surfaces run on desktop, web, iOS, and Android (DOM scroll jump and sticky prompt bar are desktop/web only).
 - **External tools or accounts**: None required. Local transcript scanning automatically skips missing or unreadable provider directories.
 

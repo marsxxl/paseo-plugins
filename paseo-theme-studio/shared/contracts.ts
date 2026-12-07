@@ -348,7 +348,6 @@ export function buildStudioPolishCssSlices(
   const boldSidebar = polish.boldSidebarText
     ? `[data-ts-win="left"] [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
 [data-testid="sidebar-nav-scroll"] [dir],
-[data-testid="sidebar-scroll-body"] [dir],
 [data-testid="sidebar-pinned-section"] [dir],
 [data-testid="sidebar-status-list-scroll"] [dir],
 [data-testid="sidebar-project-workspace-list-scroll"] [dir],
@@ -407,7 +406,6 @@ export function buildStudioPolishCssSlices(
 }
 [data-ts-win="left"] [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
 [data-testid="sidebar-nav-scroll"] [dir],
-[data-testid="sidebar-scroll-body"] [dir],
 [data-testid="sidebar-pinned-section"] [dir],
 [data-testid="sidebar-status-list-scroll"] [dir],
 [data-testid="sidebar-project-workspace-list-scroll"] [dir],

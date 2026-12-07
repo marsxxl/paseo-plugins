@@ -1,17 +1,20 @@
 {
   "id": "paseo-share-image",
-  "name": "分享为图片",
-  "description": "将当前对话或选定回合一键导出为 2× 高清精美长图或结构化 Markdown，支持 0 延迟实时预览、多套卡片主题与敏感路径脱敏。",
+  "name": "Share as Image",
+  "description": "Export conversations as crisp 2x PNG share cards or structured Markdown with instant live preview and path masking.",
   "translations": {
-    "en": {
-      "name": "Share as Image",
-      "description": "Export conversations as crisp 2x PNG share cards or structured Markdown with instant live preview and path masking."
+    "zh-CN": {
+      "name": "分享为图片",
+      "description": "将当前对话或选定回合一键导出为 2× 高清精美长图或结构化 Markdown，支持 0 延迟实时预览、多套卡片主题与敏感路径脱敏。"
     }
   },
   "icon": "assets/icon.png",
   "media": [
     "assets/cover.png",
     "assets/detail.png"
+  ],
+  "build": [
+    ["npm", "ci", "--omit=dev", "--ignore-scripts"]
   ],
   "requirements": {
     "paseo": ">=0.18.0"

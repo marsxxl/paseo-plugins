@@ -746,15 +746,25 @@ export class FileDockStore {
     workspaceId?: string | null,
     locationHint?: string | null,
     locationOverride?: PanelLocationPref,
-  ): void {
+  ): boolean {
     const ctx = this.resolveContextFromHint(locationHint, workspaceId);
     const targetWorkspaceId = workspaceId ?? ctx.workspaceId;
-    if (!targetWorkspaceId) return;
+    if (!targetWorkspaceId) return false;
     this.markActiveWorkspace(targetWorkspaceId);
-    this.client.openPanel(FILE_DOCK_PANEL_ID, {
-      workspaceId: targetWorkspaceId,
-      location: locationOverride ?? this.state.settings.panelLocation,
-    });
+    const loc = locationOverride ?? this.state.settings.panelLocation;
+    const placement =
+      loc === "explorer" ? ({ type: "explorer" } as const) : ({ type: "focused" } as const);
+    try {
+      const layout = this.client.workspaceLayout(targetWorkspaceId);
+      layout.open({ panelId: FILE_DOCK_PANEL_ID }, { placement });
+      if (placement.type === "explorer" && !layout.get().explorer.visible) {
+        layout.explorer.show();
+      }
+      return true;
+    } catch {
+      // Workspace may not be loaded on this client yet.
+      return false;
+    }
   }
 
   async openFilePreview(

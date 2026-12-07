@@ -380,7 +380,6 @@ const SUBAGENT_PANEL_SELECTOR = '[data-testid="provider-subagent-panel"]';
 const EXCLUDED_SCROLL_ANCESTOR_SELECTOR = [
   SUBAGENT_PANEL_SELECTOR,
   '[data-testid*="subagent"]',
-  '[data-testid*="sub-agent"]',
   '[role="dialog"]',
   '[aria-modal="true"]',
   '[role="menu"]',

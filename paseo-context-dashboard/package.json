@@ -1,15 +1,14 @@
 {
   "name": "paseo-context-dashboard",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "Real-time context window usage, token throughput, cache hit rate, activity heatmap, one-click manual /compact, and shareable usage receipts for Paseo.",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "server/",
     "shared/",
@@ -19,8 +18,9 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.17.6",
+    "@getpaseo/plugin": "0.19.3",
     "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.10.0",
     "@types/react": "~19.2.0",
     "react": "19.1.0",
     "react-native": "0.81.5",

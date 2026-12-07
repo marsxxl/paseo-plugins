@@ -1,7 +1,8 @@
 {
   "name": "paseo-work-progress",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "Tracks live agent plan steps and turn progress locally across the timeline, composer pill, and sidebar badge in Paseo.",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -15,7 +16,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.17.6",
+    "@getpaseo/plugin": "0.19.3",
     "@tanstack/react-query": "^5.90.11",
     "@types/react": "~19.2.0",
     "react": "19.1.0",

@@ -16,13 +16,13 @@ Brings Cindy's minimal dual-state sidebar and unified model & reasoning-effort p
 ### 2. Cindy Unified Model & Effort Picker
 - **Composer pill trigger**: Displays the active provider brand mark, compact model name, and short reasoning-effort tier above active agent composers.
 - **On-demand two-pane desktop popover (single-column on compact/mobile)**:
-  - **Right unified list**: 48px left provider rail with inverted active tile, accordion sub-tabs (All / Recent / Favorites), search input, favorites with independent effort presets, and 18px/26px left-aligned model rows with 0ms optimistic switching.
+  - **Right unified list**: 48px left provider rail with inverted active tile, inline search input, favorites group with independent effort presets, and 18px/26px left-aligned model rows with 0ms optimistic switching (plus one-click handoff to Paseo's native picker for mid-chat provider switching).
   - **Left 256px parameter flyout (collapsed by default, opens on click)**: Model header with favorite star, interactive **EffortSlider** using Cindy's absolute tier colors (`#2AAE5B` low → `#14B8A6` medium → `#3B82F6` high → `#4F46E5` xhigh → `#8B5CF6` true top-tier max) with smooth RGB interpolation during drag, optional speed segmented control for providers supporting `fast_mode`, engine list, and reset-to-default footer.
 - **Reversible hiding of duplicate native model buttons (desktop/web)**: Enabled by default via scoped pure CSS (`:has()`) only in active agent composers where the Cindy pill is mounted. New Workspace and Draft screens always keep Paseo's native buttons. Restore native controls anytime from Settings > Plugins > Cindy UI, the model picker footer, the Command Center, or `/cindy restore`.
 
 ## Setup
 
-Requires Paseo 0.18.0 or newer.
+Requires Paseo 0.19.0 or newer.
 - Enable the Cindy sidebar under **Settings > Sidebar > Cindy Minimal Sidebar** (switch back anytime).
 - Configure model picker behavior, native button visibility, sidebar grouping, and language under **Settings > Plugins > Cindy UI**.
 
@@ -30,4 +30,4 @@ Requires Paseo 0.18.0 or newer.
 
 - **Minimal on-demand daemon entrypoint**: Uses a lightweight `index.server.ts` registering only two explicit user-triggered deletion RPCs (`cindy.workspace.delete` and `cindy.agent.delete`, bounded concurrency, cross-host guard, 15s timeout). Zero background timers, zero polling, zero lifecycle hooks, zero global DOM `MutationObserver`, and a single delegated `contextmenu` listener for both active and archived sidebar rows.
 - **Zero quota probing**: Reads only Paseo's cached client provider/agent snapshots and never queries provider quota or Antigravity endpoints.
-- **Local device storage**: Favorites, recent models, and UI preferences are stored locally via Paseo device-scoped plugin settings.
+- **Local device storage**: Favorites and UI preferences are stored locally via Paseo device-scoped plugin settings.

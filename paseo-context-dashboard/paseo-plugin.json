@@ -1,11 +1,11 @@
 {
   "id": "paseo-context-dashboard",
-  "name": "用量看板",
-  "description": "实时监测上下文窗口占用率、输出速率、缓存命中率与活跃度热力图，支持光学浅水瓶可视化、一键手动 /compact 与 AI 用量账单小票分享。",
+  "name": "Context Dashboard",
+  "description": "Real-time context window usage, token throughput, cache hit rate, activity heatmap, one-click manual /compact, and shareable usage receipts.",
   "translations": {
-    "en": {
-      "name": "Context Dashboard",
-      "description": "Real-time context window usage, token throughput, cache hit rate, activity heatmap, one-click manual /compact, and shareable usage receipts."
+    "zh-CN": {
+      "name": "用量看板",
+      "description": "实时监测上下文窗口占用率、输出速率、缓存命中率与活跃度热力图，支持光学浅水瓶可视化、一键手动 /compact 与 AI 用量账单小票分享。"
     }
   },
   "icon": "assets/icon.png",

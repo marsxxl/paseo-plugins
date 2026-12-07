@@ -1,11 +1,11 @@
 {
   "id": "paseo-tasks-board",
-  "name": "任务看板",
-  "description": "多泳道任务看板：支持待输入 / 运行中 / 待查看 / 已完成 / 已归档实时分组、键盘 1/2/3 极速权限审批（允许一次 / 始终允许 / 拒绝）、侧边栏计数徽章与可拖拽右侧详情面板。",
+  "name": "Tasks Board",
+  "description": "Multi-lane Kanban Tasks Board for Paseo agents with live status counters, keyboard 1/2/3 instant permission approval, keyboard navigation, and a resizable details inspector.",
   "translations": {
-    "en": {
-      "name": "Tasks Board",
-      "description": "Multi-lane Kanban Tasks Board for Paseo agents with live status counters, keyboard 1/2/3 instant permission approval, keyboard navigation, and a resizable details inspector."
+    "zh-CN": {
+      "name": "任务看板",
+      "description": "多泳道任务看板：支持待输入 / 运行中 / 待查看 / 已完成 / 已归档实时分组、键盘 1/2/3 极速权限审批（允许一次 / 始终允许 / 拒绝）、侧边栏计数徽章与可拖拽右侧详情面板。"
     }
   },
   "icon": "assets/icon.png",

@@ -1,11 +1,11 @@
 {
   "id": "paseo-theme-studio",
-  "name": "主题工坊",
-  "description": "内置 8 套精选主题（Ivory / Codex / Claude / Porcelain）与 14 色调色工坊，支持悬浮窗口皮肤、增强选择器外观、原生 Markdown 排版、隐藏鼠标焦点框与界面中文补全。",
+  "name": "Theme Studio",
+  "description": "8 curated Ivory, Codex, Claude, and Porcelain light/dark Paseo themes, a visual 14-token palette editor with live preview, UI chrome skin, native Markdown typography presets, pointer focus-ring polish, and Chinese UI localization.",
   "translations": {
-    "en": {
-      "name": "Theme Studio",
-      "description": "8 curated Ivory, Codex, Claude, and Porcelain light/dark Paseo themes, a visual 14-token palette editor with live preview, UI chrome skin, native Markdown typography presets, pointer focus-ring polish, and Chinese UI localization."
+    "zh-CN": {
+      "name": "主题工坊",
+      "description": "内置 8 套精选主题（Ivory / Codex / Claude / Porcelain）与 14 色调色工坊，支持悬浮窗口皮肤、增强选择器外观、原生 Markdown 排版、隐藏鼠标焦点框与界面中文补全。"
     }
   },
   "icon": "assets/icon.png",

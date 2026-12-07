@@ -1,5 +1,9 @@
-import type { PaseoApi } from "@getpaseo/client";
-import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
+import type {
+  PluginHandlerContext,
+  PluginSubscriptionContext,
+} from "@getpaseo/plugin/server";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 import {
   isAntigravityProvider,
   type ContextInspectorData,

@@ -680,10 +680,15 @@ export class ChatNavigatorStore {
     this.preferredTab = tab;
     this.emitUi();
     if (!targetWs) return;
-    this.client.openPanel(NAVIGATOR_PANEL_ID, {
-      workspaceId: targetWs,
-      location: "explorer",
-    });
+    try {
+      const layout = this.client.workspaceLayout(targetWs);
+      layout.open({ panelId: NAVIGATOR_PANEL_ID }, { placement: { type: "explorer" } });
+      if (!layout.get().explorer.visible) {
+        layout.explorer.show();
+      }
+    } catch {
+      // Workspace may not be loaded on this client yet.
+    }
   }
 
   getAllWorkspaces(): PaseoWorkspace[] {

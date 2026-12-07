@@ -143,8 +143,8 @@ export default function contribute(client: PluginClientContext) {
     icon: "Gauge",
     context: "agent",
     keywords: ["context", "token", "cache", "speed", "quota", "dashboard", "上下文"],
-    onSelect({ openPanel }) {
-      openPanel(SESSION_PANEL_ID);
+    onSelect({ agent, workspaceLayout }) {
+      workspaceLayout.open({ panelId: SESSION_PANEL_ID, params: { agentId: agent.id } });
     },
   });
 
@@ -153,8 +153,8 @@ export default function contribute(client: PluginClientContext) {
     description: "打开当前会话的上下文与 Token 仪表盘",
     argumentHint: "",
     context: "agent",
-    onSubmit({ openPanel }) {
-      openPanel(SESSION_PANEL_ID);
+    onSubmit({ agent, workspaceLayout }) {
+      workspaceLayout.open({ panelId: SESSION_PANEL_ID, params: { agentId: agent.id } });
     },
   });
 

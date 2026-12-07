@@ -217,13 +217,16 @@ export default function contribute(client: PluginClientContext) {
     description: initialCopy.slashTocDescription,
     argumentHint: initialCopy.slashTocArgHint,
     context: "agent",
-    onSubmit({ workspace, agent, args, openPanel }) {
+    onSubmit({ workspace, agent, args, workspaceLayout }) {
       store.markActiveAgent(agent.id, workspace.id);
       store.setPreferredTab("outline");
       if (args.trim()) {
         store.setOutlineFilterSeed(args.trim());
       }
-      openPanel(NAVIGATOR_PANEL_ID, { location: "explorer" });
+      workspaceLayout.open({ panelId: NAVIGATOR_PANEL_ID }, { placement: { type: "explorer" } });
+      if (!workspaceLayout.get().explorer.visible) {
+        workspaceLayout.explorer.show();
+      }
     },
   });
 
@@ -271,10 +274,13 @@ export default function contribute(client: PluginClientContext) {
     icon: "ListTree",
     keywords: ["toc", "outline", "navigator", "bookmarks", "大纲", "目录", "书签", "导航"],
     context: "workspace",
-    onSelect({ workspace, openPanel }) {
+    onSelect({ workspace, workspaceLayout }) {
       store.markActiveWorkspace(workspace.id);
       store.setPreferredTab("outline");
-      openPanel(NAVIGATOR_PANEL_ID, { location: "explorer" });
+      workspaceLayout.open({ panelId: NAVIGATOR_PANEL_ID }, { placement: { type: "explorer" } });
+      if (!workspaceLayout.get().explorer.visible) {
+        workspaceLayout.explorer.show();
+      }
     },
   });
 

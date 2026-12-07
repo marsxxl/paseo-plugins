@@ -3588,6 +3588,7 @@ export function installThemeChromeEngine(
   const tagHeaderGitWrappers = (roots: WebElement[]) => {
     if (!config.hideHeaderGitButton) return;
     for (const cta of withinRoots(roots, '[data-testid="changes-primary-cta"]')) {
+      if (cta.closest('[data-testid="workspace-explorer-sidebar"]')) continue;
       const splitButton = cta.parentElement;
       if (
         !splitButton ||
@@ -3842,7 +3843,7 @@ export function installThemeChromeEngine(
     // Tag boundary between core nav items and plugin header items inside `[data-ts-win="nav"]`
     // (runs once when sidebar/plugin nav mounts; replaces wide blank gap with a clean 1px inset hairline).
     const NATIVE_NAV_SEL =
-      '[data-testid="sidebar-global-new-workspace"], [data-testid="sidebar-history"], [data-testid="sidebar-search"], [data-testid="sidebar-schedules"]';
+      '[data-testid="sidebar-global-new-workspace"], [data-testid="sidebar-sessions"], [data-testid="sidebar-search"], [data-testid="sidebar-schedules"]';
     const newWsEls = new Set<WebElement>(
       withinRoots(roots, '[data-testid="sidebar-global-new-workspace"]'),
     );

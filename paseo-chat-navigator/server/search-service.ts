@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { RpcInput } from "@getpaseo/plugin";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 import type {
   ChatNavigatorSettingsValues,
   ChatProviderSource,

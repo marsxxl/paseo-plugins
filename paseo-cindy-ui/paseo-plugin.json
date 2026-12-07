@@ -1,11 +1,11 @@
 {
   "id": "paseo-cindy-ui",
-  "name": "Cindy 风格界面（侧边栏与模型面板）",
-  "description": "将 Cindy 的极简双态侧边栏与统一模型参数面板（48px 来源栏、手风琴标签、收藏参数副本与绝对档位色 EffortSlider）带入 Paseo，支持活跃与已归档对话右键永久删除、按需折叠归档列表，零轮询且可随时恢复原生模型按钮。",
+  "name": "Cindy UI (Sidebar & Model Picker)",
+  "description": "Brings Cindy's minimal dual-state sidebar and unified model picker (48px provider rail, search, favorites, and absolute-tier EffortSlider) to Paseo, with permanent conversation deletion and an on-demand collapsible Archived section.",
   "translations": {
-    "en": {
-      "name": "Cindy UI (Sidebar & Model Picker)",
-      "description": "Brings Cindy's minimal dual-state sidebar and unified model picker (48px provider rail, accordion sub-tabs, favorites, and absolute-tier EffortSlider) to Paseo, with permanent conversation deletion and an on-demand collapsible Archived section."
+    "zh-CN": {
+      "name": "Cindy 风格界面（侧边栏与模型面板）",
+      "description": "将 Cindy 的极简双态侧边栏与统一模型参数面板（48px 来源栏、即时搜索、收藏参数副本与绝对档位色 EffortSlider）带入 Paseo，支持活跃与已归档对话右键永久删除、按需折叠归档列表，零轮询且可随时恢复原生模型按钮。"
     }
   },
   "icon": "assets/icon.png",
