@@ -248,6 +248,7 @@ const CUSTOM_THEME_CATALOG_PREFIX = `${PLUGIN_ID}/theme/`;
 const HIDDEN_DOC_ATTR = "data-ts-doc-hidden";
 const STARTUP_MICROTASK_WINDOW_MS = 2500;
 const LEGACY_POLISH_STYLE_ID = "paseo-theme-studio-css";
+const LEGACY_PORCELAIN_STYLE_ID = "paseo-theme-studio-porcelain";
 const LEGACY_CHROME_STYLE_ID = "paseo-theme-studio-chrome";
 const CHROME_SURFACE_STYLE_ID = "paseo-theme-studio-surface";
 const CHROME_PICKER_STYLE_ID = "paseo-theme-studio-picker";
@@ -261,7 +262,7 @@ const POLISH_SLICE_SPECS: ReadonlyArray<{
   guardPositionals: boolean;
 }> = [
   { key: "explorerBg", id: "paseo-theme-studio-explorer-bg", guardPositionals: false },
-  { key: "porcelainMaterial", id: "paseo-theme-studio-porcelain", guardPositionals: false },
+  { key: "themeMaterial", id: "paseo-theme-studio-theme-material", guardPositionals: false },
   { key: "strongLightInk", id: "paseo-theme-studio-light-ink", guardPositionals: false },
   { key: "subpixel", id: "paseo-theme-studio-subpixel", guardPositionals: false },
   { key: "boldSidebar", id: "paseo-theme-studio-bold-sidebar", guardPositionals: true },
@@ -758,6 +759,7 @@ let appliedPolishSlices: Partial<Record<keyof StudioPolishCssSlices, string>> = 
 export function applyStudioPolishStyles(slices: StudioPolishCssSlices): void {
   if (!isWebReady() || !document) return;
   document.getElementById(LEGACY_POLISH_STYLE_ID)?.remove();
+  document.getElementById(LEGACY_PORCELAIN_STYLE_ID)?.remove();
   for (const spec of POLISH_SLICE_SPECS) {
     const next = slices[spec.key].trim();
     const prev = appliedPolishSlices[spec.key];
@@ -775,6 +777,7 @@ export function removeStudioCss(): void {
   cancelAllCssGuardFrames();
   if (!isWebReady() || !document) return;
   document.getElementById(LEGACY_POLISH_STYLE_ID)?.remove();
+  document.getElementById(LEGACY_PORCELAIN_STYLE_ID)?.remove();
   for (const spec of POLISH_SLICE_SPECS) {
     document.getElementById(spec.id)?.remove();
   }
@@ -2545,7 +2548,7 @@ export function installThemeChromeEngine(
   const extractThinkingLabel = (chip: WebElement): string => {
     const raw = (chip.getAttribute("aria-label") ?? chip.getAttribute("title") ?? "").trim();
     if (!raw) return "";
-    const paren = /\(([^)]+)\)\s*$/.exec(raw);
+    const paren = /[(（]([^)）]+)[)）]\s*$/.exec(raw);
     if (paren?.[1]) return paren[1].trim();
     const colon = /[:：]\s*([^·•(|]+?)(?:\s*[⇧⌘⌃⌥].*)?$/.exec(raw);
     if (colon?.[1]) return colon[1].trim();
@@ -2554,6 +2557,7 @@ export function installThemeChromeEngine(
 
   const syncThinkingChipLabels = (composer: WebElement) => {
     const chips = composer.querySelectorAll('[data-testid="agent-thinking-selector"]');
+    const translateLabel = config.zhUiPatch && config.locale === "zh";
     for (let i = 0; i < chips.length; i += 1) {
       const chip = chips[i];
       if (!chip) continue;
@@ -2563,7 +2567,8 @@ export function installThemeChromeEngine(
         }
         continue;
       }
-      const label = extractThinkingLabel(chip);
+      const rawLabel = extractThinkingLabel(chip);
+      const label = rawLabel && translateLabel ? (translateUiString(rawLabel) ?? rawLabel) : rawLabel;
       if (label) {
         setAttrIfDiff(chip, "data-ts-thinking-label", label);
       } else if (chip.hasAttribute("data-ts-thinking-label")) {
@@ -4494,6 +4499,13 @@ export function installThemeChromeEngine(
         applyZhUiPatch(bodyArr);
       } else {
         restoreZhUiPatch();
+      }
+      if (config.uiSurfaceSkin || config.enhancedPickers) {
+        const composers = doc.querySelectorAll('[data-testid="message-input-root"]');
+        for (let i = 0; i < composers.length; i += 1) {
+          const c = composers[i];
+          if (c) syncThinkingChipLabels(c);
+        }
       }
       syncDomObserver();
     } else if (nextZhActive) {

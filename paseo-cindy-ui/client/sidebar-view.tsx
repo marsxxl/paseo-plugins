@@ -56,6 +56,7 @@ import {
   formatCompactRelativeTime,
   formatElapsedMmSs,
   formatShortEffortLabel,
+  getEngineBrandColor,
 } from "./palette";
 import type { CindyRuntimeStore, ProviderCatalogEntry } from "./runtime-store";
 import { useQueuedSettingsPatch } from "./use-queued-settings";
@@ -694,6 +695,7 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
   onOpenFallbackModal,
 }: CindyRowInnerProps) {
   const [hovered, setHovered] = useState(false);
+  const iconUid = useId();
   const rowRef = useRef<View | null>(null);
   const archiveBtnRef = useRef<View | null>(null);
   const moreBtnRef = useRef<View | null>(null);
@@ -778,14 +780,21 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
   const isAttention = !isRunning && ws.indicator === "attention";
 
   const showRemoteArc = isRemoteHost && displayConfig.sidebarShowRemoteSignal;
+  const showBrandColor = !isRunning && (isActive || hovered);
   const iconColor = isRunning
     ? CINDY_COLORS.thinkingOrange
-    : isActive
-      ? tokens.textEmphasis
+    : showBrandColor
+      ? getEngineBrandColor(
+          provider,
+          tokens.dark,
+          isActive ? tokens.textEmphasis : tokens.textSecondary,
+        )
       : tokens.textSecondary;
   const engineIcon = getEngineSvgIcon(provider, modelId, {
     color: iconColor,
     remote: showRemoteArc,
+    multicolor: showBrandColor,
+    gradientKey: `sb-${iconUid}`,
   });
 
   const subtitleParts: string[] = [];
@@ -1467,6 +1476,7 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
   const engineIcon = getEngineSvgIcon(item.provider, item.model, {
     color: tokens.textTertiary,
     remote: false,
+    multicolor: false,
   });
 
   const subtitleParts: string[] = [];

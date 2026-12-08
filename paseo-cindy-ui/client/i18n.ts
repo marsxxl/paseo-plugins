@@ -99,7 +99,6 @@ export interface CindyStrings {
   groupFavoritesHint: string;
   groupCurrentEngine: string;
   groupOtherEngines: string;
-  engineLockedHint: string;
   flyoutEffortLabel: string;
   flyoutEffortUnsupported: string;
   flyoutFaster: string;
@@ -110,7 +109,6 @@ export interface CindyStrings {
   flyoutEngineLabel: string;
   engineCurrentTag: string;
   engineOtherTag: string;
-  switchViaNativePicker: string;
   flyoutContextPrefix: string;
   flyoutResetDefault: string;
   flyoutRecommended: string;
@@ -284,7 +282,6 @@ const ZH: CindyStrings = {
   groupFavoritesHint: "独立参数副本",
   groupCurrentEngine: "当前引擎可用",
   groupOtherEngines: "其他引擎（原生切换）",
-  engineLockedHint: "支持通过 Paseo 原生选择器中途切换引擎；点击下方模型或按钮即可打开",
   flyoutEffortLabel: "推理强度",
   flyoutEffortUnsupported: "该模型不支持调节推理强度",
   flyoutFaster: "更快",
@@ -295,7 +292,6 @@ const ZH: CindyStrings = {
   flyoutEngineLabel: "所属引擎",
   engineCurrentTag: "当前 ✓",
   engineOtherTag: "原生切换",
-  switchViaNativePicker: "用原生选择器切换 Provider",
   flyoutContextPrefix: "模型 ID",
   flyoutResetDefault: "恢复默认",
   flyoutRecommended: "推荐默认",
@@ -473,8 +469,6 @@ const EN: CindyStrings = {
   groupFavoritesHint: "Saved presets",
   groupCurrentEngine: "Current Engine",
   groupOtherEngines: "Other Engines (Native Switch)",
-  engineLockedHint:
-    "Switch providers mid-chat via Paseo's native picker — click any model or the button below.",
   flyoutEffortLabel: "Reasoning Effort",
   flyoutEffortUnsupported: "This model has no adjustable effort levels",
   flyoutFaster: "Faster",
@@ -485,7 +479,6 @@ const EN: CindyStrings = {
   flyoutEngineLabel: "Engine",
   engineCurrentTag: "Active ✓",
   engineOtherTag: "Native switch",
-  switchViaNativePicker: "Switch via native picker",
   flyoutContextPrefix: "Model ID",
   flyoutResetDefault: "Reset",
   flyoutRecommended: "Recommended",

@@ -1,9 +1,11 @@
 import type { PluginSvgIcon } from "@getpaseo/plugin/client";
 
 /**
- * Monochrome brand and engine SVG marks adapted from Cindy's brandMarkPaths.ts.
- * All icons use `currentColor` (or explicit brand color when requested) so they render
- * cleanly across Desktop, Web, iOS, and Android via Paseo's native `<Icon icon={{ svg }} />`.
+ * Brand and engine SVG marks adapted from Cindy's brandMarkPaths.ts.
+ * Supports solid brand colors (`currentColor`) as well as Google Antigravity's
+ * 4-color curved floating arch gradient with per-instance unique gradient IDs
+ * (avoids Chromium's hidden-DOM duplicate `<linearGradient id>` bug across
+ * collapsed folders and background tabs).
  */
 
 const ANTHROPIC_PATH =
@@ -24,11 +26,59 @@ const CODEX_PROMPT_PATH =
 const GEMINI_STAR_PATH =
   "M12 2C12.9 7.2 16.8 11.1 22 12C16.8 12.9 12.9 16.8 12 22C11.1 16.8 7.2 12.9 2 12C7.2 11.1 11.1 7.2 12 2Z";
 
-const ANTIGRAVITY_A_PATH =
-  "M12 3.2L20.4 20.4H16.6L14.7 16.2H9.3L7.4 20.4H3.6L12 3.2ZM12 9.1L10.3 13.2H13.7L12 9.1Z";
+const ANTIGRAVITY_ARCH_PATH =
+  "M19.94 20.59c1.09.82 2.73.27 1.23-1.23C16.67 15 17.62 3 12.03 3S7.39 15 2.89 19.36c-1.64 1.64.14 2.05 1.23 1.23c4.23-2.86 3.95-7.91 7.91-7.91s3.68 5.05 7.91 7.91";
 
 const REMOTE_SIGNAL_SVG_INNER =
   '<path d="M19 1.6A3.8 3.8 0 0 1 22.8 5.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="19.6" cy="4.8" r="1.2" fill="currentColor"/>';
+
+let autoGradientSeq = 0;
+
+function fnv1aHash36(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36).padStart(6, "0");
+}
+
+function makeAntigravityGradientId(gradientKey?: string): string {
+  if (gradientKey) {
+    return `cag-${fnv1aHash36(gradientKey)}`;
+  }
+  autoGradientSeq = (autoGradientSeq + 1) % 0x7fffffff;
+  return `cag-a${autoGradientSeq.toString(36)}`;
+}
+
+function buildAntigravityArchBody(
+  scaleTransform: string,
+  multicolor: boolean,
+  gradientKey?: string,
+): string {
+  if (!multicolor) {
+    return `<g${scaleTransform}><path fill="currentColor" d="${ANTIGRAVITY_ARCH_PATH}"/></g>`;
+  }
+  const gradId = makeAntigravityGradientId(gradientKey);
+  return (
+    `<defs><linearGradient id="${gradId}" x1="2" y1="20" x2="22" y2="16" gradientUnits="userSpaceOnUse">` +
+    '<stop offset="0%" stop-color="#4285F4"/>' +
+    '<stop offset="30%" stop-color="#4285F4"/>' +
+    '<stop offset="48%" stop-color="#EA4335"/>' +
+    '<stop offset="68%" stop-color="#FBBC04"/>' +
+    '<stop offset="100%" stop-color="#34A853"/>' +
+    `</linearGradient></defs><g${scaleTransform}><path fill="url(#${gradId})" d="${ANTIGRAVITY_ARCH_PATH}"/></g>`
+  );
+}
+
+export interface CindySvgIconOptions {
+  color?: string;
+  remote?: boolean;
+  /** Render Google 4-color gradient for Antigravity arch (false keeps crisp `currentColor`). */
+  multicolor?: boolean;
+  /** Deterministic per-instance key (e.g. from React `useId()`) to isolate SVG gradient IDs. */
+  gradientKey?: string;
+}
 
 function wrapSvg(inner: string, color?: string): PluginSvgIcon {
   const colorAttr = color ? ` color="${color}"` : "";
@@ -47,12 +97,36 @@ export type EngineGlyphKind =
   | "anthropic"
   | "generic";
 
+function matchModelFamilyGlyphKind(model: string | null | undefined): EngineGlyphKind | null {
+  const m = (model ?? "").toLowerCase();
+  if (!m) return null;
+  const leaf = m.includes("/") ? m.slice(m.lastIndexOf("/") + 1) : m;
+  if (
+    m.includes("claude") ||
+    m.includes("anthropic") ||
+    leaf.includes("opus") ||
+    leaf.includes("sonnet") ||
+    leaf.includes("haiku")
+  ) {
+    return "anthropic";
+  }
+  if (
+    m.includes("gpt") ||
+    m.includes("codex") ||
+    m.includes("openai") ||
+    /^o[134](?:$|[._-])/.test(leaf)
+  ) {
+    return "openai";
+  }
+  if (m.includes("gemini") || m.includes("google")) return "gemini";
+  return null;
+}
+
 export function resolveEngineGlyphKind(
   provider: string | null | undefined,
   model?: string | null,
 ): EngineGlyphKind {
   const p = (provider ?? "").toLowerCase();
-  const m = (model ?? "").toLowerCase();
   if (p.includes("claude")) return "claude";
   if (p.includes("codex")) return "codex";
   if (p === "pi" || p.startsWith("pi-") || p.endsWith("-pi")) return "pi";
@@ -62,24 +136,17 @@ export function resolveEngineGlyphKind(
   if (p.includes("openai")) return "openai";
 
   // Fallback by model family when provider name is generic
-  if (m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("haiku")) {
-    return "anthropic";
-  }
-  if (m.includes("gpt") || m.includes("codex") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4")) {
-    return "openai";
-  }
-  if (m.includes("gemini")) return "gemini";
-  return "generic";
+  return matchModelFamilyGlyphKind(model) ?? "generic";
 }
 
 /**
- * Returns the provider/brand mark for model rows and rail (e.g. Anthropic A\, OpenAI blossom,
- * Antigravity A, Gemini 4-point star).
+ * Returns the provider/brand mark for model rows, rail, and composer pill
+ * (e.g. Anthropic A\, OpenAI blossom, Pi π, Antigravity floating arch, Gemini 4-point star).
  */
 export function getBrandSvgIcon(
   provider: string | null | undefined,
   model?: string | null,
-  options?: { color?: string; remote?: boolean },
+  options?: CindySvgIconOptions,
 ): PluginSvgIcon {
   const kind = resolveEngineGlyphKind(provider, model);
   const remoteOverlay = options?.remote ? REMOTE_SIGNAL_SVG_INNER : "";
@@ -99,7 +166,7 @@ export function getBrandSvgIcon(
       body = `<g${scaleTransform} fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 6.6h16.8"/><path d="M8.4 6.6v11.8"/><path d="M15.6 6.6v9.6c0 1.5.9 2.2 2.4 2.2"/></g>`;
       break;
     case "antigravity":
-      body = `<g${scaleTransform}><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="${ANTIGRAVITY_A_PATH}"/></g>`;
+      body = buildAntigravityArchBody(scaleTransform, Boolean(options?.multicolor), options?.gradientKey);
       break;
     case "gemini":
       body = `<g${scaleTransform}><path fill="currentColor" d="${GEMINI_STAR_PATH}"/></g>`;
@@ -114,12 +181,12 @@ export function getBrandSvgIcon(
 
 /**
  * Returns the agent harness / CLI mark for sidebar task rows and model row right-hand badges
- * (Claude Code pixel face, Codex flower + `>_`, Pi `π`, Antigravity, Gemini).
+ * (Claude Code pixel face, Codex flower + `>_`, Pi `π`, Antigravity floating arch, Gemini).
  */
 export function getEngineSvgIcon(
   provider: string | null | undefined,
   model?: string | null,
-  options?: { color?: string; remote?: boolean },
+  options?: CindySvgIconOptions,
 ): PluginSvgIcon {
   const kind = resolveEngineGlyphKind(provider, model);
   const remoteOverlay = options?.remote ? REMOTE_SIGNAL_SVG_INNER : "";
@@ -141,7 +208,7 @@ export function getEngineSvgIcon(
       body = `<g${scaleTransform} fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 6.6h16.8"/><path d="M8.4 6.6v11.8"/><path d="M15.6 6.6v9.6c0 1.5.9 2.2 2.4 2.2"/></g>`;
       break;
     case "antigravity":
-      body = `<g${scaleTransform}><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="${ANTIGRAVITY_A_PATH}"/></g>`;
+      body = buildAntigravityArchBody(scaleTransform, Boolean(options?.multicolor), options?.gradientKey);
       break;
     case "gemini":
       body = `<g${scaleTransform}><path fill="currentColor" d="${GEMINI_STAR_PATH}"/></g>`;

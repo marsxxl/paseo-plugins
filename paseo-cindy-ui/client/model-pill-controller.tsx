@@ -9,7 +9,12 @@ import { Platform, View, type ViewProps } from "react-native";
 import { getStrings, resolveLocale } from "./i18n";
 import { getBrandSvgIcon } from "./icons";
 import { createCindyModelPickerPopover } from "./model-picker-popover";
-import { compactModelDisplayName, formatShortEffortLabel } from "./palette";
+import {
+  compactModelDisplayName,
+  formatShortEffortLabel,
+  getEngineBrandColor,
+  isDarkTheme,
+} from "./palette";
 import type { CindyRuntimeStore, TrackedAgentInfo } from "./runtime-store";
 import { attachCindyPillPresentScope } from "./web";
 
@@ -55,7 +60,7 @@ function buildPillId(agentId: string): string {
 
 function createModelPillIcon(store: CindyRuntimeStore) {
   return function CindyModelPillIcon(props: PluginButtonIconProps) {
-    const { size, color } = props;
+    const { size, color, theme } = props;
     const agentId = props.context === "agent" ? props.agentId : "";
     const markerRef = useRef<View | null>(null);
     const rawId = useId();
@@ -82,7 +87,13 @@ function createModelPillIcon(store: CindyRuntimeStore) {
     const sepIdx = identityKey.indexOf("\0");
     const provider = sepIdx >= 0 ? identityKey.slice(0, sepIdx) : "";
     const model = sepIdx >= 0 ? identityKey.slice(sepIdx + 1) : "";
-    const icon = getBrandSvgIcon(provider || null, model || null, { color });
+    const dark = isDarkTheme(theme);
+    const pillColor = provider ? getEngineBrandColor(provider, dark, color) : color;
+    const icon = getBrandSvgIcon(provider || null, model || null, {
+      color: pillColor,
+      multicolor: true,
+      gradientKey: `pill-${rawId}`,
+    });
 
     // Interlock: mark this composer's `message-input-root` ONLY while Cindy's pill is live in DOM.
     // Guarantees Paseo's native buttons automatically remain visible if a pill is ever absent.
@@ -99,7 +110,7 @@ function createModelPillIcon(store: CindyRuntimeStore) {
         style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}
         {...MODEL_PILL_MARKER}
       >
-        <Icon icon={icon} size={size} color={color} />
+        <Icon icon={icon} size={size} color={pillColor} />
       </View>
     );
   };

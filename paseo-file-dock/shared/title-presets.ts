@@ -59,6 +59,29 @@ export interface StylePresetMeta {
   readonly aliases: readonly string[];
 }
 
+export const CATEGORY_TAGS = [
+  "开发",
+  "修复",
+  "排查",
+  "优化",
+  "重构",
+  "审查",
+  "配置",
+  "部署",
+  "调研",
+  "设计",
+  "规划",
+  "分析",
+  "写作",
+  "制图",
+  "整理",
+  "翻译",
+  "学习",
+  "查询",
+] as const;
+
+const CATEGORY_TAGS_LIST = CATEGORY_TAGS.map((tag) => `[${tag}]`).join("");
+
 export const BUILTIN_PRESETS: readonly StylePresetMeta[] = [
   {
     id: "verb",
@@ -82,22 +105,21 @@ export const BUILTIN_PRESETS: readonly StylePresetMeta[] = [
     id: "tag",
     nameZh: "标签分类风",
     nameEn: "Bracketed category tag",
-    summaryZh: "[类型] + 对象与具体区分点，归类最清晰",
-    summaryEn: "[Tag] + specific topic for quick grouping",
+    summaryZh: "[类型] + 对象与具体区分点，内置 18 类标签归类更精准",
+    summaryEn: "[Tag] + specific topic across 18 categories for clear grouping",
     examplesByDetail: {
-      compact: ["[调研] Prism 模型切换", "[制图] Paseo 信息卡", "[优化] 选项弹窗提示"],
+      compact: ["[调研] Prism 模型切换", "[制图] Paseo 信息卡", "[修复] 弹窗卡顿问题"],
       balanced: [
         "[调研] 复刻 Prism 模型切换与滑块",
-        "[优化] 选项确认弹窗醒目度与防卡顿",
+        "[修复] 选项确认弹窗醒目度与防卡顿",
         "[开发] 行内代码点击复制剪贴板插件",
       ],
       detailed: [
         "[调研] 在 Paseo 复刻 Obsidian Prism 模型切换与星空滑块",
-        "[优化] Paseo 提供选项时不自动弹出导致卡界面的问题",
+        "[修复] Paseo 提供选项时不自动弹出导致卡界面的问题",
       ],
     },
-    basePrompt:
-      "始终使用简体中文生成一个带二字分类标签的工作区标题，格式严格为「[标签] 具体主题」。标签从 [开发][调研][优化][排查][写作][制图][配置][查询] 中选一个最贴合的。保留 Paseo、Prism、Gemini、Obsidian、Skills 等英文专有名词不硬译，其余全部使用简体中文。不要包含引号、句号或解释。",
+    basePrompt: `始终使用简体中文生成一个带二字分类标签的工作区标题，格式严格为「[标签] 具体主题」。标签必须从以下 18 个固定分类中选一个最贴合的：${CATEGORY_TAGS_LIST}。保留 Paseo、Prism、Gemini、Obsidian、Skills 等英文专有名词不硬译，其余全部使用简体中文。不要包含引号、句号或解释。`,
     aliases: ["tag", "2", "标签", "分类"],
   },
   {
@@ -125,15 +147,19 @@ export const BUILTIN_PRESETS: readonly StylePresetMeta[] = [
     summaryZh: "语义图标开头，长列表里视觉锚点最强",
     summaryEn: "Leading semantic emoji for instant scanning",
     examplesByDetail: {
-      compact: ["🔮 Prism 模型切换", "🎨 Paseo 信息卡", "📊 智能体工作进度"],
-      balanced: ["🔮 复刻 Prism 模型切换与滑块", "🎨 Paseo 仓库 TE 风格信息卡"],
+      compact: ["🧭 Prism 模型切换", "🎨 Paseo 信息卡", "🐛 弹窗卡顿修复"],
+      balanced: [
+        "🧭 复刻 Prism 模型切换与滑块",
+        "🎨 Paseo 仓库 TE 风格信息卡",
+        "🐛 修复选项弹窗卡顿与醒目度",
+      ],
       detailed: [
-        "🔮 在 Paseo 复刻 Obsidian Prism 模型切换与星空滑块",
-        "🛠️ Paseo 提供选项时不自动弹出与醒目度改造",
+        "🧭 在 Paseo 复刻 Obsidian Prism 模型切换与星空滑块",
+        "🐛 修复 Paseo 提供选项时不自动弹出导致卡界面的问题",
       ],
     },
     basePrompt:
-      "始终使用简体中文生成一个「单个语义 Emoji + 空格 + 具体标题」的工作区标题，只用 1 个最贴合任务类型的 Emoji 开头。保留 Paseo、Prism、Gemini、Obsidian、Skills 等英文专有名词不硬译，其余全部使用简体中文。不要包含引号、句号或解释。",
+      "始终使用简体中文生成一个「单个语义 Emoji + 空格 + 具体标题」的工作区标题，只用 1 个最贴合任务类型的 Emoji 开头（常用参考：💻开发 🐛修复 🔍排查 ⚡优化 ♻️重构 🛡️审查 ⚙️配置 🚀部署 🧭调研 🎨设计/制图 📋规划 📊分析 ✍️写作 🗂️整理 🌐翻译 📚学习 🔎查询，也可按具体主题选用更贴切的单个 Emoji，避免千篇一律用 ✨）。保留 Paseo、Prism、Gemini、Obsidian、Skills 等英文专有名词不硬译，其余全部使用简体中文。不要包含引号、句号或解释。",
     aliases: ["emoji", "4", "表情", "图标"],
   },
 ];

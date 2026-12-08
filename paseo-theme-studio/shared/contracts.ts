@@ -90,8 +90,8 @@ export const PolishOptionsSchema = z.object({
   centerControlFont: z.boolean().default(true),
   /** Suppress focus outline after mouse click while preserving Tab/keyboard focus rings. */
   pointerFocusRing: z.boolean().default(true),
-  /** Patch remaining untranslated English chrome labels in zh-CN desktop/web UI (off by default on Paseo 0.19+ native zh-CN). */
-  zhUiPatch: z.boolean().default(false),
+  /** Patch remaining untranslated English & mixed zh+en chrome labels in zh-CN desktop/web UI. */
+  zhUiPatch: z.boolean().default(true),
   /** Native Paseo Markdown typography preset (pure CSS on .enrm-text, zero timeline transformer). */
   markdownVariant: MarkdownVariantSchema.default("calm"),
   /** Align Explorer tab bar background with `--colors-surface-sidebar` when a sidebar color is active. */
@@ -118,11 +118,15 @@ export const ThemeStudioSettingsSchema = z.object({
     .max(16)
     .default([
       "preset-ivory",
-      "preset-ivory-ink",
       "preset-codex-dark",
       "preset-claude-dark",
       "preset-porcelain-sky",
       "preset-porcelain-obsidian",
+      "preset-te-paper",
+      "preset-liquid-mist",
+      "preset-matcha-paper",
+      "preset-nothing-mono",
+      "preset-rose-pine",
     ]),
   sidebarPlacement: SidebarPlacementSchema.default("sidebar_footer"),
   language: LanguagePrefSchema.default("auto"),
@@ -136,7 +140,7 @@ export const DEFAULT_STUDIO_SETTINGS: ThemeStudioSettings = ThemeStudioSettingsS
 export const themeStudioSettings = defineSettings({
   id: "preferences",
   scope: "device",
-  version: 4,
+  version: 5,
   schema: ThemeStudioSettingsSchema,
   migrate(values, fromVersion) {
     if (values && typeof values === "object" && !Array.isArray(values)) {
@@ -158,6 +162,9 @@ export const themeStudioSettings = defineSettings({
       }
       if (fromVersion < 4) {
         rawPolish.hideSchedulesNav = true;
+      }
+      if (fromVersion < 5) {
+        rawPolish.zhUiPatch = true;
       }
       return {
         ...record,
@@ -221,7 +228,7 @@ export function makeCustomThemeId(name: string, existingIds: ReadonlySet<string>
 
 export interface StudioPolishCssSlices {
   explorerBg: string;
-  porcelainMaterial: string;
+  themeMaterial: string;
   strongLightInk: string;
   subpixel: string;
   boldSidebar: string;
@@ -230,8 +237,324 @@ export interface StudioPolishCssSlices {
   customCss: string;
 }
 
-const PORCELAIN_SKY_CATALOG_ID = themeCatalogId("preset-porcelain-sky");
-const PORCELAIN_OBSIDIAN_CATALOG_ID = themeCatalogId("preset-porcelain-obsidian");
+interface ThemeMaterialSpec {
+  readonly rootClass: "pluginLight" | "pluginDark";
+  readonly statusSuccess: string;
+  readonly statusWarning: string;
+  readonly statusDanger: string;
+  readonly popShadow: string;
+  readonly popShadowSm: string;
+  readonly panelShadow: string;
+  readonly composerBg: string;
+  readonly composerBorder: string;
+  readonly composerFocusBorder: string;
+  readonly composerShadow: string;
+  readonly composerRadius?: string;
+  readonly bubbleBg: string;
+  readonly bubbleBorder: string;
+  readonly bubbleShadow: string;
+  readonly bubbleRadius?: string;
+  readonly selectionBg: string;
+  readonly selectionFg: string;
+}
+
+// In Paseo 0.19+, `[data-testid="user-message"]` is the full-width row container that
+// wraps both the right-aligned bubble and the hover-only trailing-row (timestamp/copy).
+// Target only the inner bubble element so borders/gradients tightly hug the message.
+const USER_MESSAGE_BUBBLE_SEL =
+  '[data-testid="user-message"] > div > div:not([data-testid="user-message-trailing-row"]):not([role="button"])';
+
+/**
+ * Lightweight, zero-backdrop-filter per-theme material tokens (shadows, hairline specular bevels,
+ * subtle bubble gradients, harmonized status & selection colors) keyed by catalog theme ID.
+ */
+export const THEME_MATERIAL_MAP: Readonly<Record<string, ThemeMaterialSpec>> = {
+  [themeCatalogId("preset-porcelain-sky")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#077a57",
+    statusWarning: "#946200",
+    statusDanger: "#c0392b",
+    popShadow:
+      "0 10px 26px rgba(24, 58, 108, 0.11), 0 1px 3px rgba(24, 58, 108, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
+    popShadowSm: "0 6px 18px rgba(24, 58, 108, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+    panelShadow: "0 1px 3px rgba(24, 58, 108, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
+    composerBg: "#ffffff",
+    composerBorder: "#d5e1f2",
+    composerFocusBorder: "#9dc1fb",
+    composerShadow:
+      "0 3px 12px rgba(24, 58, 108, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.96)",
+    bubbleBg: "linear-gradient(148deg, #f3f8ff 0%, #e6f0fe 100%)",
+    bubbleBorder: "#cfe0f9",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.88)",
+    selectionBg: "rgba(28, 105, 219, 0.18)",
+    selectionFg: "#111824",
+  },
+  [themeCatalogId("preset-porcelain-obsidian")]: {
+    rootClass: "pluginDark",
+    statusSuccess: "#20c997",
+    statusWarning: "#e5ad3c",
+    statusDanger: "#e4716a",
+    popShadow: "0 12px 30px rgba(4, 8, 15, 0.48), inset 0 1px 0 rgba(205, 222, 248, 0.1)",
+    popShadowSm: "0 6px 18px rgba(4, 8, 15, 0.36), inset 0 1px 0 rgba(205, 222, 248, 0.09)",
+    panelShadow: "0 2px 6px rgba(4, 8, 15, 0.34), inset 0 1px 0 rgba(205, 222, 248, 0.08)",
+    composerBg: "#18202f",
+    composerBorder: "#2b3a52",
+    composerFocusBorder: "rgba(104, 164, 255, 0.46)",
+    composerShadow: "0 4px 14px rgba(4, 8, 15, 0.28), inset 0 1px 0 rgba(205, 222, 248, 0.09)",
+    bubbleBg: "linear-gradient(150deg, #21324e 0%, #19263c 100%)",
+    bubbleBorder: "rgba(140, 186, 255, 0.24)",
+    bubbleShadow: "inset 0 1px 0 rgba(205, 222, 248, 0.11)",
+    selectionBg: "rgba(104, 164, 255, 0.26)",
+    selectionFg: "#f4f7fc",
+  },
+  [themeCatalogId("preset-te-paper")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#0a8754",
+    statusWarning: "#b45309",
+    statusDanger: "#c92a2a",
+    popShadow:
+      "0 8px 20px rgba(20, 21, 23, 0.1), 0 1px 2px rgba(20, 21, 23, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+    popShadowSm: "0 4px 14px rgba(20, 21, 23, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.88)",
+    panelShadow: "0 1px 2px rgba(20, 21, 23, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.88)",
+    composerBg: "#f9f9f6",
+    composerBorder: "#c9c9c0",
+    composerFocusBorder: "#c63b00",
+    composerShadow: "0 2px 6px rgba(20, 21, 23, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.94)",
+    composerRadius: "10px",
+    bubbleBg: "linear-gradient(180deg, #ecece6 0%, #e4e4dd 100%)",
+    bubbleBorder: "#c9c9c0",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.78)",
+    bubbleRadius: "10px",
+    selectionBg: "rgba(198, 59, 0, 0.18)",
+    selectionFg: "#141517",
+  },
+  [themeCatalogId("preset-te-field")]: {
+    rootClass: "pluginDark",
+    statusSuccess: "#22c55e",
+    statusWarning: "#f59e0b",
+    statusDanger: "#ef4444",
+    popShadow: "0 12px 28px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.07)",
+    popShadowSm: "0 6px 16px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+    panelShadow: "0 2px 6px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+    composerBg: "#1c1d20",
+    composerBorder: "#34373d",
+    composerFocusBorder: "rgba(255, 90, 31, 0.56)",
+    composerShadow: "0 3px 10px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+    composerRadius: "10px",
+    bubbleBg: "linear-gradient(180deg, #27292e 0%, #202226 100%)",
+    bubbleBorder: "#3a3e45",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.07)",
+    bubbleRadius: "10px",
+    selectionBg: "rgba(255, 90, 31, 0.28)",
+    selectionFg: "#f5f5f2",
+  },
+  [themeCatalogId("preset-liquid-mist")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#0a8458",
+    statusWarning: "#9a6300",
+    statusDanger: "#c9342d",
+    popShadow:
+      "0 12px 30px rgba(20, 56, 98, 0.11), 0 1px 3px rgba(20, 56, 98, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.98), inset 0 -1px 0 rgba(160, 192, 228, 0.24)",
+    popShadowSm:
+      "0 7px 20px rgba(20, 56, 98, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(160, 192, 228, 0.2)",
+    panelShadow:
+      "0 2px 6px rgba(20, 56, 98, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.98), inset 0 -1px 0 rgba(160, 192, 228, 0.18)",
+    composerBg: "#fafdff",
+    composerBorder: "#c4d7ec",
+    composerFocusBorder: "#66afff",
+    composerShadow:
+      "0 4px 16px rgba(20, 56, 98, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.98), inset 0 -1px 0 rgba(160, 192, 228, 0.22)",
+    bubbleBg: "linear-gradient(142deg, #f8fcff 0%, #e4f1fe 100%)",
+    bubbleBorder: "#c2dcf8",
+    bubbleShadow:
+      "0 1px 3px rgba(20, 56, 98, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95)",
+    selectionBg: "rgba(0, 102, 214, 0.17)",
+    selectionFg: "#0f1722",
+  },
+  [themeCatalogId("preset-liquid-prism")]: {
+    rootClass: "pluginDark",
+    statusSuccess: "#2dd4bf",
+    statusWarning: "#f0b443",
+    statusDanger: "#f06e6e",
+    popShadow:
+      "0 14px 34px rgba(2, 7, 14, 0.54), inset 0 1px 0 rgba(215, 238, 255, 0.15), inset 0 -1px 0 rgba(90, 165, 220, 0.08)",
+    popShadowSm:
+      "0 8px 22px rgba(2, 7, 14, 0.42), inset 0 1px 0 rgba(215, 238, 255, 0.13)",
+    panelShadow:
+      "0 2px 8px rgba(2, 7, 14, 0.4), inset 0 1px 0 rgba(215, 238, 255, 0.12)",
+    composerBg: "#141d28",
+    composerBorder: "#2b4056",
+    composerFocusBorder: "rgba(77, 195, 255, 0.5)",
+    composerShadow:
+      "0 5px 18px rgba(2, 7, 14, 0.34), inset 0 1px 0 rgba(215, 238, 255, 0.14)",
+    bubbleBg: "linear-gradient(145deg, #1b2d40 0%, #132130 100%)",
+    bubbleBorder: "rgba(120, 205, 255, 0.26)",
+    bubbleShadow: "inset 0 1px 0 rgba(215, 238, 255, 0.15)",
+    selectionBg: "rgba(77, 195, 255, 0.24)",
+    selectionFg: "#f2f8ff",
+  },
+  [themeCatalogId("preset-matcha-paper")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#1e7a52",
+    statusWarning: "#9a6b15",
+    statusDanger: "#b83c34",
+    popShadow:
+      "0 10px 24px rgba(23, 48, 33, 0.1), 0 1px 3px rgba(23, 48, 33, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.88)",
+    popShadowSm: "0 6px 16px rgba(23, 48, 33, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.86)",
+    panelShadow: "0 1px 3px rgba(23, 48, 33, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.86)",
+    composerBg: "#fafcf8",
+    composerBorder: "#cbd7c6",
+    composerFocusBorder: "#6fa68a",
+    composerShadow: "0 3px 10px rgba(23, 48, 33, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
+    bubbleBg: "linear-gradient(150deg, #eff6eb 0%, #e1eee0 100%)",
+    bubbleBorder: "#c5dac2",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.82)",
+    selectionBg: "rgba(37, 107, 77, 0.18)",
+    selectionFg: "#142019",
+  },
+  [themeCatalogId("preset-deep-forest")]: {
+    rootClass: "pluginDark",
+    statusSuccess: "#4db887",
+    statusWarning: "#d8a648",
+    statusDanger: "#df6e68",
+    popShadow: "0 12px 28px rgba(4, 12, 9, 0.5), inset 0 1px 0 rgba(185, 235, 210, 0.09)",
+    popShadowSm: "0 6px 18px rgba(4, 12, 9, 0.38), inset 0 1px 0 rgba(185, 235, 210, 0.08)",
+    panelShadow: "0 2px 6px rgba(4, 12, 9, 0.34), inset 0 1px 0 rgba(185, 235, 210, 0.07)",
+    composerBg: "#18231f",
+    composerBorder: "#2e433a",
+    composerFocusBorder: "rgba(77, 184, 135, 0.48)",
+    composerShadow: "0 4px 14px rgba(4, 12, 9, 0.28), inset 0 1px 0 rgba(185, 235, 210, 0.08)",
+    bubbleBg: "linear-gradient(150deg, #1f332b 0%, #172721 100%)",
+    bubbleBorder: "rgba(122, 206, 166, 0.22)",
+    bubbleShadow: "inset 0 1px 0 rgba(185, 235, 210, 0.1)",
+    selectionBg: "rgba(77, 184, 135, 0.26)",
+    selectionFg: "#eef7f2",
+  },
+  [themeCatalogId("preset-swiss-grid")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#127a4b",
+    statusWarning: "#a16207",
+    statusDanger: "#d71921",
+    popShadow: "0 8px 22px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.08)",
+    popShadowSm: "0 5px 14px rgba(0, 0, 0, 0.08)",
+    panelShadow: "0 1px 2px rgba(0, 0, 0, 0.06)",
+    composerBg: "#ffffff",
+    composerBorder: "#c8c8cc",
+    composerFocusBorder: "#d71921",
+    composerShadow: "0 2px 6px rgba(0, 0, 0, 0.04)",
+    composerRadius: "10px",
+    bubbleBg: "linear-gradient(180deg, #f1f1f2 0%, #e9e9ec 100%)",
+    bubbleBorder: "#d0d0d5",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.85)",
+    bubbleRadius: "10px",
+    selectionBg: "rgba(215, 25, 33, 0.14)",
+    selectionFg: "#0b0b0c",
+  },
+  [themeCatalogId("preset-nothing-mono")]: {
+    rootClass: "pluginDark",
+    statusSuccess: "#34d399",
+    statusWarning: "#fbbf24",
+    statusDanger: "#ef333b",
+    popShadow: "0 14px 32px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.07)",
+    popShadowSm: "0 8px 20px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+    panelShadow: "0 2px 8px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+    composerBg: "#151518",
+    composerBorder: "#2e2e35",
+    composerFocusBorder: "rgba(239, 51, 59, 0.56)",
+    composerShadow: "0 4px 12px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+    composerRadius: "10px",
+    bubbleBg: "linear-gradient(180deg, #212126 0%, #1a1a1f 100%)",
+    bubbleBorder: "#34343c",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.07)",
+    bubbleRadius: "10px",
+    selectionBg: "rgba(239, 51, 59, 0.26)",
+    selectionFg: "#ffffff",
+  },
+  [themeCatalogId("preset-rose-dawn")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#286983",
+    statusWarning: "#b8741e",
+    statusDanger: "#a64f67",
+    popShadow:
+      "0 10px 26px rgba(87, 65, 92, 0.11), 0 1px 3px rgba(87, 65, 92, 0.05), inset 0 1px 0 rgba(255, 252, 248, 0.92)",
+    popShadowSm: "0 6px 18px rgba(87, 65, 92, 0.09), inset 0 1px 0 rgba(255, 252, 248, 0.9)",
+    panelShadow: "0 1px 3px rgba(87, 65, 92, 0.06), inset 0 1px 0 rgba(255, 252, 248, 0.9)",
+    composerBg: "#fffaf3",
+    composerBorder: "#e1d5d1",
+    composerFocusBorder: "#c47c90",
+    composerShadow:
+      "0 3px 12px rgba(87, 65, 92, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.94)",
+    bubbleBg: "linear-gradient(150deg, #f8edf0 0%, #f1e2e6 100%)",
+    bubbleBorder: "#e3cad1",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 252, 250, 0.88)",
+    selectionBg: "rgba(166, 79, 103, 0.18)",
+    selectionFg: "#2f2b46",
+  },
+  [themeCatalogId("preset-rose-pine")]: {
+    rootClass: "pluginDark",
+    statusSuccess: "#9ccfd8",
+    statusWarning: "#f6c177",
+    statusDanger: "#eb6f92",
+    popShadow: "0 12px 30px rgba(10, 8, 18, 0.54), inset 0 1px 0 rgba(235, 188, 186, 0.11)",
+    popShadowSm: "0 6px 18px rgba(10, 8, 18, 0.4), inset 0 1px 0 rgba(235, 188, 186, 0.09)",
+    panelShadow: "0 2px 6px rgba(10, 8, 18, 0.36), inset 0 1px 0 rgba(235, 188, 186, 0.09)",
+    composerBg: "#1f1d2e",
+    composerBorder: "#3a3556",
+    composerFocusBorder: "rgba(235, 188, 186, 0.46)",
+    composerShadow: "0 4px 14px rgba(10, 8, 18, 0.32), inset 0 1px 0 rgba(235, 188, 186, 0.1)",
+    bubbleBg: "linear-gradient(150deg, #2b243e 0%, #231d34 100%)",
+    bubbleBorder: "rgba(235, 188, 186, 0.24)",
+    bubbleShadow: "inset 0 1px 0 rgba(235, 188, 186, 0.12)",
+    selectionBg: "rgba(235, 188, 186, 0.24)",
+    selectionFg: "#f2f0fa",
+  },
+};
+
+function buildThemeMaterialCss(spec: ThemeMaterialSpec): string {
+  const root = `:root.${spec.rootClass}`;
+  const shadowVar = spec.rootClass === "pluginLight" ? "--ts-pop-shadow-light" : "--ts-pop-shadow";
+  const shadowSmVar =
+    spec.rootClass === "pluginLight" ? "--ts-pop-shadow-sm-light" : "--ts-pop-shadow-sm";
+  const composerRadiusLine = spec.composerRadius
+    ? `\n  border-radius: ${spec.composerRadius} !important;`
+    : "";
+  const bubbleRadiusLine = spec.bubbleRadius
+    ? `\n  border-radius: ${spec.bubbleRadius} !important;`
+    : "";
+
+  return `${root} {
+  --colors-status-success: ${spec.statusSuccess} !important;
+  --colors-status-warning: ${spec.statusWarning} !important;
+  --colors-status-danger: ${spec.statusDanger} !important;
+  ${shadowVar}: ${spec.popShadow};
+  ${shadowSmVar}: ${spec.popShadowSm};
+}
+${root}[data-ts-window="floating"] [data-ts-win="panel"] {
+  box-shadow: ${spec.panelShadow};
+}
+${root} [data-ts-part="composer"] {
+  background-color: ${spec.composerBg} !important;
+  border-color: ${spec.composerBorder} !important;
+  box-shadow: ${spec.composerShadow};${composerRadiusLine}
+}
+${root} [data-ts-part="composer"]:focus-within {
+  border-color: ${spec.composerFocusBorder} !important;
+}
+${root} [data-testid="composer-fullscreen"] [data-ts-part="composer"] {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+${root} ${USER_MESSAGE_BUBBLE_SEL} {
+  background-image: ${spec.bubbleBg};
+  border: 1px solid ${spec.bubbleBorder} !important;
+  box-shadow: ${spec.bubbleShadow};${bubbleRadiusLine}
+}
+${root} ::selection {
+  background-color: ${spec.selectionBg};
+  color: ${spec.selectionFg};
+}`;
+}
 
 /** Build feature-scoped desktop/web polish stylesheets so toggling one switch never rewrites unrelated CSS. */
 export function buildStudioPolishCssSlices(
@@ -244,74 +567,9 @@ export function buildStudioPolishCssSlices(
       ? '[data-testid="workspace-explorer-sidebar"] [data-testid="workspace-tabs-row"] { background-color: var(--colors-surface-sidebar) !important; }'
       : "";
 
-  let porcelainMaterial = "";
-  if (polish.uiSurfaceSkin && activePluginThemeId === PORCELAIN_SKY_CATALOG_ID) {
-    porcelainMaterial = `:root.pluginLight {
-  --colors-status-success: #077a57 !important;
-  --colors-status-warning: #946200 !important;
-  --colors-status-danger: #c0392b !important;
-  --ts-pop-shadow-light: 0 10px 26px rgba(24, 58, 108, 0.11), 0 1px 3px rgba(24, 58, 108, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --ts-pop-shadow-sm-light: 0 6px 18px rgba(24, 58, 108, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-}
-:root.pluginLight[data-ts-window="floating"] [data-ts-win="panel"] {
-  box-shadow: 0 1px 3px rgba(24, 58, 108, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-}
-:root.pluginLight [data-ts-part="composer"] {
-  background-color: #ffffff !important;
-  border-color: #d5e1f2 !important;
-  box-shadow: 0 3px 12px rgba(24, 58, 108, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.96);
-}
-:root.pluginLight [data-ts-part="composer"]:focus-within {
-  border-color: #9dc1fb !important;
-}
-:root.pluginLight [data-testid="composer-fullscreen"] [data-ts-part="composer"] {
-  background-color: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
-}
-:root.pluginLight [data-testid="user-message"] {
-  background-image: linear-gradient(148deg, #f3f8ff 0%, #e6f0fe 100%);
-  border-color: #cfe0f9 !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88);
-}
-:root.pluginLight ::selection {
-  background-color: rgba(28, 105, 219, 0.18);
-  color: #111824;
-}`;
-  } else if (polish.uiSurfaceSkin && activePluginThemeId === PORCELAIN_OBSIDIAN_CATALOG_ID) {
-    porcelainMaterial = `:root.pluginDark {
-  --colors-status-success: #20c997 !important;
-  --colors-status-warning: #e5ad3c !important;
-  --colors-status-danger: #e4716a !important;
-  --ts-pop-shadow: 0 12px 30px rgba(4, 8, 15, 0.48), inset 0 1px 0 rgba(205, 222, 248, 0.1);
-  --ts-pop-shadow-sm: 0 6px 18px rgba(4, 8, 15, 0.36), inset 0 1px 0 rgba(205, 222, 248, 0.09);
-}
-:root.pluginDark[data-ts-window="floating"] [data-ts-win="panel"] {
-  box-shadow: 0 2px 6px rgba(4, 8, 15, 0.34), inset 0 1px 0 rgba(205, 222, 248, 0.08);
-}
-:root.pluginDark [data-ts-part="composer"] {
-  background-color: #18202f !important;
-  border-color: #2b3a52 !important;
-  box-shadow: 0 4px 14px rgba(4, 8, 15, 0.28), inset 0 1px 0 rgba(205, 222, 248, 0.09);
-}
-:root.pluginDark [data-ts-part="composer"]:focus-within {
-  border-color: rgba(104, 164, 255, 0.46) !important;
-}
-:root.pluginDark [data-testid="composer-fullscreen"] [data-ts-part="composer"] {
-  background-color: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
-}
-:root.pluginDark [data-testid="user-message"] {
-  background-image: linear-gradient(150deg, #21324e 0%, #19263c 100%);
-  border-color: rgba(140, 186, 255, 0.24) !important;
-  box-shadow: inset 0 1px 0 rgba(205, 222, 248, 0.11);
-}
-:root.pluginDark ::selection {
-  background-color: rgba(104, 164, 255, 0.26);
-  color: #f4f7fc;
-}`;
-  }
+  const materialSpec =
+    polish.uiSurfaceSkin && activePluginThemeId ? THEME_MATERIAL_MAP[activePluginThemeId] : undefined;
+  const themeMaterial = materialSpec ? buildThemeMaterialCss(materialSpec) : "";
 
   const strongLightInk = polish.strongLightInk
     ? `:root.light,
@@ -471,10 +729,18 @@ export function buildStudioPolishCssSlices(
 }`
     : "";
 
-  let markdown = "";
+  const MD =
+    ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="workspace-file-pane"]) .enrm-text';
+  // Prevent inherited `overflow-wrap: anywhere` / `word-break: break-word` from collapsing
+  // min-content of short words (e.g. "Paseo" -> "Pas/eo") in narrow auto-layout table columns.
+  const tableWrapGuard = `${MD} table :is(th, td),
+${MD} table :is(th, td) :is(a, strong, b, em, i, code, span, p):not([data-pfd-chip]):not([data-pfd-chip] *) {
+  word-break: normal !important;
+  overflow-wrap: break-word !important;
+}`;
+
+  let markdown = tableWrapGuard;
   if (polish.markdownVariant !== "paseo") {
-    const MD =
-      ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="workspace-file-pane"]) .enrm-text';
     const isCalm = polish.markdownVariant === "calm";
     const isCompact = polish.markdownVariant === "compact";
     const isTerminal = polish.markdownVariant === "terminal";
@@ -536,6 +802,7 @@ ${MD} ol ul li::marker {
     const tableRules = isCalm
       ? `${MD} table {
   width: 100%;
+  table-layout: auto;
   border-collapse: separate;
   border-spacing: 0;
   margin: 0.9em 0;
@@ -564,9 +831,11 @@ ${MD} tbody tr:last-child td {
 }
 ${MD} tbody tr:hover td {
   background-color: color-mix(in srgb, var(--colors-surface1) 52%, transparent);
-}`
+}
+${tableWrapGuard}`
       : `${MD} table {
   width: 100%;
+  table-layout: auto;
   border-collapse: separate;
   border-spacing: 0;
   margin: ${isCompact ? "0.65em 0" : "0.85em 0"};
@@ -596,7 +865,8 @@ ${MD} tbody tr:hover td {
 ${MD} th + th,
 ${MD} td + td {
   border-left: 1px solid color-mix(in srgb, var(--colors-border) 42%, transparent);
-}`;
+}
+${tableWrapGuard}`;
 
     markdown = `${MD} {
   line-height: ${lineHeight};
@@ -678,9 +948,8 @@ ${MD} a {
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
 }
-[data-testid="user-message"] {
-  border: 1px solid color-mix(in srgb, var(--colors-border) ${isCalm ? "48%" : "62%"}, transparent);
-  border-radius: ${isTerminal ? "8px" : "14px"};
+${USER_MESSAGE_BUBBLE_SEL} {
+  border: 1px solid color-mix(in srgb, var(--colors-border) ${isCalm ? "48%" : "62%"}, transparent);${isTerminal ? "\n  border-radius: 8px;" : ""}
 }`;
   }
 
@@ -688,7 +957,7 @@ ${MD} a {
 
   return {
     explorerBg,
-    porcelainMaterial,
+    themeMaterial,
     strongLightInk,
     subpixel,
     boldSidebar,

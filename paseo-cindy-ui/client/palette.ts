@@ -29,10 +29,15 @@ export const CINDY_COLORS = {
   favoriteStarDark: "#E8B425",
   fastAccent: "#3B9EFF",
   engineClaude: "#D97757",
-  engineCodex: "#7A9DFF",
-  enginePi: "#A78BFA",
+  engineClaudeDark: "#E58D6E",
+  engineCodex: "#5B8DEF",
+  engineCodexDark: "#7DA6FF",
+  enginePi: "#8B5CF6",
+  enginePiDark: "#A78BFA",
   engineGemini: "#4285F4",
-  engineAntigravity: "#6366F1",
+  engineGeminiDark: "#60A5FA",
+  engineAntigravity: "#4285F4",
+  engineAntigravityDark: "#60A5FA",
   quotaWarn: "#F3A115",
   quotaCrit: "#EF4444",
 } as const;
@@ -306,14 +311,28 @@ export function compactModelDisplayName(
   return cleaned;
 }
 
-export function getEngineBrandColor(provider: string | null | undefined): string {
+export function getEngineBrandColor(
+  provider: string | null | undefined,
+  dark = false,
+  fallback: string = CINDY_COLORS.thinkingOrange,
+): string {
   const p = (provider ?? "").toLowerCase();
-  if (p.includes("claude") || p.includes("anthropic")) return CINDY_COLORS.engineClaude;
-  if (p.includes("codex") || p.includes("openai")) return CINDY_COLORS.engineCodex;
-  if (p === "pi" || p.includes("pi-")) return CINDY_COLORS.enginePi;
-  if (p.includes("antigravity")) return CINDY_COLORS.engineAntigravity;
-  if (p.includes("gemini") || p.includes("google")) return CINDY_COLORS.engineGemini;
-  return CINDY_COLORS.thinkingOrange;
+  if (p.includes("claude") || p.includes("anthropic")) {
+    return dark ? CINDY_COLORS.engineClaudeDark : CINDY_COLORS.engineClaude;
+  }
+  if (p.includes("codex") || p.includes("openai")) {
+    return dark ? CINDY_COLORS.engineCodexDark : CINDY_COLORS.engineCodex;
+  }
+  if (p === "pi" || p.startsWith("pi-") || p.endsWith("-pi")) {
+    return dark ? CINDY_COLORS.enginePiDark : CINDY_COLORS.enginePi;
+  }
+  if (p.includes("antigravity") || p === "agy") {
+    return dark ? CINDY_COLORS.engineAntigravityDark : CINDY_COLORS.engineAntigravity;
+  }
+  if (p.includes("gemini") || p.includes("google")) {
+    return dark ? CINDY_COLORS.engineGeminiDark : CINDY_COLORS.engineGemini;
+  }
+  return fallback;
 }
 
 export function formatElapsedMmSs(elapsedMs: number): string {

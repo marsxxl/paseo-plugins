@@ -148,8 +148,14 @@ const CindyModelRow = memo(function CindyModelRow({
   onToggleStar: (row: FlattenedModelRow) => void;
   onOpenParams: (row: FlattenedModelRow) => void;
 }) {
+  const [hovered, setHovered] = useState(false);
+  const rowUid = useId();
   const displayName = compactModelDisplayName(row.model.id, row.model.label);
-  const engineColor = getEngineBrandColor(row.provider);
+  const showBrandColor = isSelected || hovered || (showFlyout && isInspected);
+  const fallbackIconColor = isSelected ? tokens.textEmphasis : tokens.textSecondary;
+  const engineColor = showBrandColor
+    ? getEngineBrandColor(row.provider, tokens.dark, fallbackIconColor)
+    : tokens.textSecondary;
   const effortShort = formatShortEffortLabel(effectiveEffort, strings);
   const subtitle = showProviderPrefix
     ? row.model.description
@@ -162,6 +168,8 @@ const CindyModelRow = memo(function CindyModelRow({
       accessibilityRole="button"
       accessibilityLabel={displayName}
       onPress={() => onSelect(row, favoriteEntry)}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
       style={(state) => [
         styles.modelRow,
         {
@@ -169,7 +177,7 @@ const CindyModelRow = memo(function CindyModelRow({
             ? tokens.selectedBg
             : state.pressed
               ? tokens.selectedBg
-              : isStateHovered(state)
+              : hovered || isStateHovered(state)
                 ? tokens.hoverBg
                 : "transparent",
           opacity: locked ? 0.8 : 1,
@@ -182,10 +190,12 @@ const CindyModelRow = memo(function CindyModelRow({
         <View style={styles.modelIconBox}>
           <Icon
             icon={getBrandSvgIcon(row.provider, row.model.id, {
-              color: isSelected ? tokens.textEmphasis : tokens.textSecondary,
+              color: engineColor,
+              multicolor: showBrandColor,
+              gradientKey: `ml-${rowUid}`,
             })}
             size={13}
-            color={isSelected ? tokens.textEmphasis : tokens.textSecondary}
+            color={engineColor}
           />
         </View>
 
@@ -264,7 +274,11 @@ const CindyModelRow = memo(function CindyModelRow({
           ]}
         >
           <Icon
-            icon={getEngineSvgIcon(row.provider, row.model.id, { color: engineColor })}
+            icon={getEngineSvgIcon(row.provider, row.model.id, {
+              color: engineColor,
+              multicolor: showBrandColor,
+              gradientKey: `mr-${rowUid}`,
+            })}
             size={12}
             color={engineColor}
           />
@@ -329,6 +343,7 @@ export function createCindyModelPickerPopover(options: {
     ...ctx
   }: PluginButtonContentProps) {
     const agentId = ctx.context === "agent" ? ctx.agentId : "";
+    const popoverIconUid = useId();
     const composers = useComposers(agentId ? { agentId } : { focused: true });
     const composer = composers[0] ?? null;
     const toast = useToast();
@@ -1044,7 +1059,11 @@ export function createCindyModelPickerPopover(options: {
                 const isThis = p.provider === inspectedRow.provider;
                 const isSessionProvider =
                   activeProvider && p.provider.toLowerCase() === activeProvider.toLowerCase();
-                const brandColor = getEngineBrandColor(p.provider);
+                const brandColor = getEngineBrandColor(
+                  p.provider,
+                  tokens.dark,
+                  tokens.textSecondary,
+                );
                 return (
                   <Pressable
                     key={p.provider}
@@ -1066,7 +1085,11 @@ export function createCindyModelPickerPopover(options: {
                     ]}
                   >
                     <Icon
-                      icon={getEngineSvgIcon(p.provider, undefined, { color: brandColor })}
+                      icon={getEngineSvgIcon(p.provider, undefined, {
+                        color: brandColor,
+                        multicolor: true,
+                        gradientKey: `fly-${popoverIconUid}-${p.provider}`,
+                      })}
                       size={13}
                       color={brandColor}
                     />
@@ -1222,7 +1245,12 @@ export function createCindyModelPickerPopover(options: {
 
           {providers.map((entry) => {
             const active = railFilter === entry.provider;
-            const iconColor = active ? tokens.ctaFg : tokens.textTertiary;
+            const brandColor = getEngineBrandColor(
+              entry.provider,
+              tokens.dark,
+              tokens.textTertiary,
+            );
+            const iconColor = active ? tokens.ctaFg : brandColor;
             return (
               <Pressable
                 key={entry.provider}
@@ -1242,7 +1270,11 @@ export function createCindyModelPickerPopover(options: {
                 {...railActiveProps(active, tokens.dark)}
               >
                 <Icon
-                  icon={getBrandSvgIcon(entry.provider, undefined, { color: iconColor })}
+                  icon={getBrandSvgIcon(entry.provider, undefined, {
+                    color: iconColor,
+                    multicolor: !active,
+                    gradientKey: `rail-${popoverIconUid}-${entry.provider}`,
+                  })}
                   size={15}
                   color={iconColor}
                 />
@@ -1251,9 +1283,7 @@ export function createCindyModelPickerPopover(options: {
                     style={[
                       styles.railActiveIndicator,
                       {
-                        backgroundColor: active
-                          ? tokens.ctaFg
-                          : getEngineBrandColor(entry.provider),
+                        backgroundColor: active ? tokens.ctaFg : brandColor,
                       },
                     ]}
                   />
@@ -1314,44 +1344,6 @@ export function createCindyModelPickerPopover(options: {
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
           >
-
-            {isRunningAgentContext &&
-            railFilter !== "all" &&
-            activeProvider &&
-            railFilter.toLowerCase() !== activeProvider.toLowerCase() ? (
-              <View
-                style={[
-                  styles.engineNotice,
-                  { backgroundColor: tokens.chipBg, borderColor: tokens.border },
-                ]}
-              >
-                <View style={styles.engineNoticeRow}>
-                  <Icon name="ArrowLeftRight" size={12} color={tokens.textSecondary} />
-                  <Text style={[styles.engineNoticeText, { color: tokens.textSecondary }]}>
-                    {strings.engineLockedHint}
-                  </Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    const targetEntry = providers.find((p) => p.provider === railFilter);
-                    handleOpenNativeProviderPicker(targetEntry?.label ?? railFilter);
-                  }}
-                  style={(state) => [
-                    styles.engineNoticeBtn,
-                    {
-                      backgroundColor: isStateHovered(state) ? tokens.hoverBg : tokens.cardBg,
-                      borderColor: tokens.border,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.engineNoticeBtnText, { color: tokens.textPrimary }]}>
-                    {strings.switchViaNativePicker}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : null}
-
             {favoriteRows.length > 0 ? (
               <View style={styles.groupBlock}>
                 <View style={styles.groupHead}>
@@ -1698,37 +1690,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     paddingVertical: 0,
     minWidth: 0,
-  },
-  engineNotice: {
-    flexDirection: "column",
-    alignItems: "stretch",
-    gap: 6,
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-    marginBottom: 4,
-  },
-  engineNoticeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  engineNoticeText: {
-    flex: 1,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  engineNoticeBtn: {
-    alignSelf: "flex-start",
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 9999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  engineNoticeBtnText: {
-    fontSize: 11,
-    fontWeight: "500",
   },
   groupBlock: {
     gap: 2,
