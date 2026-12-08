@@ -1,0 +1,106 @@
+# marsxxl/paseo-plugins
+
+**English** | [简体中文](./README.zh-CN.md)
+
+A curated monorepo of 8 lightweight, productivity-focused plugins for [Paseo](https://paseo.sh) — covering curated themes, a Cindy-style sidebar & unified model picker, multi-lane Kanban agent management, real-time context & token telemetry, conversation navigation & global search, side-panel file preview, 2× PNG conversation sharing, and live turn progress tracking.
+
+- **Local-first & lightweight**: Pure-client architecture wherever possible (`Theme Studio`, `Work Progress`), bounded caches, and lazy-loaded server modules.
+- **Safety-first**: Zero external telemetry, zero Antigravity quota probing, zero background headless Antigravity sessions, and zero automatic permission approvals for Antigravity.
+- **Monorepo-friendly**: Install any plugin individually straight from GitHub without cloning the whole repository.
+
+---
+
+## Plugins Overview
+
+| Icon | Plugin | Runtime | Min Paseo | Highlights |
+| :---: | --- | :---: | :---: | --- |
+| <img src="./paseo-theme-studio/assets/icon.png" width="32" alt="Theme Studio" /> | **[Theme Studio](./paseo-theme-studio/OVERVIEW.md)**<br/>`paseo-theme-studio` | Client | `>=0.19.0` | 18 curated light/dark themes (Ivory, Codex, Claude, Porcelain, TE, Liquid, Matcha, Nothing, Rosé Pine), 14-token visual editor, per-theme materials, Markdown presets & Chinese UI localization. |
+| <img src="./paseo-cindy-ui/assets/icon.png" width="32" alt="Cindy UI" /> | **[Cindy UI](./paseo-cindy-ui/OVERVIEW.md)**<br/>`paseo-cindy-ui` | Client + Server | `>=0.19.0` | Minimal dual-state sidebar, unified model picker (48px provider rail, instant search, favorites, absolute-tier `EffortSlider`), collapsible Archived section & permanent conversation deletion. |
+| <img src="./paseo-tasks-board/assets/icon.png" width="32" alt="Tasks Board" /> | **[Tasks Board](./paseo-tasks-board/OVERVIEW.md)**<br/>`paseo-tasks-board` | Client + Server | `>=0.18.0` | Multi-lane Kanban board (Waiting / Running / Review / Done / Archived), `1`/`2`/`3` keyboard permission approval, sidebar status badges & resizable details inspector. |
+| <img src="./paseo-context-dashboard/assets/icon.png" width="32" alt="Context Dashboard" /> | **[Context Dashboard](./paseo-context-dashboard/OVERVIEW.md)**<br/>`paseo-context-dashboard` | Client + Server | `>=0.19.0` | Live context window optical vial, decode speed (`tok/s`), cache hit rate, 48-week activity heatmap, one-click manual `/compact` & shareable AI usage receipts. |
+| <img src="./paseo-chat-navigator/assets/icon.png" width="32" alt="Chat Navigator" /> | **[Chat Navigator & Search](./paseo-chat-navigator/OVERVIEW.md)**<br/>`paseo-chat-navigator` | Client + Server | `>=0.19.0` | Right-side conversation TOC outline, sticky current prompt bar, persistent starred bookmarks, fast cross-provider full-text chat search & verbose tool-call compaction. |
+| <img src="./paseo-file-dock/assets/icon.png" width="32" alt="File & Chat Dock" /> | **[File & Chat Dock](./paseo-file-dock/OVERVIEW.md)**<br/>`paseo-file-dock` | Client + Server | `>=0.19.0` | Right-side multi-tab file preview (code, HTML, CSV, Markdown, images, PDF), interactive chat file chips, drag-to-composer pills, selection quote & translate, table export & workspace auto-naming. |
+| <img src="./paseo-share-image/assets/icon.png" width="32" alt="Share as Image" /> | **[Share as Image](./paseo-share-image/OVERVIEW.md)**<br/>`paseo-share-image` | Client + Server | `>=0.18.0` | Instant client-side preview modal exporting conversations as crisp 2× PNG cards (Chat 420px / Post 680px, 6 backdrops, Light/Dark, local path masking) or structured Markdown. |
+| <img src="./paseo-work-progress/assets/icon.png" width="32" alt="Work Progress" /> | **[Work Progress](./paseo-work-progress/OVERVIEW.md)**<br/>`paseo-work-progress` | Client | `>=0.19.0` | Unified live plan checklist & turn progress across Antigravity (`update_steps`), Claude (`TodoWrite`/`Task*`), Codex (`update_plan`) & Paseo `todo` in timeline, composer pill & sidebar badge. |
+
+---
+
+## Installation
+
+Install any plugin via the Paseo CLI (using `--ref main` to track updates on `main`), or paste `github:marsxxl/paseo-plugins:<plugin-dir>` directly in **Settings → Plugins**:
+
+```bash
+paseo plugin add github:marsxxl/paseo-plugins:paseo-theme-studio --ref main
+paseo plugin add github:marsxxl/paseo-plugins:paseo-cindy-ui --ref main
+paseo plugin add github:marsxxl/paseo-plugins:paseo-tasks-board --ref main
+paseo plugin add github:marsxxl/paseo-plugins:paseo-context-dashboard --ref main
+paseo plugin add github:marsxxl/paseo-plugins:paseo-chat-navigator --ref main
+paseo plugin add github:marsxxl/paseo-plugins:paseo-file-dock --ref main
+paseo plugin add github:marsxxl/paseo-plugins:paseo-share-image --ref main
+paseo plugin add github:marsxxl/paseo-plugins:paseo-work-progress --ref main
+```
+
+> **Note for `paseo-share-image`**: PNG export requires a locally installed Chromium-based browser (Chrome, Chromium, Edge, Brave, or Arc) on the daemon machine. Its runtime dependency (`marked`) is installed automatically via the manifest `build` command during `paseo plugin add`.
+
+### Updating Installed Plugins
+
+```bash
+# Preview available updates without applying changes
+paseo plugin update --all --check
+
+# Update a single plugin
+paseo plugin update paseo-theme-studio
+
+# Update all installed plugins
+paseo plugin update --all --yes
+```
+
+---
+
+## Visual Showcase
+
+### Theme Studio (`paseo-theme-studio`)
+| Gallery | 14-Token Palette Editor |
+| --- | --- |
+| ![Theme Studio Cover](./paseo-theme-studio/assets/cover.png) | ![Theme Studio Detail](./paseo-theme-studio/assets/detail.png) |
+
+### Cindy UI (`paseo-cindy-ui`)
+| Minimal Sidebar & Unified Model Picker | Absolute Effort Tiers & Permanent Delete |
+| --- | --- |
+| ![Cindy UI Cover](./paseo-cindy-ui/assets/cover.png) | ![Cindy UI Detail](./paseo-cindy-ui/assets/detail.png) |
+
+### Tasks Board (`paseo-tasks-board`)
+| Multi-Lane Kanban Board | Details Inspector & Keyboard Approval |
+| --- | --- |
+| ![Tasks Board Cover](./paseo-tasks-board/assets/cover.png) | ![Tasks Board Detail](./paseo-tasks-board/assets/detail.png) |
+
+### Context Dashboard (`paseo-context-dashboard`)
+| Optical Context Vial & Composer Pills | Global Insights & Usage Receipt Studio |
+| --- | --- |
+| ![Context Dashboard Cover](./paseo-context-dashboard/assets/cover.png) | ![Context Dashboard Detail](./paseo-context-dashboard/assets/detail.png) |
+
+### Chat Navigator & Search (`paseo-chat-navigator`)
+| Right-Side TOC Outline & Sticky Prompt Bar | Cross-Provider Search & Bookmarks |
+| --- | --- |
+| ![Chat Navigator Cover](./paseo-chat-navigator/assets/cover.png) | ![Chat Navigator Detail](./paseo-chat-navigator/assets/detail.png) |
+
+### File & Chat Dock (`paseo-file-dock`)
+| File Chips, Translation & Split Preview | Interactive HTML & CSV Table Viewers |
+| --- | --- |
+| ![File Dock Cover](./paseo-file-dock/assets/cover.png) | ![File Dock Detail](./paseo-file-dock/assets/detail.png) |
+
+### Share as Image (`paseo-share-image`)
+| Live Preview Modal | Exported 2× PNG Cards |
+| --- | --- |
+| ![Share as Image Cover](./paseo-share-image/assets/cover.png) | ![Share as Image Detail](./paseo-share-image/assets/detail.png) |
+
+### Work Progress (`paseo-work-progress`)
+| Live Timeline Milestone & Composer Pill | Interactive Popover & Card States |
+| --- | --- |
+| ![Work Progress Cover](./paseo-work-progress/assets/cover.png) | ![Work Progress Detail](./paseo-work-progress/assets/detail.png) |
+
+---
+
+## License
+
+Released under the [MIT License](./LICENSE).
