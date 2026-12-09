@@ -1,4 +1,4 @@
-import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
+import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { copyText, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
@@ -192,7 +192,7 @@ const LiveElapsedMetricCell = memo(function LiveElapsedMetricCell({
   activeRowStartedAtMs: number | null;
   accentColor: string;
   copy: CopyDict;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
 }) {
   const nowMs = usePopoverLiveNow(isRunning);
   const totalElapsedMs = snapshot ? getTurnElapsedMs(snapshot, nowMs) : 0;
@@ -268,9 +268,8 @@ export function createProgressPopover({
   store,
   openSettings,
 }: ProgressPopoverDeps) {
-  return function ProgressPopover(props: PluginButtonContentProps) {
-    const { theme, layout, close } = props;
-    const agentId = props.context === "agent" ? props.agentId : "";
+  return function ProgressPopover(props: PluginComposerPillPopoverProps) {
+    const { theme, layout, close, agentId } = props;
     const toast = useToast();
 
     useEffect(() => {
@@ -520,6 +519,10 @@ export function createProgressPopover({
         style={{
           width: containerWidth,
           maxWidth: "100%",
+          ...(layout.compact
+            ? { flex: 1, minHeight: 0 }
+            : { maxHeight: 438, overflow: "hidden" as const }),
+          padding: 12,
           backgroundColor: "transparent",
           gap: 9.5,
         }}
@@ -527,6 +530,7 @@ export function createProgressPopover({
         {/* 1. Unified V3 Quiet Header */}
         <View
           style={{
+            flexShrink: 0,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
@@ -562,7 +566,7 @@ export function createProgressPopover({
         </View>
 
         {/* 2. V3 Editorial Hero + Precision Segmented Bar */}
-        <View style={{ gap: 5.5 }}>
+        <View style={{ flexShrink: 0, gap: 5.5 }}>
           <View style={{ gap: 2.5 }}>
             <View
               style={{
@@ -635,6 +639,7 @@ export function createProgressPopover({
         {rows.length > 0 ? (
           <View
             style={{
+              flexShrink: 0,
               borderRadius: 10,
               backgroundColor: theme.colors.surface1,
               borderWidth: 1,
@@ -682,18 +687,19 @@ export function createProgressPopover({
         {/* 4. Unified V3 Hairline Stepper Card */}
         <View
           style={{
+            flexShrink: 1,
+            minHeight: 0,
             borderRadius: 10,
             backgroundColor: theme.colors.surface1,
             borderWidth: 1,
             borderColor: theme.colors.border,
-            maxHeight: layout.compact ? 168 : 194,
             overflow: "hidden",
           }}
         >
           <ScrollView
             style={{
-              maxHeight: layout.compact ? 168 : 194,
-              flexGrow: 0,
+              flexShrink: 1,
+              minHeight: 0,
             }}
           >
             {rows.length > 0 && snapshot ? (
@@ -908,11 +914,12 @@ export function createProgressPopover({
           </ScrollView>
         </View>
 
-        <View style={{ height: 1, backgroundColor: theme.colors.border }} />
+        <View style={{ flexShrink: 0, height: 1, backgroundColor: theme.colors.border }} />
 
         {/* 5. Unified V3 Minimal Footer */}
         <View
           style={{
+            flexShrink: 0,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",

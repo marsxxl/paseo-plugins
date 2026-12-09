@@ -1,4 +1,4 @@
-import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
+import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
@@ -21,7 +21,7 @@ function quotaBarColor(tone: "default" | "ok" | "warning" | "danger", idx: numbe
 export function QuotaPopoverBody(props: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openGlobalDashboard: GlobalDashboardOpener;
@@ -47,7 +47,7 @@ export function QuotaPopoverView({
 }: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openGlobalDashboard: GlobalDashboardOpener;
@@ -74,32 +74,30 @@ export function QuotaPopoverView({
     }
   };
 
-  const content = (
-    <View
-      style={{
-        backgroundColor: theme.colors.surface0,
-        gap: ty.gap + 1,
-      }}
-    >
-      {/* Unified V3 Quiet Header */}
-      {!embedded ? (
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 5.5 }}>
-            <Icon name="Clock" size={13.5} color={ACCENT.blue} />
-            <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>
-              {t.quotaTitle}
-            </Text>
-          </View>
-          {data?.provider ? (
-            <ProviderDotLabel
-              provider={data.provider}
-              suffix={quota?.planLabel}
-              theme={theme}
-              fontSize={ty.sub}
-            />
-          ) : null}
-        </View>
+  const bodyGap = ty.gap + 1;
+  const pad = ty.pad + 1;
+
+  const headerRow = (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5.5 }}>
+        <Icon name="Clock" size={13.5} color={ACCENT.blue} />
+        <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>
+          {t.quotaTitle}
+        </Text>
+      </View>
+      {data?.provider ? (
+        <ProviderDotLabel
+          provider={data.provider}
+          suffix={quota?.planLabel}
+          theme={theme}
+          fontSize={ty.sub}
+        />
       ) : null}
+    </View>
+  );
+
+  const bodySections = (
+    <>
 
       {/* Unified V3 Hairline Quota Card */}
       {!quota?.available || quota.windows.length === 0 ? (
@@ -199,75 +197,113 @@ export function QuotaPopoverView({
       <Text style={{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted, lineHeight: 15 }}>
         {t.quotaScopeNote}
       </Text>
+    </>
+  );
 
-      <View style={{ height: 1, backgroundColor: theme.colors.border }} />
-
-      {/* Unified V3 Minimal Footer */}
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-        <Text numberOfLines={1} style={{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted, flex: 1 }}>
-          {data?.modelLabel ?? "--"}
-        </Text>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <TactileButton
-            onPress={() => void handleRefresh()}
-            disabled={refreshing}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 3.5,
-              paddingHorizontal: 7.5,
-              paddingVertical: 4,
-              borderRadius: 6.5,
-              backgroundColor: theme.colors.surface2,
-            }}
-          >
-            <Icon name="RefreshCw" size={11} color={theme.colors.foreground} />
-            <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foreground }}>
-              {t.refresh}
-            </Text>
-          </TactileButton>
-          <TactileButton
-            onPress={() => {
-              close();
-              openGlobalDashboard(workspaceId, agentId, "global");
-            }}
-            style={{
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              borderRadius: 6.5,
-              backgroundColor: ACCENT.blueSoft,
-            }}
-          >
-            <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
-              {t.viewDashboard}
-            </Text>
-          </TactileButton>
-        </View>
+  const footerRow = (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+      <Text numberOfLines={1} style={{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted, flex: 1 }}>
+        {data?.modelLabel ?? "--"}
+      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <TactileButton
+          onPress={() => void handleRefresh()}
+          disabled={refreshing}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 3.5,
+            paddingHorizontal: 7.5,
+            paddingVertical: 4,
+            borderRadius: 6.5,
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <Icon name="RefreshCw" size={11} color={theme.colors.foreground} />
+          <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foreground }}>
+            {t.refresh}
+          </Text>
+        </TactileButton>
+        <TactileButton
+          onPress={() => {
+            close();
+            openGlobalDashboard(workspaceId, agentId, "global");
+          }}
+          style={{
+            paddingHorizontal: 8,
+            paddingVertical: 4,
+            borderRadius: 6.5,
+            backgroundColor: ACCENT.blueSoft,
+          }}
+        >
+          <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
+            {t.viewDashboard}
+          </Text>
+        </TactileButton>
       </View>
     </View>
   );
 
   if (embedded) {
-    return content;
+    return (
+      <View style={{ backgroundColor: theme.colors.surface0, gap: bodyGap }}>
+        {bodySections}
+        <View style={{ height: 1, backgroundColor: theme.colors.border }} />
+        {footerRow}
+      </View>
+    );
   }
 
   return (
-    <ScrollView
+    <View
       style={{
-        width: compact ? undefined : Math.min(358, ty.speedPopoverWidth + 14),
-        maxHeight: compact ? 480 : 540,
+        width: compact ? "100%" : Math.min(358, ty.speedPopoverWidth + 14),
+        maxWidth: "100%",
+        ...(compact
+          ? { flex: 1, minHeight: 0 }
+          : { maxHeight: 438, overflow: "hidden" as const }),
         backgroundColor: theme.colors.surface0,
       }}
-      contentContainerStyle={{ padding: ty.pad + 1 }}
     >
-      {content}
-    </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: pad,
+          paddingTop: pad,
+          paddingBottom: Math.max(7, bodyGap - 1),
+        }}
+      >
+        {headerRow}
+      </View>
+      <ScrollView
+        style={{ flexShrink: 1, minHeight: 0 }}
+        contentContainerStyle={{
+          paddingHorizontal: pad,
+          paddingBottom: Math.max(8, bodyGap),
+          gap: bodyGap,
+        }}
+      >
+        {bodySections}
+      </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: pad,
+          paddingTop: 8,
+          paddingBottom: pad,
+          borderTopWidth: 1,
+          borderTopColor: theme.colors.border,
+          backgroundColor: theme.colors.surface0,
+        }}
+      >
+        {footerRow}
+      </View>
+    </View>
   );
 }
 
 export function createQuotaPopover(openGlobalDashboard: GlobalDashboardOpener) {
-  return function QuotaPopover(props: PluginButtonContentProps) {
-    if (props.context !== "agent") return null;
+  return function QuotaPopover(props: PluginComposerPillPopoverProps) {
     return (
       <QuotaPopoverBody
         agentId={props.agentId}

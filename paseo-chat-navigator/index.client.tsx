@@ -195,6 +195,7 @@ export default function contribute(client: PluginClientContext) {
     title: initialCopy.panelTitle,
     icon: "ListTree",
     locations: ["explorer", "workspace"],
+    minWidth: 300,
     Component: NavigatorPanel,
   });
 
@@ -244,11 +245,25 @@ export default function contribute(client: PluginClientContext) {
     },
   });
 
-  // 4. Command Center Items (Cmd+K)
-  const removeCmdSearch = client.addCommandCenterItem({
+  // 4. Actions, Keybindings & Command Center Items (Cmd+K)
+  const removeActionSearch = client.addAction({
     id: "open-global-chat-search",
     title: initialCopy.cmdOpenGlobalSearch,
     icon: "Search",
+    context: "global",
+    run({ openScreen }) {
+      openScreen({ screenId: GLOBAL_SEARCH_SCREEN_ID });
+    },
+  });
+
+  const removeKeybindingSearch = client.addKeybinding({
+    action: "open-global-chat-search",
+    combo: "Mod+Shift+H",
+  });
+
+  const removeCmdSearch = client.addCommandCenterItem({
+    id: "open-global-chat-search",
+    action: "open-global-chat-search",
     keywords: [
       "search",
       "chat",
@@ -262,19 +277,14 @@ export default function contribute(client: PluginClientContext) {
       "聊天",
       "全文",
     ],
-    context: "global",
-    onSelect({ openScreen }) {
-      openScreen({ screenId: GLOBAL_SEARCH_SCREEN_ID });
-    },
   });
 
-  const removeCmdToc = client.addCommandCenterItem({
+  const removeActionToc = client.addAction({
     id: "open-conversation-toc",
     title: initialCopy.cmdOpenToc,
     icon: "ListTree",
-    keywords: ["toc", "outline", "navigator", "bookmarks", "大纲", "目录", "书签", "导航"],
     context: "workspace",
-    onSelect({ workspace, workspaceLayout }) {
+    run({ workspace, workspaceLayout }) {
       store.markActiveWorkspace(workspace.id);
       store.setPreferredTab("outline");
       workspaceLayout.open({ panelId: NAVIGATOR_PANEL_ID }, { placement: { type: "explorer" } });
@@ -282,6 +292,17 @@ export default function contribute(client: PluginClientContext) {
         workspaceLayout.explorer.show();
       }
     },
+  });
+
+  const removeKeybindingToc = client.addKeybinding({
+    action: "open-conversation-toc",
+    combo: "Mod+Shift+O",
+  });
+
+  const removeCmdToc = client.addCommandCenterItem({
+    id: "open-conversation-toc",
+    action: "open-conversation-toc",
+    keywords: ["toc", "outline", "navigator", "bookmarks", "大纲", "目录", "书签", "导航"],
   });
 
   // 5. Verbose Tool-Call Compactor (Timeline Renderer + Mode-Synced Transformer)
@@ -617,7 +638,11 @@ export default function contribute(client: PluginClientContext) {
     removeSlashToc();
     removeSlashSearch();
     removeCmdSearch();
+    removeKeybindingSearch();
+    removeActionSearch();
     removeCmdToc();
+    removeKeybindingToc();
+    removeActionToc();
     removeCompactRenderer();
     removeSettingsScreen();
     removeComposerBridge();

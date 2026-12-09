@@ -41,7 +41,7 @@ function NativeSpinnerRing({ size, color, trackColor, strokeWidth }: Required<Sp
     const loop = Animated.loop(
       Animated.timing(spin, {
         toValue: 1,
-        duration: 950,
+        duration: 900,
         easing: Easing.linear,
         useNativeDriver: true,
       }),

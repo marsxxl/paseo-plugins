@@ -50,7 +50,29 @@ interface RegisteredHost {
 const REOPEN_GUARD_MS = 180;
 const FALLBACK_WATCHDOG_MS = 180;
 const PENDING_TOAST_TTL_MS = 5_000;
+const ACTIVE_AGENT_FALLBACK_LIMIT = 100;
+const MAX_KNOWN_AGENTS = 250;
 export const FALLBACK_SCREEN_ID = "share-image";
+
+function parseIsoMs(iso?: string | null): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function makeSynthesizedAgentSummary(
+  id: string,
+  workspaceId?: string | null,
+): WorkspaceAgentSummary {
+  return {
+    id,
+    workspaceId: workspaceId ?? "",
+    title: null,
+    provider: "assistant",
+    model: null,
+    updatedAtMs: 0,
+  };
+}
 
 export const INACTIVE_MODAL_SNAPSHOT: ShareModalSnapshot = Object.freeze({
   open: false,
@@ -92,6 +114,9 @@ export class ShareModalStore {
   private readonly workspaceAgents = new Map<string, WorkspaceAgentSummary[]>();
   private readonly agentsById = new Map<string, WorkspaceAgentSummary>();
   private readonly activeAgentByWorkspace = new Map<string, string>();
+  private readonly visibleAgentsByWorkspace = new Map<string, Map<string, number>>();
+  private readonly visibleAgentWorkspace = new Map<string, string>();
+  private visibleAgentSeq = 0;
   private lastActiveAgentId: string | null = null;
   private lastActiveWorkspaceId: string | null = null;
   private fallbackTargetTurn: { agentId: string; targetTurn: TurnTargetHint | null } | null = null;
@@ -104,7 +129,8 @@ export class ShareModalStore {
   private deferredOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private toastExpireTimer: ReturnType<typeof setTimeout> | null = null;
   private toastSeq = 0;
-  private onBeforeReadWorkspaceAgents: (() => void) | null = null;
+  private fallbackFetchPromise: Promise<void> | null = null;
+  private hasLoadedActiveAgents = false;
   private readonly fallbackToasts = new Map<symbol, ToastApi>();
   private focusedHostId: symbol | null = null;
   private hostActivitySeq = 0;
@@ -170,6 +196,73 @@ export class ShareModalStore {
     }
   }
 
+  /**
+   * Registers a currently visible agent tab mounted via `addComposerPillItem`.
+   * Authoritatively tracks which agent(s) are visible in each workspace and cleans up on unmount.
+   */
+  registerVisibleAgent(agentId: string, workspaceId?: string | null): () => void {
+    if (this.disposed || !agentId) return () => undefined;
+    const wsId = workspaceId?.trim() || this.agentsById.get(agentId)?.workspaceId || "";
+    this.visibleAgentSeq += 1;
+    const seq = this.visibleAgentSeq;
+    if (wsId) {
+      let bucket = this.visibleAgentsByWorkspace.get(wsId);
+      if (!bucket) {
+        bucket = new Map<string, number>();
+        this.visibleAgentsByWorkspace.set(wsId, bucket);
+      }
+      bucket.set(agentId, seq);
+      this.visibleAgentWorkspace.set(agentId, wsId);
+    }
+    this.markActiveAgent(agentId, wsId || null);
+
+    return () => {
+      if (this.disposed) return;
+      if (wsId) {
+        const bucket = this.visibleAgentsByWorkspace.get(wsId);
+        if (bucket && bucket.get(agentId) === seq) {
+          bucket.delete(agentId);
+          if (bucket.size === 0) {
+            this.visibleAgentsByWorkspace.delete(wsId);
+            if (this.visibleAgentWorkspace.get(agentId) === wsId) {
+              this.visibleAgentWorkspace.delete(agentId);
+            }
+          } else if (this.activeAgentByWorkspace.get(wsId) === agentId) {
+            const nextVisible = this.pickMostRecentVisibleAgent(wsId);
+            if (nextVisible) {
+              this.activeAgentByWorkspace.set(wsId, nextVisible);
+              if (this.lastActiveAgentId === agentId) {
+                this.lastActiveAgentId = nextVisible;
+              }
+            }
+          }
+        }
+      }
+    };
+  }
+
+  private pickMostRecentVisibleAgent(workspaceId: string): string | null {
+    const bucket = this.visibleAgentsByWorkspace.get(workspaceId);
+    if (!bucket || bucket.size === 0) return null;
+    let bestId: string | null = null;
+    let bestSeq = -1;
+    for (const [id, seq] of bucket.entries()) {
+      if (seq > bestSeq) {
+        bestSeq = seq;
+        bestId = id;
+      }
+    }
+    return bestId;
+  }
+
+  private isVisibleAgent(agentId: string, workspaceId?: string | null): boolean {
+    const wsId = workspaceId?.trim() || null;
+    if (wsId) {
+      return this.visibleAgentsByWorkspace.get(wsId)?.has(agentId) === true;
+    }
+    return this.visibleAgentWorkspace.has(agentId);
+  }
+
   markActiveWorkspace(workspaceId: string): void {
     if (this.disposed || !workspaceId) return;
     this.lastActiveWorkspaceId = workspaceId;
@@ -230,40 +323,74 @@ export class ShareModalStore {
     }
   }
 
-  setBeforeReadWorkspaceAgentsHook(hook: (() => void) | null): void {
-    if (this.disposed) return;
-    this.onBeforeReadWorkspaceAgents = hook;
-  }
-
-  setWorkspaceAgents(agentsByWorkspace: Map<string, WorkspaceAgentSummary[]>): void {
-    if (this.disposed) return;
-    this.workspaceAgents.clear();
-    this.agentsById.clear();
-    for (const [wsId, list] of agentsByWorkspace.entries()) {
-      this.workspaceAgents.set(wsId, list);
-      for (const ag of list) {
-        this.agentsById.set(ag.id, ag);
-      }
+  /**
+   * Rare on-demand single-page lookup used only when a trigger lacks authoritative
+   * client-state context (never called eagerly at plugin startup).
+   */
+  async ensureActiveAgentsLoadedOnce(): Promise<void> {
+    if (this.disposed || this.hasLoadedActiveAgents) return;
+    if (this.fallbackFetchPromise) {
+      await this.fallbackFetchPromise;
+      return;
     }
+
+    const task = (async () => {
+      try {
+        const result = await this.client.paseo.agents.list({
+          scope: "active",
+          page: { limit: ACTIVE_AGENT_FALLBACK_LIMIT },
+        });
+        if (this.disposed) return;
+        this.hasLoadedActiveAgents = true;
+        for (const entry of result.entries) {
+          const agent = entry.agent;
+          if (!agent || agent.background || agent.archivedAt || !agent.workspaceId) continue;
+          this.upsertKnownAgent({
+            id: agent.id,
+            workspaceId: agent.workspaceId,
+            title: agent.title ?? null,
+            provider: agent.provider,
+            model: agent.model ?? null,
+            updatedAtMs: Math.max(parseIsoMs(agent.lastUserMessageAt), parseIsoMs(agent.updatedAt)),
+          });
+        }
+      } catch {
+        // Ignore if daemon is temporarily unavailable.
+      }
+    })().finally(() => {
+      if (this.fallbackFetchPromise === task) {
+        this.fallbackFetchPromise = null;
+      }
+    });
+
+    this.fallbackFetchPromise = task;
+    await task;
   }
 
-  updateWorkspaceAgents(workspaceId: string, agents: WorkspaceAgentSummary[]): void {
-    if (this.disposed) return;
-    const previous = this.workspaceAgents.get(workspaceId);
-    if (previous) {
-      for (const oldAg of previous) {
-        if (this.agentsById.get(oldAg.id)?.workspaceId === workspaceId) {
-          this.agentsById.delete(oldAg.id);
+  private pruneKnownAgentsIfNeeded(): void {
+    if (this.agentsById.size <= MAX_KNOWN_AGENTS) return;
+    const candidates = [...this.agentsById.values()].sort((a, b) => a.updatedAtMs - b.updatedAtMs);
+    const excess = this.agentsById.size - MAX_KNOWN_AGENTS;
+    let removed = 0;
+    for (const victim of candidates) {
+      if (removed >= excess) break;
+      if (
+        victim.id === this.lastActiveAgentId ||
+        this.visibleAgentWorkspace.has(victim.id) ||
+        (victim.workspaceId && this.activeAgentByWorkspace.get(victim.workspaceId) === victim.id)
+      ) {
+        continue;
+      }
+      this.agentsById.delete(victim.id);
+      if (victim.workspaceId) {
+        const wsList = this.workspaceAgents.get(victim.workspaceId);
+        if (wsList) {
+          const filtered = wsList.filter((a) => a.id !== victim.id);
+          if (filtered.length === 0) this.workspaceAgents.delete(victim.workspaceId);
+          else this.workspaceAgents.set(victim.workspaceId, filtered);
         }
       }
-    }
-    if (agents.length === 0) {
-      this.workspaceAgents.delete(workspaceId);
-    } else {
-      this.workspaceAgents.set(workspaceId, agents);
-      for (const ag of agents) {
-        this.agentsById.set(ag.id, ag);
-      }
+      removed += 1;
     }
   }
 
@@ -279,50 +406,76 @@ export class ShareModalStore {
       }
     }
     this.agentsById.set(agent.id, agent);
-    if (!agent.workspaceId) return;
-    const current = this.workspaceAgents.get(agent.workspaceId) ?? [];
-    const next = current.filter((a) => a.id !== agent.id);
-    next.push(agent);
-    next.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-    this.workspaceAgents.set(agent.workspaceId, next);
+    if (agent.workspaceId) {
+      const current = this.workspaceAgents.get(agent.workspaceId) ?? [];
+      const next = current.filter((a) => a.id !== agent.id);
+      next.push(agent);
+      next.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      this.workspaceAgents.set(agent.workspaceId, next);
+    }
+    this.pruneKnownAgentsIfNeeded();
   }
 
   getAgentsForWorkspace(workspaceId: string | null): readonly WorkspaceAgentSummary[] {
     if (!workspaceId || this.disposed) return [];
-    this.onBeforeReadWorkspaceAgents?.();
     return this.workspaceAgents.get(workspaceId) ?? [];
   }
 
   resolveAgentTarget(input: {
     agentId?: string | null;
+    agentIdExact?: boolean;
     workspaceId?: string | null;
   }): WorkspaceAgentSummary | null {
     if (this.disposed) return null;
-    this.onBeforeReadWorkspaceAgents?.();
 
-    const explicitAgentId = input.agentId?.trim() || null;
+    const domAgentId = input.agentId?.trim() || null;
     const explicitWsId = input.workspaceId?.trim() || null;
 
-    if (explicitAgentId) {
-      const known = this.agentsById.get(explicitAgentId);
-      if (known) return known;
-      return {
-        id: explicitAgentId,
-        workspaceId: explicitWsId ?? "",
-        title: null,
-        provider: "assistant",
-        model: null,
-        updatedAtMs: 0,
-      };
+    // 1. If the DOM hint matches a verified known or currently visible agent, honor it first
+    //    (preserves accurate split-pane targeting when clicking a non-focused pane's turn footer).
+    if (domAgentId) {
+      const known = this.agentsById.get(domAgentId);
+      if (known && (!explicitWsId || !known.workspaceId || known.workspaceId === explicitWsId)) {
+        return known;
+      }
+      if (this.isVisibleAgent(domAgentId, explicitWsId)) {
+        return known ?? makeSynthesizedAgentSummary(domAgentId, explicitWsId ?? this.visibleAgentWorkspace.get(domAgentId));
+      }
     }
 
+    // 2. Prefer the authoritative focused composer host when it belongs to this workspace.
+    if (this.focusedHostId) {
+      const focusedHost = this.hosts.find((h) => h.id === this.focusedHostId);
+      if (
+        focusedHost?.agentId &&
+        (!explicitWsId || !focusedHost.workspaceId || focusedHost.workspaceId === explicitWsId)
+      ) {
+        const known = this.agentsById.get(focusedHost.agentId);
+        if (!known || !explicitWsId || !known.workspaceId || known.workspaceId === explicitWsId) {
+          return (
+            known ??
+            makeSynthesizedAgentSummary(
+              focusedHost.agentId,
+              focusedHost.workspaceId ?? explicitWsId,
+            )
+          );
+        }
+      }
+    }
+
+    // 3. Prefer the authoritative visible / active agent for this workspace supplied by
+    //    SharePillItem + ComposerFocusTracker.
     if (explicitWsId) {
       const activeId = this.activeAgentByWorkspace.get(explicitWsId);
       if (activeId) {
         const active = this.agentsById.get(activeId);
-        if (active && active.workspaceId === explicitWsId) {
-          return active;
+        if (!active || !active.workspaceId || active.workspaceId === explicitWsId) {
+          return active ?? makeSynthesizedAgentSummary(activeId, explicitWsId);
         }
+      }
+      const visibleId = this.pickMostRecentVisibleAgent(explicitWsId);
+      if (visibleId) {
+        return this.agentsById.get(visibleId) ?? makeSynthesizedAgentSummary(visibleId, explicitWsId);
       }
       const wsList = this.workspaceAgents.get(explicitWsId);
       if (wsList && wsList.length > 0) {
@@ -330,9 +483,18 @@ export class ShareModalStore {
       }
     }
 
+    // 4. Fall back to the most recent authoritative active agent / workspace.
     if (this.lastActiveAgentId) {
       const last = this.agentsById.get(this.lastActiveAgentId);
-      if (last) return last;
+      if (!explicitWsId || !last?.workspaceId || last.workspaceId === explicitWsId) {
+        return (
+          last ??
+          makeSynthesizedAgentSummary(
+            this.lastActiveAgentId,
+            this.lastActiveWorkspaceId ?? explicitWsId,
+          )
+        );
+      }
     }
 
     if (this.lastActiveWorkspaceId) {
@@ -340,6 +502,12 @@ export class ShareModalStore {
       if (wsList && wsList.length > 0) {
         return wsList[0];
       }
+    }
+
+    // 5. Final fallback: only trust an unverified DOM agentId when it came from an explicit
+    //    `workspace-tab-agent_` / `agent:` prefix so opaque layout tab IDs are never sent as agentId.
+    if (domAgentId && input.agentIdExact) {
+      return makeSynthesizedAgentSummary(domAgentId, explicitWsId);
     }
 
     return null;
@@ -687,7 +855,7 @@ export class ShareModalStore {
       clearTimeout(this.deferredOpenTimer);
       this.deferredOpenTimer = null;
     }
-    this.onBeforeReadWorkspaceAgents = null;
+    this.fallbackFetchPromise = null;
     this.fallbackToasts.clear();
     this.focusedHostId = null;
     this.listeners.clear();
@@ -696,6 +864,8 @@ export class ShareModalStore {
     this.workspaceAgents.clear();
     this.agentsById.clear();
     this.activeAgentByWorkspace.clear();
+    this.visibleAgentsByWorkspace.clear();
+    this.visibleAgentWorkspace.clear();
     this.lastActiveAgentId = null;
     this.lastActiveWorkspaceId = null;
     this.fallbackTargetTurn = null;

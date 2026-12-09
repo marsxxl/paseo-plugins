@@ -4,10 +4,11 @@ import {
   ScrollView,
   SettingsAction,
   SettingsCard,
-  SettingsInput,
+  SettingsRow,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
+  Shortcut,
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
@@ -25,6 +26,33 @@ import {
 } from "../shared/contracts";
 import { useTasksBoardSnapshot, type TasksBoardStore } from "./tasks-store";
 
+function ShortcutBadgeWithFallback({
+  action,
+  fallbackText,
+  mutedColor,
+}: {
+  action: string;
+  fallbackText: string;
+  mutedColor: string;
+}) {
+  const [hasBadge, setHasBadge] = useState(true);
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center" }}>
+      <View
+        onLayout={(ev) => {
+          const visible = ev.nativeEvent.layout.width > 0;
+          setHasBadge((prev) => (prev === visible ? prev : visible));
+        }}
+      >
+        <Shortcut action={action} />
+      </View>
+      {!hasBadge ? (
+        <Text style={{ fontSize: 12, color: mutedColor }}>{fallbackText}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 export function createTasksSettingsScreen(store: TasksBoardStore) {
   return function TasksSettingsScreen({ theme, layout }: PluginSurfaceProps) {
     const settings = useSettings(tasksBoardSettings);
@@ -33,7 +61,6 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
     const pendingRef = useRef<TasksBoardSettings | null>(null);
     const inFlightRef = useRef(false);
     const retriesRef = useRef(0);
-    const shortcutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const mountedRef = useRef(true);
     const [tick, setTick] = useState(0);
 
@@ -44,10 +71,6 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
       mountedRef.current = true;
       return () => {
         mountedRef.current = false;
-        if (shortcutTimerRef.current) {
-          clearTimeout(shortcutTimerRef.current);
-          shortcutTimerRef.current = null;
-        }
       };
     }, []);
 
@@ -106,10 +129,6 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
 
     const handleReset = () => {
       if (inFlightRef.current || (settings.status === "ready" && settings.saving)) return;
-      if (shortcutTimerRef.current) {
-        clearTimeout(shortcutTimerRef.current);
-        shortcutTimerRef.current = null;
-      }
       pendingRef.current = null;
       inFlightRef.current = true;
       void settings
@@ -276,22 +295,15 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
               ]}
               onValueChange={(sidebarCounts) => patch({ sidebarCounts })}
             />
+            <SettingsRow label={strings.setShortcutLabel} hint={strings.setShortcutHint}>
+              <ShortcutBadgeWithFallback
+                action="open-tasks-board"
+                fallbackText={strings.setShortcutUnbound}
+                mutedColor={theme.colors.foregroundMuted}
+              />
+            </SettingsRow>
             {isWeb ? (
               <>
-                <SettingsInput
-                  label={strings.setShortcutLabel}
-                  hint={strings.setShortcutHint}
-                  initialValue={values.shortcut}
-                  placeholder="Mod+Shift+Y"
-                  onChangeText={(raw) => {
-                    const trimmed = raw.trim();
-                    if (shortcutTimerRef.current) clearTimeout(shortcutTimerRef.current);
-                    shortcutTimerRef.current = setTimeout(() => {
-                      shortcutTimerRef.current = null;
-                      patch({ shortcut: trimmed });
-                    }, 400);
-                  }}
-                />
                 <SettingsSwitch
                   label={strings.setQuickApproveLabel}
                   hint={strings.setQuickApproveHint}

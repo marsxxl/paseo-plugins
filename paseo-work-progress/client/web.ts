@@ -111,7 +111,7 @@ const SPINNER_STYLE_ID = "pwp-spinner-styles";
 const HIDDEN_ROOT_ATTR = "data-pwp-hidden";
 const SPINNER_CSS =
   "@keyframes pwp-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}" +
-  '[data-pwp-spin="1"],[data-pwpspin="1"]{animation:pwp-spin 950ms linear infinite;will-change:transform}' +
+  '[data-pwp-spin="1"],[data-pwpspin="1"]{animation:pwp-spin 900ms steps(12,end) infinite;will-change:transform}' +
   `:root[${HIDDEN_ROOT_ATTR}="1"] [data-pwp-spin="1"],:root[${HIDDEN_ROOT_ATTR}="1"] [data-pwpspin="1"]{animation-play-state:paused;will-change:auto}` +
   "@media (prefers-reduced-motion: reduce){[data-pwp-spin=\"1\"],[data-pwpspin=\"1\"]{animation:none;will-change:auto}}";
 

@@ -14,7 +14,6 @@ import {
   ensureBoardStyles,
   isBoardRootVisible,
   registerGlobalQuickApprove,
-  registerGlobalShortcut,
   showWebQuickToast,
 } from "./client/web";
 
@@ -40,15 +39,25 @@ export default function contribute(client: PluginClientContext) {
     Component: SettingsScreen,
   });
 
-  const removeCommand = client.addCommandCenterItem({
+  const removeOpenBoardAction = client.addAction({
     id: "open-tasks-board",
     title: store.getStrings().cmdOpenBoard,
     icon: "Kanban",
-    keywords: ["tasks", "board", "kanban", "agents", "任务", "看板", "面板"],
     context: "global",
-    onSelect({ openScreen }) {
+    run({ openScreen }) {
       openScreen({ screenId: TASKS_SCREEN_ID });
     },
+  });
+
+  const removeOpenBoardKeybinding = client.addKeybinding({
+    action: "open-tasks-board",
+    combo: "Mod+Shift+Y",
+  });
+
+  const removeCommand = client.addCommandCenterItem({
+    id: "open-tasks-board",
+    action: "open-tasks-board",
+    keywords: ["tasks", "board", "kanban", "agents", "任务", "看板", "面板"],
   });
 
   let currentPlacement: SidebarPlacement | null = null;
@@ -80,13 +89,6 @@ export default function contribute(client: PluginClientContext) {
   const unsubStore = store.subscribeSidebar(() => {
     syncSidebarPlacement();
   });
-
-  const removeShortcut = registerGlobalShortcut(
-    () => store.getSettings().shortcut,
-    () => {
-      client.openScreen({ screenId: TASKS_SCREEN_ID });
-    },
-  );
 
   const removeGlobalQuickApprove = registerGlobalQuickApprove((choice) => {
     const settings = store.getSettings();
@@ -134,10 +136,11 @@ export default function contribute(client: PluginClientContext) {
 
   return () => {
     removeGlobalQuickApprove();
-    removeShortcut();
     unsubStore();
     removeSidebarEntry?.();
     removeCommand();
+    removeOpenBoardKeybinding();
+    removeOpenBoardAction();
     removeSettingsScreen();
     removeScreen();
     cleanupStyles();

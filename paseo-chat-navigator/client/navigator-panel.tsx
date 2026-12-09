@@ -407,6 +407,7 @@ function OutlineTabView({
   theme,
   copy,
   store,
+  onTurnCountChange,
 }: {
   agentId: string;
   workspaceId: string;
@@ -414,6 +415,7 @@ function OutlineTabView({
   theme: PluginTheme;
   copy: NavigatorCopy;
   store: ChatNavigatorStore;
+  onTurnCountChange?: (count: number) => void;
 }) {
   const paseo = usePaseo();
   const toast = useToast();
@@ -844,6 +846,10 @@ function OutlineTabView({
     }));
     store.setOutlineSnapshot(agentId, allTurns.length, hasOlderHistory, hints);
   }, [agentId, allTurns, hasOlderHistory, store]);
+
+  useEffect(() => {
+    onTurnCountChange?.(allTurns.length);
+  }, [allTurns.length, onTurnCountChange]);
 
   useEffect(
     () => () => {
@@ -1528,12 +1534,14 @@ function BookmarksTabView({
   copy,
   store,
   navigation,
+  onBookmarkCountChange,
 }: {
   currentAgentId: string | null;
   theme: PluginTheme;
   copy: NavigatorCopy;
   store: ChatNavigatorStore;
   navigation: PluginWorkspacePanelProps["navigation"];
+  onBookmarkCountChange?: (count: number) => void;
 }) {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -1626,6 +1634,10 @@ function BookmarksTabView({
   deleteMutateRef.current = deleteMutation.mutate;
 
   const bookmarks = query.data?.bookmarks ?? [];
+
+  useEffect(() => {
+    onBookmarkCountChange?.(bookmarks.length);
+  }, [bookmarks.length, onBookmarkCountChange]);
 
   const allTags = useMemo(() => {
     const tagSet = new Set<TagText>();
@@ -1950,8 +1962,12 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
     workspaceId,
     theme,
     navigation,
+    tab,
   }: PluginWorkspacePanelProps) {
     const toast = useToast();
+    const { setTitle } = tab;
+    const [outlineCount, setOutlineCount] = useState(0);
+    const [bookmarksCount, setBookmarksCount] = useState(0);
 
     useEffect(() => {
       store.registerTheme(theme);
@@ -2011,6 +2027,17 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
       },
       [workspaceId],
     );
+
+    const activeCount =
+      activeTab === "outline" ? (selectedAgentId ? outlineCount : 0) : bookmarksCount;
+
+    useEffect(() => {
+      if (activeCount > 0) {
+        setTitle(`${copy.panelTitle} (${activeCount})`);
+      } else {
+        setTitle(null);
+      }
+    }, [activeCount, copy.panelTitle, setTitle]);
 
     return (
       <View {...WEB_TS_IGNORE_PROPS} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
@@ -2146,6 +2173,7 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
               theme={theme}
               copy={copy}
               store={store}
+              onTurnCountChange={setOutlineCount}
             />
           ) : (
             <View
@@ -2187,6 +2215,7 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
             copy={copy}
             store={store}
             navigation={navigation}
+            onBookmarkCountChange={setBookmarksCount}
           />
         )}
       </View>

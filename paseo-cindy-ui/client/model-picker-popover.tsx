@@ -1,6 +1,7 @@
 import {
-  type PluginButtonContentProps,
   type PluginComposer,
+  type PluginComposerPillPopoverProps,
+  useAgent,
   useComposers,
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
@@ -50,17 +51,56 @@ const TS_IGNORE = (
   Platform.OS === "web" ? { dataSet: { tsIgnore: "1", pfdIgnore: "1" } } : {}
 ) as Pick<ViewProps, never>;
 
-const POPOVER_ROOT_ATTR = (
+const POPOVER_ROOT_DESKTOP_ATTR = (
   Platform.OS === "web"
-    ? { dataSet: { cindyModelPopover: "1", tsIgnore: "1", pfdIgnore: "1" } }
+    ? {
+        dataSet: {
+          cindyModelPopover: "1",
+          cindyPopoverMode: "desktop",
+          tsIgnore: "1",
+          pfdIgnore: "1",
+        },
+      }
     : {}
 ) as Pick<ViewProps, never>;
 
-const FLYOUT_ANIM_ATTR = (
+const POPOVER_ROOT_COMPACT_ATTR = (
   Platform.OS === "web"
-    ? { dataSet: { cindyFlyout: "1", tsIgnore: "1", pfdIgnore: "1" } }
+    ? {
+        dataSet: {
+          cindyModelPopover: "1",
+          cindyPopoverMode: "compact",
+          tsIgnore: "1",
+          pfdIgnore: "1",
+        },
+      }
     : {}
 ) as Pick<ViewProps, never>;
+
+function flyoutSurfaceAttr(dark: boolean, compact: boolean): Pick<ViewProps, never> {
+  if (Platform.OS !== "web") return {};
+  return {
+    dataSet: compact
+      ? { cindyFlyout: "1", tsIgnore: "1", pfdIgnore: "1" }
+      : {
+          cindyFlyout: "1",
+          cindyPopoverCard: dark ? "dark" : "light",
+          tsIgnore: "1",
+          pfdIgnore: "1",
+        },
+  } as Pick<ViewProps, never>;
+}
+
+function mainPanelSurfaceAttr(dark: boolean, compact: boolean): Pick<ViewProps, never> {
+  if (Platform.OS !== "web" || compact) return TS_IGNORE;
+  return {
+    dataSet: {
+      cindyPopoverCard: dark ? "dark" : "light",
+      tsIgnore: "1",
+      pfdIgnore: "1",
+    },
+  } as Pick<ViewProps, never>;
+}
 
 const HOVER_ROW = (
   Platform.OS === "web" ? { dataSet: { cindyHoverRow: "1" } } : {}
@@ -340,9 +380,8 @@ export function createCindyModelPickerPopover(options: {
     theme,
     layout,
     close,
-    ...ctx
-  }: PluginButtonContentProps) {
-    const agentId = ctx.context === "agent" ? ctx.agentId : "";
+    agentId,
+  }: PluginComposerPillPopoverProps) {
     const popoverIconUid = useId();
     const composers = useComposers(agentId ? { agentId } : { focused: true });
     const composer = composers[0] ?? null;
@@ -350,16 +389,16 @@ export function createCindyModelPickerPopover(options: {
 
     const settings = useSyncExternalStore(store.subscribeSettings, store.getSettings);
     const providers = useSyncExternalStore(store.subscribeProviders, store.getProviders);
-    const trackedAgent = agentId ? store.getAgent(agentId) : null;
+    const liveAgent = useAgent(agentId);
 
     const locale = resolveLocale(settings.language, hostLocale);
     const strings = getStrings(locale);
     const tokens = useMemo(() => deriveCindySurfaceTokens(theme), [theme]);
 
-    const committedProvider = composer?.agent.provider ?? trackedAgent?.provider ?? null;
-    const committedModelId = composer?.agent.model ?? trackedAgent?.model ?? null;
+    const committedProvider = composer?.agent.provider ?? liveAgent?.provider ?? null;
+    const committedModelId = composer?.agent.model ?? liveAgent?.model ?? null;
     const committedThinkingId =
-      composer?.agent.thinking ?? trackedAgent?.thinkingOptionId ?? null;
+      composer?.agent.thinking ?? liveAgent?.thinkingOptionId ?? null;
     const committedFastMode = readFastModeOption(composer);
     const isRunningAgentContext = composer?.context === "agent";
 
@@ -387,9 +426,13 @@ export function createCindyModelPickerPopover(options: {
 
       if (providerMatches && modelMatches && thinkingMatches && fastMatches) {
         setOptimistic(null);
+        if (agentId) {
+          store.clearOptimisticAgentPatch(agentId);
+        }
       }
     }, [
       optimistic,
+      agentId,
       committedProvider,
       committedModelId,
       committedThinkingId,
@@ -632,11 +675,7 @@ export function createCindyModelPickerPopover(options: {
             if (seq === actionSeqRef.current) {
               setOptimistic(null);
               if (agentId) {
-                store.applyOptimisticAgentPatch(agentId, {
-                  provider: committedProvider ?? undefined,
-                  model: committedModelId,
-                  thinkingOptionId: committedThinkingId,
-                });
+                store.clearOptimisticAgentPatch(agentId);
               }
               toast.error(
                 strings.toastSwitchFailed(err instanceof Error ? err.message : String(err)),
@@ -722,11 +761,7 @@ export function createCindyModelPickerPopover(options: {
             if (seq === actionSeqRef.current) {
               setOptimistic(null);
               if (agentId) {
-                store.applyOptimisticAgentPatch(agentId, {
-                  provider: committedProvider ?? undefined,
-                  model: committedModelId,
-                  thinkingOptionId: committedThinkingId,
-                });
+                store.clearOptimisticAgentPatch(agentId);
               }
               toast.error(
                 strings.toastSwitchFailed(err instanceof Error ? err.message : String(err)),
@@ -915,10 +950,20 @@ export function createCindyModelPickerPopover(options: {
             effectiveCompact ? styles.flyoutCardCompact : null,
             {
               backgroundColor: tokens.panelBg,
-              borderColor: tokens.border,
+              borderColor: effectiveCompact ? tokens.border : tokens.borderStrong,
+              borderWidth: effectiveCompact ? StyleSheet.hairlineWidth : 1,
             },
+            Platform.OS !== "web" && !effectiveCompact
+              ? {
+                  shadowColor: "#000000",
+                  shadowOffset: { width: 0, height: 6 },
+                  shadowOpacity: tokens.dark ? 0.36 : 0.12,
+                  shadowRadius: 14,
+                  elevation: 6,
+                }
+              : null,
           ]}
-          {...FLYOUT_ANIM_ATTR}
+          {...flyoutSurfaceAttr(tokens.dark, effectiveCompact)}
         >
           {effectiveCompact ? (
             <Pressable
@@ -1211,9 +1256,20 @@ export function createCindyModelPickerPopover(options: {
           effectiveCompact ? styles.mainPanelCompact : null,
           {
             backgroundColor: tokens.panelBg,
-            borderColor: tokens.border,
+            borderColor: effectiveCompact ? tokens.border : tokens.borderStrong,
+            borderWidth: effectiveCompact ? StyleSheet.hairlineWidth : 1,
           },
+          Platform.OS !== "web" && !effectiveCompact
+            ? {
+                shadowColor: "#000000",
+                shadowOffset: { width: 0, height: 6 },
+                shadowOpacity: tokens.dark ? 0.36 : 0.12,
+                shadowRadius: 14,
+                elevation: 6,
+              }
+            : null,
         ]}
+        {...mainPanelSurfaceAttr(tokens.dark, effectiveCompact)}
       >
         {/* 48px Left Source Rail */}
         <View style={[styles.rail, { borderRightColor: tokens.border }]}>
@@ -1458,7 +1514,7 @@ export function createCindyModelPickerPopover(options: {
         nativeID={popoverRootId}
         collapsable={false}
         style={effectiveCompact ? styles.compactContainer : styles.desktopRow}
-        {...POPOVER_ROOT_ATTR}
+        {...(effectiveCompact ? POPOVER_ROOT_COMPACT_ATTR : POPOVER_ROOT_DESKTOP_ATTR)}
       >
         {effectiveCompact ? (
           compactView === "params" ? (

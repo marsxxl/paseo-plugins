@@ -131,6 +131,7 @@ export interface BoardStrings {
   setCountsNone: string;
   setShortcutLabel: string;
   setShortcutHint: string;
+  setShortcutUnbound: string;
   setQuickApproveLabel: string;
   setQuickApproveHint: string;
   setGlobalQuickApproveLabel: string;
@@ -281,8 +282,9 @@ const ZH: BoardStrings = {
   setCountsAll: "显示全部（待输入 · 运行中 · 待查看）",
   setCountsInputOnly: "仅显示待输入提醒",
   setCountsNone: "不显示数字",
-  setShortcutLabel: "全局打开快捷键（桌面端）",
-  setShortcutHint: "例如 Mod+Shift+Y（macOS 为 ⌘⇧Y，留空禁用）",
+  setShortcutLabel: "全局打开快捷键",
+  setShortcutHint: "默认 Mod+Shift+Y（macOS 为 ⌘⇧Y），可在 Paseo「设置 → 键盘快捷键」中自定义或解绑",
+  setShortcutUnbound: "未绑定（可在「设置 → 键盘快捷键」中配置）",
   setQuickApproveLabel: "看板键盘 1 / 2 / 3 极速审批",
   setQuickApproveHint: "在任务看板中按 1（允许一次）、2（始终允许）、3（拒绝）快速响应待审批权限，输入文字时自动静默",
   setGlobalQuickApproveLabel: "全局桌面 1 / 2 / 3 极速审批",
@@ -433,8 +435,9 @@ const EN: BoardStrings = {
   setCountsAll: "All (Waiting · Running · To Review)",
   setCountsInputOnly: "Waiting for input only",
   setCountsNone: "Hidden",
-  setShortcutLabel: "Global Open Shortcut (Desktop)",
-  setShortcutHint: "e.g. Mod+Shift+Y (Cmd+Shift+Y on macOS; empty to disable)",
+  setShortcutLabel: "Open Tasks Board Shortcut",
+  setShortcutHint: "Defaults to Mod+Shift+Y (Cmd+Shift+Y on macOS). Rebind or clear in Paseo Settings → Shortcuts.",
+  setShortcutUnbound: "Unbound (configure in Settings → Shortcuts)",
   setQuickApproveLabel: "Board Keyboard 1 / 2 / 3 Quick Approve",
   setQuickApproveHint:
     "Press 1 (Allow Once), 2 (Always Allow), or 3 (Deny) on the Tasks Board to answer pending permissions; never active while typing.",

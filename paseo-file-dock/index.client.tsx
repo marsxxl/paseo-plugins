@@ -180,6 +180,7 @@ export default function contribute(client: PluginClientContext) {
     title: initialStrings.panelTitle,
     icon: "PanelRight",
     locations: ["explorer", "workspace"],
+    minWidth: 320,
     Component: PreviewPanel,
   });
 
@@ -188,6 +189,7 @@ export default function contribute(client: PluginClientContext) {
     title: "HTML Preview",
     icon: "Code",
     files: { extensions: ["html", "htm"] },
+    minWidth: 360,
     Component: HtmlFilePanel,
   });
 
@@ -196,16 +198,16 @@ export default function contribute(client: PluginClientContext) {
     title: "Table Preview",
     icon: "Table",
     files: { extensions: ["csv", "tsv"] },
+    minWidth: 360,
     Component: CsvFilePanel,
   });
 
-  const removeCommand = client.addCommandCenterItem({
+  const removeOpenDockAction = client.addAction({
     id: "open-file-dock",
     title: initialStrings.cmdOpenPanel,
     icon: "PanelRight",
-    keywords: ["file", "preview", "dock", "finder", "explorer", "文件", "预览", "访达"],
     context: "workspace",
-    onSelect({ workspace, workspaceLayout }) {
+    run({ workspace, workspaceLayout }) {
       store.markActiveWorkspace(workspace.id);
       const loc = store.getSettings().panelLocation;
       const placement = loc === "explorer" ? ({ type: "explorer" } as const) : ({ type: "focused" } as const);
@@ -214,6 +216,17 @@ export default function contribute(client: PluginClientContext) {
         workspaceLayout.explorer.show();
       }
     },
+  });
+
+  const removeOpenDockKeybinding = client.addKeybinding({
+    action: "open-file-dock",
+    combo: "Mod+Shift+U",
+  });
+
+  const removeCommand = client.addCommandCenterItem({
+    id: "open-file-dock",
+    action: "open-file-dock",
+    keywords: ["file", "preview", "dock", "finder", "explorer", "文件", "预览", "访达"],
   });
 
   const runRetitle = async (input: {
@@ -447,6 +460,8 @@ export default function contribute(client: PluginClientContext) {
     removeHtmlFilePanel();
     removeCsvFilePanel();
     removeCommand();
+    removeOpenDockKeybinding();
+    removeOpenDockAction();
     removeRetitleSlash();
     removeRetitleCmd();
     removeTitleSettingsCmd();

@@ -394,16 +394,6 @@ function isInteractiveControlFocused(ev: WebEvent): boolean {
   return false;
 }
 
-function isTerminalFocused(ev: WebEvent): boolean {
-  const inTerminal = (target: unknown): boolean => {
-    if (!target || typeof target !== "object") return false;
-    return Boolean(
-      (target as Partial<WebElement>).closest?.('.xterm, [data-testid="terminal-surface"]'),
-    );
-  };
-  return inTerminal(ev.target) || inTerminal(getDeepActiveElement());
-}
-
 export function ensureBoardStyles(): () => void {
   if (!isWebDesktop() || !document) return () => undefined;
   const doc = document;
@@ -547,88 +537,6 @@ export async function copyTextSafe(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-interface ParsedShortcut {
-  mod: boolean;
-  ctrl: boolean;
-  alt: boolean;
-  shift: boolean;
-  key: string;
-}
-
-function parseShortcut(raw: string): ParsedShortcut | null {
-  const parts = raw
-    .split("+")
-    .map((p) => p.trim().toLowerCase())
-    .filter(Boolean);
-  if (parts.length === 0) return null;
-  let mod = false;
-  let ctrl = false;
-  let alt = false;
-  let shift = false;
-  let key = "";
-  for (const part of parts) {
-    if (part === "mod" || part === "cmd" || part === "meta" || part === "command") mod = true;
-    else if (part === "ctrl" || part === "control") ctrl = true;
-    else if (part === "alt" || part === "option" || part === "opt") alt = true;
-    else if (part === "shift") shift = true;
-    else key = part;
-  }
-  if (!key) return null;
-  return { mod, ctrl, alt, shift, key };
-}
-
-function matchesShortcut(ev: WebEvent, sc: ParsedShortcut): boolean {
-  const isMac = /mac/i.test(navigator?.platform ?? "");
-  if (isMac) {
-    if (sc.mod !== Boolean(ev.metaKey)) return false;
-    if (sc.ctrl !== Boolean(ev.ctrlKey)) return false;
-  } else {
-    const expectedCtrl = sc.mod || sc.ctrl;
-    if (expectedCtrl !== Boolean(ev.ctrlKey)) return false;
-    if (ev.metaKey) return false;
-  }
-  if (sc.alt !== Boolean(ev.altKey)) return false;
-  if (sc.shift !== Boolean(ev.shiftKey)) return false;
-  const evKey = (ev.key ?? "").toLowerCase();
-  if (evKey === sc.key) return true;
-  if (ev.code && ev.code.toLowerCase() === `key${sc.key}`) return true;
-  return false;
-}
-
-export function registerGlobalShortcut(
-  getShortcut: () => string,
-  onTrigger: () => void,
-): () => void {
-  if (!isWebDesktop() || !document) return () => undefined;
-  const doc = document;
-  let cachedRaw = "";
-  let cachedParsed: ParsedShortcut | null = null;
-  const onKeyDown = (ev: WebEvent) => {
-    if (ev.defaultPrevented) return;
-    // Fast O(1) bailout: shortcuts require at least one primary modifier.
-    if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) return;
-    if (ev.isComposing || ev.keyCode === 229) return;
-    const raw = getShortcut().trim();
-    if (!raw) return;
-    if (raw !== cachedRaw) {
-      cachedRaw = raw;
-      cachedParsed = parseShortcut(raw);
-    }
-    const parsed = cachedParsed;
-    if (!parsed) return;
-    // Require at least one primary modifier so bare characters can never hijack text entry.
-    if (!parsed.mod && !parsed.ctrl && !parsed.alt) return;
-    if (!matchesShortcut(ev, parsed)) return;
-    // Never hijack Ctrl+/Alt+ chords when an xterm terminal has focus.
-    if (!ev.metaKey && isTerminalFocused(ev)) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    onTrigger();
-  };
-  doc.addEventListener("keydown", onKeyDown, true);
-  return () => doc.removeEventListener("keydown", onKeyDown, true);
 }
 
 const BOARD_HANDLED_KEYS = new Set([

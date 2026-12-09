@@ -14,9 +14,14 @@
     "assets/detail.png"
   ],
   "build": [
-    ["npm", "ci", "--omit=dev", "--ignore-scripts"]
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--ignore-scripts"
+    ]
   ],
   "requirements": {
-    "paseo": ">=0.18.0"
+    "paseo": ">=0.20.0"
   }
 }

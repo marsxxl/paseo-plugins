@@ -366,6 +366,16 @@ function hasIgnoredPluginAttr(node: WebNode): boolean {
   return false;
 }
 
+const IGNORED_MUTATION_REGION_SELECTOR = [
+  `#${STICKY_BAR_ID}`,
+  '[data-testid="composer-track-scroll"]',
+  '[data-testid="turn-working-indicator"]',
+  '[data-testid="message-input-root"]',
+  '[data-ts-win="left"]',
+  "[data-pwp-spin]",
+  '[data-cindy-breathing="1"]',
+].join(", ");
+
 function isIgnoredMutationNode(
   node: WebNode | null | undefined,
   bar: WebElement,
@@ -379,7 +389,7 @@ function isIgnoredMutationNode(
   if (!el) return true;
   if (el === bar || bar.contains?.(el)) return true;
   if (el.id === STICKY_BAR_ID || el.id === STYLE_TAG_ID) return true;
-  if (el.closest?.(`#${STICKY_BAR_ID}`)) return true;
+  if (el.closest?.(IGNORED_MUTATION_REGION_SELECTOR)) return true;
 
   // Check node and non-body ancestors (stop before body so theme attrs on body don't mask real mutations)
   let cur: WebNode | null | undefined = el;

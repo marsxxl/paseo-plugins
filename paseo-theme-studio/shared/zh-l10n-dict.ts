@@ -1,7 +1,7 @@
 /**
  * Offline, zero-DOM dictionary and safe parameterized templates for completing
  * untranslated English and half-translated mixed zh+en chrome strings in
- * Paseo 0.19.x's zh-CN desktop/web UI.
+ * Paseo 0.20.x's zh-CN desktop/web UI.
  *
  * Strictly intended for UI chrome containers only (sidebars, settings, menus,
  * dialogs, toolbars, tooltips) — never applied to chat prose, code blocks,
@@ -42,7 +42,9 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   Logs: "日志",
 
   // Composer, thinking, modes, permissions & timeline chrome
-  Thinking: "思考中",
+  Thinking: "思考",
+  "Thinking...": "思考中…",
+  "Thinking…": "思考中…",
   Thought: "已思考",
   "Thinking mode": "思考模式",
   Off: "关闭",
@@ -69,7 +71,7 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   Credits: "额度",
   Weekly: "每周",
   "Premium requests": "高级请求",
-  Features: "特性",
+  Features: "功能",
   Mode: "模式",
   Plan: "计划",
   "Plan Mode": "计划模式",
@@ -187,9 +189,15 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   "Teardown script": "清理脚本",
   "Start script": "启动脚本",
   "Stop script": "停止脚本",
+  "Add script": "添加脚本",
+  "Edit script": "编辑脚本",
+  "Run script": "运行脚本",
+  "Remove script": "移除脚本",
+  "Delete script": "删除脚本",
   "Workspace actions": "工作区操作",
   "Host actions": "主机操作",
   "Plugin actions": "插件操作",
+  "More actions": "更多操作",
   "Update host": "更新主机",
   "Update plugin": "更新插件",
   Setup: "初始化",
@@ -468,8 +476,8 @@ export const ZH_SETTINGS_EXACT_MAP: Readonly<Record<string, string>> = {
   "Multi-lane Kanban Tasks Board for Paseo agents with live status counters, keyboard 1/2/3 instant permission approval, keyboard navigation, and a resizable details inspector.":
     "多泳道任务看板：支持待输入 / 运行中 / 待查看 / 已完成 / 已归档实时分组、键盘 1/2/3 极速权限审批（允许一次 / 始终允许 / 拒绝）、侧边栏计数徽章与可拖拽右侧详情面板。",
   "Theme Studio": "主题工坊",
-  "8 curated Ivory, Codex, Claude, and Porcelain light/dark Paseo themes, a visual 14-token palette editor with live preview, UI chrome skin, native Markdown typography presets, pointer focus-ring polish, and Chinese UI localization.":
-    "内置 8 套精选主题（Ivory / Codex / Claude / Porcelain）与 14 色调色工坊，支持悬浮窗口皮肤、增强选择器外观、原生 Markdown 排版、隐藏鼠标焦点框与界面中文补全。",
+  "18 curated light/dark Paseo themes (Ivory, Codex, Claude, Porcelain, TE, Liquid, Matcha, Nothing, and Rosé Pine) with per-theme lightweight materials, a visual 14-token palette editor with live preview, UI chrome skin, native Markdown typography presets, pointer focus-ring polish, and Chinese UI localization.":
+    "内置 18 套精选主题（Ivory / Codex / Claude / Porcelain / TE 纸面仪器 / Liquid 液态冷玻 / Matcha 森系 / Nothing 黑红 / Rosé 暮樱）与 14 色调色工坊，支持主题专属轻量材质、悬浮窗口皮肤、增强选择器外观、原生 Markdown 排版、隐藏鼠标焦点框与界面中文补全。",
   "Work Progress": "工作进度条",
   "Tracks live agent plan steps and turn progress locally across the timeline, composer pill, and sidebar badge.":
     "实时追踪智能体当前轮次的计划步骤与执行进度，纯本地解析并在时间线、输入框上方与侧边栏清晰展示任务完成度。",
@@ -520,7 +528,7 @@ const ZH_SAFE_CHROME_PATTERNS: readonly UiPattern[] = [
   },
 ];
 
-// Anchored linear-time templates for mixed zh+en dynamic strings in Paseo 0.19.x zh-CN.
+// Anchored linear-time templates for mixed zh+en dynamic strings in Paseo 0.20.x zh-CN.
 const ZH_MIXED_SAFE_PATTERNS: readonly UiPattern[] = [
   { re: /^(\d+) 个未 push 的 commit$/, replace: (_, n) => `${n} 个未推送的提交` },
   { re: /^Host 状态：([^\r\n]{1,48})$/, replace: (_, status) => `主机状态：${status}` },
@@ -562,6 +570,9 @@ const SEMVER_SRC = "v?\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z.-]+)?";
 const PLUGIN_NAME_SRC = `(?:${PLUGIN_SLUG_SRC}|[A-Z][A-Za-z0-9._-]{1,24}(?: [A-Z][A-Za-z0-9._-]{1,24}){0,2})`;
 // Short entity label for Settings confirmation modals/headers (<=3 short words, no sentence punctuation).
 const SHORT_ENTITY_SRC = `(?:${PLUGIN_SLUG_SRC}|[A-Za-z0-9][A-Za-z0-9._-]{0,30}(?: [A-Za-z0-9][A-Za-z0-9._-]{0,20}){0,2})`;
+// Guard entity-prefix patterns (`<entity> actions`, `<entity> script`) from half-translating English verb phrases.
+const ENTITY_VERB_GUARD =
+  "(?!(?:Run|Add|Edit|Open|New|Delete|Remove|Create|Show|Hide|More|All|No|View|Copy|Toggle|Select|Enable|Disable|Start|Stop|Restart|Manage|Configure|Custom)\\b)";
 
 /**
  * Parameterized entity templates strictly gated to Settings detail panes,
@@ -570,13 +581,23 @@ const SHORT_ENTITY_SRC = `(?:${PLUGIN_SLUG_SRC}|[A-Za-z0-9][A-Za-z0-9._-]{0,30}(
 const ZH_SETTINGS_ENTITY_PATTERNS: readonly UiPattern[] = [
   { re: new RegExp(`^Logs: (${SHORT_ENTITY_SRC})$`), replace: (_, name) => `日志：${name}` },
   { re: new RegExp(`^Actions for (${SHORT_ENTITY_SRC})$`), replace: (_, name) => `${name} 的操作` },
-  { re: new RegExp(`^(${SHORT_ENTITY_SRC}) actions$`), replace: (_, name) => `${name} 的操作` },
-  { re: new RegExp(`^(${SHORT_ENTITY_SRC}) script$`), replace: (_, name) => `${name} 脚本` },
+  {
+    re: new RegExp(`^${ENTITY_VERB_GUARD}(${SHORT_ENTITY_SRC}) actions$`),
+    replace: (_, name) => `${name} 操作`,
+  },
+  {
+    re: new RegExp(`^${ENTITY_VERB_GUARD}(${SHORT_ENTITY_SRC}) script$`),
+    replace: (_, name) => `${name} 脚本`,
+  },
+  { re: new RegExp(`^Prompt (${SHORT_ENTITY_SRC})$`), replace: (_, name) => `向 ${name} 发消息` },
   { re: /^Remove "([^"\r\n]{1,48})"\?$/, replace: (_, name) => `移除「${name}」？` },
   { re: new RegExp(`^Remove (${SHORT_ENTITY_SRC})\\?$`), replace: (_, name) => `移除 ${name}？` },
   { re: new RegExp(`^Uninstall (${SHORT_ENTITY_SRC})\\?$`), replace: (_, name) => `卸载 ${name}？` },
   { re: new RegExp(`^Install (${SHORT_ENTITY_SRC})\\?$`), replace: (_, name) => `安装 ${name}？` },
-  { re: new RegExp(`^Update (${PLUGIN_SLUG_SRC}|${SEMVER_SRC})$`), replace: (_, name) => `更新 ${name}` },
+  {
+    re: new RegExp(`^Update (${PLUGIN_SLUG_SRC}|${SEMVER_SRC}|${SHORT_ENTITY_SRC})$`),
+    replace: (_, name) => `更新 ${name}`,
+  },
   { re: new RegExp(`^Installed (${PLUGIN_NAME_SRC})$`), replace: (_, name) => `已安装 ${name}` },
   { re: new RegExp(`^Reloaded (${PLUGIN_NAME_SRC})$`), replace: (_, name) => `已重载 ${name}` },
   { re: new RegExp(`^Enabled (${PLUGIN_NAME_SRC})$`), replace: (_, name) => `已启用 ${name}` },
@@ -602,7 +623,7 @@ export const ZH_PLACEHOLDER_MAP: Readonly<Record<string, string>> = {
   "Search workspaces...": "搜索工作区…",
   "Search actions...": "搜索操作…",
 
-  // Mixed zh+en placeholders from Paseo 0.19.x native zh-CN pack
+  // Mixed zh+en placeholders from Paseo 0.20.x native zh-CN pack
   "搜索 Hosts...": "搜索主机…",
   "搜索 issues 和 PRs...": "搜索 Issue 和 PR…",
   "搜索 issues 和 MRs...": "搜索 Issue 和 MR…",
@@ -614,7 +635,7 @@ export const ZH_PLACEHOLDER_MAP: Readonly<Record<string, string>> = {
 };
 
 /**
- * Exact map for Paseo 0.19.x's half-translated mixed Chinese+English chrome strings
+ * Exact map for Paseo 0.20.x's half-translated mixed Chinese+English chrome strings
  * (e.g., "添加 project", "设置 providers", "Workspace 不可用", "未 commit 的变更").
  * Strictly exact-matched so user-authored titles or host names are never touched.
  */
@@ -1026,7 +1047,7 @@ export function translatePlaceholder(raw: string): string | null {
   if (CJK_RE.test(trimmed)) return null;
   const promptMatch = PROMPT_PLACEHOLDER_RE.exec(trimmed);
   if (promptMatch?.[1]) {
-    return `向 ${promptMatch[1]} 发送提示词`;
+    return `向 ${promptMatch[1]} 发消息`;
   }
   return null;
 }

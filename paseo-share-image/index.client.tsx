@@ -14,9 +14,9 @@ import {
   shareImageSettings,
 } from "./shared/contracts";
 import { copyAgentAsMarkdown, formatCopyMarkdownToast } from "./client/copy-markdown";
-import { ShareTriggerController } from "./client/pill-controller";
 import { createSettingsScreen } from "./client/settings-screen";
 import { createFallbackShareScreen, ShareModalHost } from "./client/share-modal";
+import { createSharePillItem } from "./client/share-pill";
 import { FALLBACK_SCREEN_ID, ShareModalStore } from "./client/share-store";
 import {
   disposeWebExportTimers,
@@ -32,7 +32,6 @@ const ACTIVE_AGENTS_QUERY = {
 export default function contribute(client: PluginClientContext) {
   let disposed = false;
   const store = new ShareModalStore(client);
-  const triggerController = new ShareTriggerController(client, store);
 
   function ActiveAgentSync({
     agentId,
@@ -314,13 +313,15 @@ export default function contribute(client: PluginClientContext) {
   const resolveTurnAgentTarget = async (payload: TurnFooterActionPayload) => {
     let target = store.resolveAgentTarget({
       agentId: payload.agentId,
+      agentIdExact: payload.agentIdExact,
       workspaceId: payload.workspaceId,
     });
     if (!target) {
-      await triggerController.ensureActiveAgentsLoadedOnce();
+      await store.ensureActiveAgentsLoadedOnce();
       if (disposed) return null;
       target = store.resolveAgentTarget({
         agentId: payload.agentId,
+        agentIdExact: payload.agentIdExact,
         workspaceId: payload.workspaceId,
       });
     }
@@ -331,6 +332,7 @@ export default function contribute(client: PluginClientContext) {
     if (disposed) return;
     const syncTarget = store.resolveAgentTarget({
       agentId: payload.agentId,
+      agentIdExact: payload.agentIdExact,
       workspaceId: payload.workspaceId,
     });
     if (syncTarget) {
@@ -527,6 +529,13 @@ export default function contribute(client: PluginClientContext) {
     },
   });
 
+  const SharePillItem = createSharePillItem(store);
+  const removeSharePill = client.addComposerPillItem({
+    id: "share",
+    title: "分享为图片",
+    Component: SharePillItem,
+  });
+
   const SettingsScreen = createSettingsScreen(store);
   const removeSettingsScreen = client.addSettingsScreen({
     id: "share-image",
@@ -535,16 +544,14 @@ export default function contribute(client: PluginClientContext) {
     Component: SettingsScreen,
   });
 
-  triggerController.start();
-
   return () => {
     disposed = true;
     unsubStoreForWeb();
     unsubThemeForWeb();
     turnFooterBridge.dispose();
     disposeWebExportTimers();
-    triggerController.dispose();
     store.dispose();
+    removeSharePill();
     removeComposerBridge();
     removeFallbackScreen();
     removeShareImageSlash();

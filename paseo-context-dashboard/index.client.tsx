@@ -99,6 +99,7 @@ export default function contribute(client: PluginClientContext) {
     id: SESSION_PANEL_ID,
     title: "用量看板",
     icon: "Gauge",
+    minWidth: 340,
     Component: SessionDashboardPanel,
   });
 
@@ -162,20 +163,10 @@ export default function contribute(client: PluginClientContext) {
     client.openSettings("preferences");
   };
 
-  // Yield off synchronous contribute() on a 0 ms macrotask so initial composer pills register
-  // right alongside pure-client plugins instead of visibly popping in late.
-  let disposed = false;
-  let stopPills: (() => void) | null = null;
-  const startTimer = setTimeout(() => {
-    if (disposed) return;
-    stopPills = startPillController(client, openGlobalForAgent, openSettings);
-  }, 0);
+  const stopPills = startPillController(client, openGlobalForAgent, openSettings);
 
   return () => {
-    disposed = true;
-    clearTimeout(startTimer);
-    stopPills?.();
-    stopPills = null;
+    stopPills();
     unsubPlacement();
     removeSidebarEntry?.();
     removeSlash();

@@ -461,6 +461,11 @@ const TERMINAL_SURFACE_SELECTOR = '[data-testid="terminal-surface"]';
 const MUTATION_IGNORED_SELECTOR = [
   '[id^="pfd-"]',
   '[data-pfd-ignore="1"]',
+  '[data-testid="composer-track-scroll"]',
+  '[data-testid="turn-working-indicator"]',
+  '[data-testid="message-input-root"]',
+  '[data-ts-win="left"]',
+  "[data-pwp-spin]",
   "#pcn-sticky-prompt-bar",
   "#pms-floating-context-menu",
   "#ptb-context-menu",
@@ -3668,6 +3673,93 @@ export function installFileDockWebBridge(
     syncExplorerTabVisibility();
   };
 
+  const STREAM_BURST_MESSAGE_SELECTOR =
+    '[data-testid="assistant-message"], [data-testid="user-message"], [data-bcblock], .enrm-text';
+  const MAX_STREAM_BURST_TRAILING_CHILDREN = 4;
+
+  const collectTrailingChatBurstRoots = (
+    chatScroll: WebElement,
+    mutatedEl: WebElement,
+  ): WebElement[] => {
+    const rawClosestMsg = mutatedEl.closest(STREAM_BURST_MESSAGE_SELECTOR);
+    const closestMsg =
+      rawClosestMsg && rawClosestMsg !== chatScroll && chatScroll.contains?.(rawClosestMsg)
+        ? rawClosestMsg
+        : null;
+    const anchor = closestMsg ?? (mutatedEl !== chatScroll ? mutatedEl : null);
+
+    let listContainer: WebElement = chatScroll;
+    for (let depth = 0; depth < 6; depth += 1) {
+      const kids = listContainer.children;
+      if (kids.length === 0) break;
+      if (kids.length === 1) {
+        const only = kids[0];
+        if (!only || only === anchor || only.matches(STREAM_BURST_MESSAGE_SELECTOR)) {
+          break;
+        }
+        listContainer = only;
+        continue;
+      }
+      if (kids.length <= 3 && anchor) {
+        let nextWrapper: WebElement | null = null;
+        for (let i = 0; i < kids.length; i += 1) {
+          const child = kids[i];
+          if (
+            child &&
+            child !== anchor &&
+            !child.matches(STREAM_BURST_MESSAGE_SELECTOR) &&
+            child.contains?.(anchor) &&
+            child.children.length > MAX_STREAM_BURST_TRAILING_CHILDREN
+          ) {
+            nextWrapper = child;
+            break;
+          }
+        }
+        if (nextWrapper) {
+          listContainer = nextWrapper;
+          continue;
+        }
+      }
+      break;
+    }
+
+    const targets: WebElement[] = [];
+    const kids = listContainer.children;
+    for (
+      let i = kids.length - 1;
+      i >= 0 && targets.length < MAX_STREAM_BURST_TRAILING_CHILDREN;
+      i -= 1
+    ) {
+      const child = kids[i];
+      if (!child || child === chatScroll || child.isConnected === false || isIgnoredMutationNode(child)) {
+        continue;
+      }
+      targets.push(child);
+    }
+
+    if (closestMsg) {
+      const covered = targets.some((t) => t === closestMsg || t.contains?.(closestMsg));
+      if (!covered) {
+        targets.push(closestMsg);
+      }
+    }
+
+    return targets;
+  };
+
+  const addDedupedScanRoot = (root: WebElement) => {
+    if (root.isConnected === false || isIgnoredMutationNode(root)) return;
+    for (const existing of pendingScanRoots) {
+      if (existing === root || existing.contains?.(root)) {
+        return;
+      }
+      if (root.contains?.(existing)) {
+        pendingScanRoots.delete(existing);
+      }
+    }
+    pendingScanRoots.add(root);
+  };
+
   const enqueueScanRoot = (el: WebElement) => {
     if (disposed || pendingFullScan) return;
     if (el.isConnected === false || isIgnoredMutationNode(el)) return;
@@ -3679,31 +3771,32 @@ export function installFileDockWebBridge(
     if (el.closest(EXPLORER_SELECTOR)) {
       pendingExplorerSync = true;
     }
-    // Collapse streaming bursts inside chat scroll containers to their chat container
-    // instead of escalating to a full-document scan + Explorer reflow. Drop excess non-chat noise.
+    // Collapse streaming bursts inside chat scroll containers to ONLY the last 4 turn/message
+    // containers (never the whole agent-chat-scroll) so streaming does not rescan chat history.
     if (pendingScanRoots.size >= 48) {
-      const chatScroll =
-        el.closest('[data-testid="agent-chat-scroll"]') ?? el.closest(CHAT_MARKDOWN_CONTAINER_SELECTOR);
+      const chatScroll = el.closest('[data-testid="agent-chat-scroll"]');
       if (chatScroll) {
         streamingBurstActive = true;
         for (const existing of pendingScanRoots) {
-          if (existing !== chatScroll && chatScroll.contains?.(existing)) {
+          if (existing === chatScroll || chatScroll.contains?.(existing)) {
             pendingScanRoots.delete(existing);
           }
         }
-        pendingScanRoots.add(chatScroll);
+        const burstRoots = collectTrailingChatBurstRoots(chatScroll, el);
+        for (const root of burstRoots) {
+          addDedupedScanRoot(root);
+        }
+        return;
+      }
+      const fallbackContainer =
+        el.closest(STREAM_BURST_MESSAGE_SELECTOR) ?? el.closest(CHAT_MARKDOWN_CONTAINER_SELECTOR);
+      if (fallbackContainer && !fallbackContainer.matches('[data-testid="agent-chat-scroll"]')) {
+        streamingBurstActive = true;
+        addDedupedScanRoot(fallbackContainer);
       }
       return;
     }
-    for (const existing of pendingScanRoots) {
-      if (existing === el || existing.contains?.(el)) {
-        return;
-      }
-      if (el.contains?.(existing)) {
-        pendingScanRoots.delete(existing);
-      }
-    }
-    pendingScanRoots.add(el);
+    addDedupedScanRoot(el);
   };
 
   const flushPendingScan = () => {

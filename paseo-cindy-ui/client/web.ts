@@ -32,6 +32,8 @@ const HIDDEN_DOC_ATTR = "data-cindy-doc-hidden";
 const ROW_MENU_KEY_ATTR = "data-cindy-row-key";
 const DELETED_ROW_ATTR = "data-cindy-deleted-row";
 const MODEL_POPOVER_ATTR = "data-cindy-model-popover";
+const CINDY_MODEL_PILL_SELECTOR =
+  '[data-cindy-model-pill="1"], [data-testid="plugin-composer-pill-cindy-ui-model"], [data-testid="plugin-composer-pill-paseo-cindy-ui-model"]';
 const CACHE_KEY_HIDE_NATIVE = "paseo-cindy-ui.hideNativeModelControls";
 const WEB_SINGLETON_KEY = Symbol.for("paseo.cindy-ui.web");
 const MAX_HIDDEN_HISTORY_ROWS = 64;
@@ -266,24 +268,40 @@ const CINDY_WEB_CSS = `
 
 /* 2. Allow Cindy's composer model pill label (e.g. "Gemini 4 Neon · 极高") to show in full
    without premature truncation by Paseo's tight default pill max-width. */
-[data-testid="composer-track-scroll"] :is(button, [role="button"]):has([data-cindy-model-pill="1"]) {
+[data-testid="composer-track-scroll"] :is(button, [role="button"]):has([data-cindy-model-pill="1"]),
+[data-testid="composer-track-scroll"] :is([data-testid="plugin-composer-pill-cindy-ui-model"], [data-testid="plugin-composer-pill-paseo-cindy-ui-model"]) {
   max-width: 280px !important;
 }
-[data-testid="composer-track-scroll"] :is(button, [role="button"]):has([data-cindy-model-pill="1"]) [dir] {
+[data-testid="composer-track-scroll"] :is(button, [role="button"]):has([data-cindy-model-pill="1"]) [dir],
+[data-testid="composer-track-scroll"] :is([data-testid="plugin-composer-pill-cindy-ui-model"], [data-testid="plugin-composer-pill-paseo-cindy-ui-model"]) [dir] {
   max-width: none !important;
 }
 
-/* 3. Widen ONLY the host popover shell wrapping Cindy's two-pane model picker so the
+/* 3. Widen ONLY the host popover shell wrapping Cindy's two-pane model picker on desktop so the
    left 256px parameter flyout + right 396px unified model panel never clip horizontally.
-   Scoped strictly to Paseo's popover shell selectors; additional ancestor wrappers are
-   unblocked on demand by expandCindyModelPopoverShell() while the popover is open. */
-:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]),
-:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]) > div {
+   On Paseo 0.20.3's raw popover canvas ([data-menu-surface="true"]), strip the host outer box
+   chrome on desktop so Cindy's own bordered/shadowed flyoutCard & mainPanel float cleanly as
+   separate cards without an ugly outer double-border box. */
+:is([data-menu-surface="true"], [data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]:not([data-cindy-popover-mode="compact"])),
+:is([data-menu-surface="true"], [data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]:not([data-cindy-popover-mode="compact"])) > div {
   width: max-content !important;
   max-width: min(696px, calc(100vw - 24px)) !important;
 }
-:is([data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]) {
+:is([data-menu-surface="true"], [data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]:not([data-cindy-popover-mode="compact"])) {
   overflow: visible !important;
+  background: transparent !important;
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* 3b. Floating card shadows for Cindy's independent flyout & model panel cards on desktop,
+   replacing the stripped host outer shell chrome on Paseo 0.20.3's raw popover canvas. */
+[data-cindy-popover-card="light"] {
+  box-shadow: 0 10px 28px rgba(24, 22, 18, 0.12), 0 2px 6px rgba(24, 22, 18, 0.06);
+}
+[data-cindy-popover-card="dark"] {
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.30);
 }
 
 /* 4. Protect Cindy's inverted active rail button contrast from host/theme generic button rules. */
@@ -296,13 +314,16 @@ const CINDY_WEB_CSS = `
   color: #151515 !important;
 }
 
-/* 5. Compositor-only Cindy Thinking Orange breathing for running sidebar icons. */
+/* 5. Low-frequency stepped compositor-only Cindy Thinking Orange breathing for running sidebar
+   icons (4 keyframe segments × 2 steps = 8 discrete opacity updates per 1.8s ≈ 4.4 Hz instead
+   of 120fps, sharply reducing GPU & WindowServer wakeups). */
 @keyframes cindy-sidebar-breathe {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.32; }
+  25%, 75% { opacity: 0.65; }
+  50% { opacity: 0.34; }
 }
 [data-cindy-breathing="1"] {
-  animation: cindy-sidebar-breathe 1.5s ease-in-out infinite;
+  animation: cindy-sidebar-breathe 1.8s steps(2, end) infinite;
   will-change: opacity;
 }
 :root[${HIDDEN_DOC_ATTR}="true"] [data-cindy-breathing="1"] {
@@ -1623,9 +1644,44 @@ export function expandCindyModelPopoverShell(
 
 const agentInputRefCounts = new Map<WebElementLike, number>();
 const pillPresentRefCounts = new Map<WebElementLike, number>();
+const scopeDetectedPillInputs = new Set<WebElementLike>();
+const pendingPillPresentRetries = new Set<() => void>();
 
 function isDraftOrCreateComposer(el: WebElementLike): boolean {
   return Boolean(el.querySelector?.('[data-testid="workspace-create-submit"]'));
+}
+
+function hasCindyModelPillInScope(inputEl: WebElementLike, doc: WebDocumentLike): boolean {
+  if (inputEl.querySelector?.(CINDY_MODEL_PILL_SELECTOR)) {
+    return true;
+  }
+  let cur = inputEl.parentElement;
+  let depth = 0;
+  while (cur && cur !== doc.body && depth < 5) {
+    depth += 1;
+    if (
+      cur.getAttribute("role") === "dialog" ||
+      cur.getAttribute("data-popover") === "true" ||
+      cur.getAttribute("data-menu-surface") === "true"
+    ) {
+      break;
+    }
+    const inputs = cur.querySelectorAll?.('[data-testid="message-input-root"]');
+    if (inputs && inputs.length > 1) {
+      break;
+    }
+    if (cur.querySelector?.(CINDY_MODEL_PILL_SELECTOR)) {
+      return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function flushPendingPillPresentRetries(): void {
+  for (const retry of Array.from(pendingPillPresentRetries)) {
+    retry();
+  }
 }
 
 function findScopedComposerInput(
@@ -1647,7 +1703,7 @@ function findScopedComposerInput(
     }
     if (
       marker.closest(
-        '[data-popover="true"], [role="dialog"], [role="menu"], [data-ts-part="plugin-popover"]',
+        '[data-menu-surface="true"], [data-popover="true"], [role="dialog"], [role="menu"], [data-ts-part="plugin-popover"]',
       )
     ) {
       return null;
@@ -1710,7 +1766,8 @@ function findScopedComposerInput(
     if (
       cur.getAttribute("data-history-row-id") !== null ||
       cur.getAttribute("role") === "dialog" ||
-      cur.getAttribute("data-popover") === "true"
+      cur.getAttribute("data-popover") === "true" ||
+      cur.getAttribute("data-menu-surface") === "true"
     ) {
       return null;
     }
@@ -1736,6 +1793,11 @@ function attachScopedInputAttr(
   fallbackId: string,
   attrName: string,
   refCounts: Map<WebElementLike, number>,
+  options?: {
+    onTagged?: (el: WebElementLike, doc: WebDocumentLike) => void;
+    onUntagged?: (el: WebElementLike, doc: WebDocumentLike) => void;
+    registerPendingRetry?: boolean;
+  },
 ): () => void {
   const win = getWebWindow();
   const doc = win?.document;
@@ -1751,13 +1813,18 @@ function attachScopedInputAttr(
     const found = findScopedComposerInput(markerOrNull, fallbackId, doc);
     if (!found) return;
     taggedEl = found;
+    pendingPillPresentRetries.delete(tagOnce);
     const prevCount = refCounts.get(found) ?? 0;
     refCounts.set(found, prevCount + 1);
     found.setAttribute(attrName, "1");
+    options?.onTagged?.(found, doc);
   };
 
   tagOnce();
   if (!taggedEl) {
+    if (options?.registerPendingRetry) {
+      pendingPillPresentRetries.add(tagOnce);
+    }
     if (win.requestAnimationFrame) {
       rafId = win.requestAnimationFrame(() => {
         rafId = null;
@@ -1779,6 +1846,7 @@ function attachScopedInputAttr(
 
   return () => {
     disposed = true;
+    pendingPillPresentRetries.delete(tagOnce);
     if (rafId !== null && win.cancelAnimationFrame) {
       win.cancelAnimationFrame(rafId);
       rafId = null;
@@ -1788,26 +1856,44 @@ function attachScopedInputAttr(
       retryTimer = null;
     }
     if (taggedEl) {
-      const prevCount = refCounts.get(taggedEl) ?? 1;
-      if (prevCount <= 1) {
-        refCounts.delete(taggedEl);
-        taggedEl.removeAttribute(attrName);
-      } else {
-        refCounts.set(taggedEl, prevCount - 1);
-      }
+      const target = taggedEl;
       taggedEl = null;
+      const prevCount = refCounts.get(target) ?? 1;
+      if (prevCount <= 1) {
+        refCounts.delete(target);
+        target.removeAttribute(attrName);
+      } else {
+        refCounts.set(target, prevCount - 1);
+      }
+      options?.onUntagged?.(target, doc);
     }
   };
 }
 
 /**
  * One-shot composer root marker called ONLY by `addComposerItem` when `composer.context === "agent"`.
+ * Also flushes any pending pill interlocks and checks for an already-mounted Cindy model pill
+ * (`[data-cindy-model-pill="1"]` or `[data-testid="plugin-composer-pill-*-model"]`) in scope so
+ * `data-cindy-pill-present="1"` stays 100% reliable regardless of mount order.
  */
 export function attachCindyAgentComposerScope(
   markerOrNull: unknown,
   fallbackId: string,
 ): () => void {
-  return attachScopedInputAttr(markerOrNull, fallbackId, AGENT_INPUT_ATTR, agentInputRefCounts);
+  return attachScopedInputAttr(markerOrNull, fallbackId, AGENT_INPUT_ATTR, agentInputRefCounts, {
+    onTagged: (el, doc) => {
+      flushPendingPillPresentRetries();
+      if ((pillPresentRefCounts.get(el) ?? 0) === 0 && hasCindyModelPillInScope(el, doc)) {
+        scopeDetectedPillInputs.add(el);
+        el.setAttribute(PILL_PRESENT_ATTR, "1");
+      }
+    },
+    onUntagged: (el) => {
+      if (scopeDetectedPillInputs.delete(el) && (pillPresentRefCounts.get(el) ?? 0) === 0) {
+        el.removeAttribute(PILL_PRESENT_ATTR);
+      }
+    },
+  });
 }
 
 /**
@@ -1818,7 +1904,18 @@ export function attachCindyPillPresentScope(
   markerOrNull: unknown,
   fallbackId: string,
 ): () => void {
-  return attachScopedInputAttr(markerOrNull, fallbackId, PILL_PRESENT_ATTR, pillPresentRefCounts);
+  return attachScopedInputAttr(markerOrNull, fallbackId, PILL_PRESENT_ATTR, pillPresentRefCounts, {
+    registerPendingRetry: true,
+    onTagged: (el) => {
+      scopeDetectedPillInputs.delete(el);
+    },
+    onUntagged: (el) => {
+      if ((pillPresentRefCounts.get(el) ?? 0) === 0) {
+        scopeDetectedPillInputs.delete(el);
+        el.removeAttribute(PILL_PRESENT_ATTR);
+      }
+    },
+  });
 }
 
 function disposeNativeModelPickerReveal(): void {
@@ -2183,6 +2280,7 @@ export function openNativeModelPickerForActiveComposer(
 export function disposeAllCindyWebResources(): void {
   disposeCindyContextMenu();
   disposeNativeModelPickerReveal();
+  pendingPillPresentRetries.clear();
   for (const el of Array.from(agentInputRefCounts.keys())) {
     el.removeAttribute(AGENT_INPUT_ATTR);
   }
@@ -2191,6 +2289,10 @@ export function disposeAllCindyWebResources(): void {
     el.removeAttribute(PILL_PRESENT_ATTR);
   }
   pillPresentRefCounts.clear();
+  for (const el of Array.from(scopeDetectedPillInputs)) {
+    el.removeAttribute(PILL_PRESENT_ATTR);
+  }
+  scopeDetectedPillInputs.clear();
   hiddenHistoryRowTestIds.clear();
   const doc = getWebDocument();
   if (doc) {

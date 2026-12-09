@@ -1147,14 +1147,23 @@ function TabBody({
   );
 }
 
+function formatDynamicPanelTitle(panelTitle: string, fileName: string): string {
+  const trimmed = fileName.trim();
+  if (!trimmed) return panelTitle;
+  const shortName = trimmed.length > 24 ? `${trimmed.slice(0, 23).trimEnd()}…` : trimmed;
+  return `${panelTitle} · ${shortName}`;
+}
+
 export function createPreviewPanel(store: FileDockStore) {
   return function FileDockPreviewPanel({
     theme,
     layout,
     workspaceId,
+    tab,
   }: PluginWorkspacePanelProps) {
     const snap = useDockSnapshot(store);
     const strings = store.getStrings();
+    const { setTitle } = tab;
 
     useEffect(() => {
       store.markActiveWorkspace(workspaceId);
@@ -1164,6 +1173,15 @@ export function createPreviewPanel(store: FileDockStore) {
       () => snap.tabs.find((t) => t.id === snap.activeTabId) ?? snap.tabs.at(-1) ?? null,
       [snap.tabs, snap.activeTabId],
     );
+
+    const activeFileName = activeTab?.name ?? null;
+    useEffect(() => {
+      if (activeFileName) {
+        setTitle(formatDynamicPanelTitle(strings.panelTitle, activeFileName));
+      } else {
+        setTitle(null);
+      }
+    }, [activeFileName, setTitle, strings.panelTitle]);
 
     const activeDesc = activeTab
       ? describeFileType(activeTab.extension, activeTab.isDirectory)

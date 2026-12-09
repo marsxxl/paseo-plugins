@@ -14,14 +14,14 @@
 
 | 图标 | 插件 | 架构 | 最低 Paseo 版本 | 核心特性 |
 | :---: | --- | :---: | :---: | --- |
-| <img src="./paseo-theme-studio/assets/icon.png" width="32" alt="主题工坊" /> | **[主题工坊](./paseo-theme-studio/OVERVIEW.md)**<br/>`paseo-theme-studio` | 纯客户端 | `>=0.19.0` | 内置 18 套精选明暗主题（Ivory / Codex / Claude / Porcelain / TE 纸面仪器 / Liquid 液态冷玻 / Matcha 森系 / Nothing 黑红 / Rosé 暮樱）、主题专属轻量材质、14 色可视化调色工坊、原生 Markdown 排版与界面中文补全。 |
-| <img src="./paseo-cindy-ui/assets/icon.png" width="32" alt="Cindy 风格界面" /> | **[Cindy 风格界面](./paseo-cindy-ui/OVERVIEW.md)**<br/>`paseo-cindy-ui` | 客户端 + 服务端 | `>=0.19.0` | 极简双态侧边栏与统一模型参数面板（48px 来源栏、即时搜索、收藏参数副本、绝对档位色 `EffortSlider`），支持可折叠归档列表与对话右键永久删除。 |
-| <img src="./paseo-tasks-board/assets/icon.png" width="32" alt="任务看板" /> | **[任务看板](./paseo-tasks-board/OVERVIEW.md)**<br/>`paseo-tasks-board` | 客户端 + 服务端 | `>=0.18.0` | 多泳道任务看板（待输入 / 运行中 / 待查看 / 已完成 / 已归档）、键盘 `1`/`2`/`3` 极速权限审批、侧边栏实时计数徽章与可拖拽右侧详情面板。 |
-| <img src="./paseo-context-dashboard/assets/icon.png" width="32" alt="用量看板" /> | **[用量看板](./paseo-context-dashboard/OVERVIEW.md)**<br/>`paseo-context-dashboard` | 客户端 + 服务端 | `>=0.19.0` | 上下文光学浅水瓶、输出速率（`tok/s`）、缓存命中率、48 周活跃热力图、一键手动 `/compact` 与可分享的 AI 用量账单小票。 |
-| <img src="./paseo-chat-navigator/assets/icon.png" width="32" alt="对话导航与检索" /> | **[对话导航与检索](./paseo-chat-navigator/OVERVIEW.md)**<br/>`paseo-chat-navigator` | 客户端 + 服务端 | `>=0.19.0` | 右侧长对话大纲 TOC、置顶当前 Prompt 浮条、持久化星标书签、跨 Provider 历史聊天全文秒搜与长工具链折叠降噪。 |
-| <img src="./paseo-file-dock/assets/icon.png" width="32" alt="文件与效率工作台" /> | **[文件与效率工作台](./paseo-file-dock/OVERVIEW.md)**<br/>`paseo-file-dock` | 客户端 + 服务端 | `>=0.19.0` | 右侧多标签文件分屏预览（代码、交互式 HTML、CSV 表格、Markdown、图片、PDF）、对话文件芯片、文件拖入输入框引用、划词引用与即时翻译、表格导出、图片灯箱与中文自动命名。 |
-| <img src="./paseo-share-image/assets/icon.png" width="32" alt="分享为图片" /> | **[分享为图片](./paseo-share-image/OVERVIEW.md)**<br/>`paseo-share-image` | 客户端 + 服务端 | `>=0.18.0` | 0 延迟实时预览弹窗，一键导出 2× 高清分享长图（对话 420px / 文章 680px、6 套背景预设、明暗卡片、敏感路径自动脱敏）或结构化 Markdown。 |
-| <img src="./paseo-work-progress/assets/icon.png" width="32" alt="工作进度条" /> | **[工作进度条](./paseo-work-progress/OVERVIEW.zh-CN.md)**<br/>`paseo-work-progress` | 纯客户端 | `>=0.19.0` | 统一解析 Antigravity（`update_steps`）、Claude（`TodoWrite`/`Task*`）、Codex（`update_plan`）与原生 `todo` 进度，在时间线、输入框上方与侧边栏实时展示完成度。 |
+| <img src="./paseo-theme-studio/assets/icon.png" width="40" alt="主题工坊" /> | **[主题工坊](./paseo-theme-studio/OVERVIEW.md)**<br/>`paseo-theme-studio` | 纯客户端 | `>=0.20.0` | 内置 18 套精选明暗主题（Ivory / Codex / Claude / Porcelain / TE 纸面仪器 / Liquid 液态冷玻 / Matcha 森系 / Nothing 黑红 / Rosé 暮樱）、主题专属轻量材质、14 色可视化调色工坊、原生 Markdown 排版与界面中文补全。 |
+| <img src="./paseo-cindy-ui/assets/icon.png" width="40" alt="Cindy 风格界面" /> | **[Cindy 风格界面](./paseo-cindy-ui/OVERVIEW.md)**<br/>`paseo-cindy-ui` | 客户端 + 服务端 | `>=0.20.0` | 极简双态侧边栏与统一模型参数面板（48px 来源栏、即时搜索、收藏参数副本、绝对档位色 `EffortSlider`），支持可折叠归档列表与对话右键永久删除。 |
+| <img src="./paseo-tasks-board/assets/icon.png" width="40" alt="任务看板" /> | **[任务看板](./paseo-tasks-board/OVERVIEW.md)**<br/>`paseo-tasks-board` | 客户端 + 服务端 | `>=0.20.0` | 多泳道任务看板（待输入 / 运行中 / 待查看 / 已完成 / 已归档）、键盘 `1`/`2`/`3` 极速权限审批、侧边栏实时计数徽章与可拖拽右侧详情面板。 |
+| <img src="./paseo-context-dashboard/assets/icon.png" width="40" alt="用量看板" /> | **[用量看板](./paseo-context-dashboard/OVERVIEW.md)**<br/>`paseo-context-dashboard` | 客户端 + 服务端 | `>=0.20.0` | 上下文光学浅水瓶、输出速率（`tok/s`）、缓存命中率、48 周活跃热力图、一键手动 `/compact` 与可分享的 AI 用量账单小票。 |
+| <img src="./paseo-chat-navigator/assets/icon.png" width="40" alt="对话导航与检索" /> | **[对话导航与检索](./paseo-chat-navigator/OVERVIEW.md)**<br/>`paseo-chat-navigator` | 客户端 + 服务端 | `>=0.20.0` | 右侧长对话大纲 TOC、置顶当前 Prompt 浮条、持久化星标书签、跨 Provider 历史聊天全文秒搜与长工具链折叠降噪。 |
+| <img src="./paseo-file-dock/assets/icon.png" width="40" alt="文件与效率工作台" /> | **[文件与效率工作台](./paseo-file-dock/OVERVIEW.md)**<br/>`paseo-file-dock` | 客户端 + 服务端 | `>=0.20.0` | 右侧多标签文件分屏预览（代码、交互式 HTML、CSV 表格、Markdown、图片、PDF）、对话文件芯片、文件拖入输入框引用、划词引用与即时翻译、表格导出、图片灯箱与中文自动命名。 |
+| <img src="./paseo-share-image/assets/icon.png" width="40" alt="分享为图片" /> | **[分享为图片](./paseo-share-image/OVERVIEW.md)**<br/>`paseo-share-image` | 客户端 + 服务端 | `>=0.20.0` | 0 延迟实时预览弹窗，一键导出 2× 高清分享长图（对话 420px / 文章 680px、6 套背景预设、明暗卡片、敏感路径自动脱敏）或结构化 Markdown。 |
+| <img src="./paseo-work-progress/assets/icon.png" width="40" alt="工作进度条" /> | **[工作进度条](./paseo-work-progress/OVERVIEW.zh-CN.md)**<br/>`paseo-work-progress` | 纯客户端 | `>=0.20.0` | 统一解析 Antigravity（`update_steps`）、Claude（`TodoWrite`/`Task*`）、Codex（`update_plan`）与原生 `todo` 进度，在时间线、输入框上方与侧边栏实时展示完成度。 |
 
 ---
 

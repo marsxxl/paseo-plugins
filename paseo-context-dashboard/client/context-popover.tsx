@@ -1,4 +1,4 @@
-import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
+import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
@@ -31,7 +31,7 @@ import { useAgentTelemetry, useDashboardPreferences } from "./use-telemetry.js";
 export function ContextPopoverBody(props: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openSettings: () => void;
@@ -69,7 +69,7 @@ export function ContextPopoverView({
 }: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openSettings: () => void;
@@ -161,27 +161,30 @@ export function ContextPopoverView({
     }
   };
 
-  const content = (
-    <View style={{ gap: Math.max(7, ty.gap - 1) }}>
-      {/* Unified V4 Quiet Header */}
-      {!embedded ? (
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 5.5, flexShrink: 0 }}>
-            <Icon name="Gauge" size={13.5} color={vialPalette.accent} />
-            <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>
-              {t.contextWindowTitle}
-            </Text>
-          </View>
-          {data?.provider ? (
-            <ProviderDotLabel
-              provider={data.provider}
-              suffix={data.modelLabel}
-              theme={theme}
-              fontSize={ty.sub}
-            />
-          ) : null}
-        </View>
+  const bodyGap = Math.max(7, ty.gap - 1);
+  const pad = Math.max(10, ty.pad - 1);
+
+  const headerRow = (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5.5, flexShrink: 0 }}>
+        <Icon name="Gauge" size={13.5} color={vialPalette.accent} />
+        <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>
+          {t.contextWindowTitle}
+        </Text>
+      </View>
+      {data?.provider ? (
+        <ProviderDotLabel
+          provider={data.provider}
+          suffix={data.modelLabel}
+          theme={theme}
+          fontSize={ty.sub}
+        />
       ) : null}
+    </View>
+  );
+
+  const bodySections = (
+    <>
 
       {/* V4 Hero Box: Left Recessed Optical Vial Well + Right Telemetry & Runway */}
       <View
@@ -580,95 +583,134 @@ export function ContextPopoverView({
           theme={theme}
         />
       </View>
+    </>
+  );
 
-      {/* Unified V4 Minimal Footer */}
-      <View
-        style={{
-          paddingTop: 7,
-          borderTopWidth: 1,
-          borderTopColor: theme.colors.border,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 6,
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <TactileButton
-            onPress={() => {
-              close();
-              openSettings();
-            }}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 3.5,
-              paddingHorizontal: 7.5,
-              paddingVertical: 4,
-              borderRadius: 6.5,
-              backgroundColor: theme.colors.surface2,
-            }}
-          >
-            <Icon name="Settings" size={11} color={theme.colors.foregroundMuted} />
-            <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foreground }}>
-              {t.settingsLabel}
-            </Text>
-          </TactileButton>
-          <TactileButton
-            onPress={() => void handleRefresh()}
-            disabled={refreshing}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 3.5,
-              paddingHorizontal: 7.5,
-              paddingVertical: 4,
-              borderRadius: 6.5,
-              backgroundColor: theme.colors.surface2,
-            }}
-          >
-            <Icon name="RefreshCw" size={11} color={theme.colors.foreground} />
-            <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foreground }}>
-              {t.refresh}
-            </Text>
-          </TactileButton>
-        </View>
-
+  const footerRow = (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 6,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
         <TactileButton
           onPress={() => {
             close();
-            openGlobalDashboard(workspaceId, agentId, "current");
+            openSettings();
           }}
           style={{
-            paddingHorizontal: 8.5,
-            paddingVertical: 4.5,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 3.5,
+            paddingHorizontal: 7.5,
+            paddingVertical: 4,
             borderRadius: 6.5,
-            backgroundColor: ACCENT.blueSoft,
+            backgroundColor: theme.colors.surface2,
           }}
         >
-          <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
-            {isEn ? "Context browser →" : isTw ? "開啟上下文瀏覽器 →" : "打开上下文浏览器 →"}
+          <Icon name="Settings" size={11} color={theme.colors.foregroundMuted} />
+          <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foreground }}>
+            {t.settingsLabel}
+          </Text>
+        </TactileButton>
+        <TactileButton
+          onPress={() => void handleRefresh()}
+          disabled={refreshing}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 3.5,
+            paddingHorizontal: 7.5,
+            paddingVertical: 4,
+            borderRadius: 6.5,
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <Icon name="RefreshCw" size={11} color={theme.colors.foreground} />
+          <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foreground }}>
+            {t.refresh}
           </Text>
         </TactileButton>
       </View>
+
+      <TactileButton
+        onPress={() => {
+          close();
+          openGlobalDashboard(workspaceId, agentId, "current");
+        }}
+        style={{
+          paddingHorizontal: 8.5,
+          paddingVertical: 4.5,
+          borderRadius: 6.5,
+          backgroundColor: ACCENT.blueSoft,
+        }}
+      >
+        <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
+          {isEn ? "Context browser →" : isTw ? "開啟上下文瀏覽器 →" : "打开上下文浏览器 →"}
+        </Text>
+      </TactileButton>
     </View>
   );
 
   if (embedded) {
-    return content;
+    return (
+      <View style={{ gap: bodyGap }}>
+        {bodySections}
+        <View style={{ paddingTop: 7, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+          {footerRow}
+        </View>
+      </View>
+    );
   }
 
   return (
-    <ScrollView
+    <View
       style={{
-        width: compact ? undefined : safePopoverWidth,
-        maxHeight: compact ? 480 : 570,
+        width: compact ? "100%" : safePopoverWidth,
+        maxWidth: "100%",
+        ...(compact
+          ? { flex: 1, minHeight: 0 }
+          : { maxHeight: 438, overflow: "hidden" as const }),
         backgroundColor: theme.colors.surface0,
       }}
-      contentContainerStyle={{ padding: Math.max(10, ty.pad - 1) }}
     >
-      {content}
-    </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: pad,
+          paddingTop: pad,
+          paddingBottom: Math.max(6, bodyGap - 0.5),
+        }}
+      >
+        {headerRow}
+      </View>
+      <ScrollView
+        style={{ flexShrink: 1, minHeight: 0 }}
+        contentContainerStyle={{
+          paddingHorizontal: pad,
+          paddingBottom: Math.max(8, bodyGap),
+          gap: bodyGap,
+        }}
+      >
+        {bodySections}
+      </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: pad,
+          paddingTop: 7.5,
+          paddingBottom: pad,
+          borderTopWidth: 1,
+          borderTopColor: theme.colors.border,
+          backgroundColor: theme.colors.surface0,
+        }}
+      >
+        {footerRow}
+      </View>
+    </View>
   );
 }
 
@@ -676,8 +718,7 @@ export function createContextPopover(
   openSettings: () => void,
   openGlobalDashboard: GlobalDashboardOpener,
 ) {
-  return function ContextPopover(props: PluginButtonContentProps) {
-    if (props.context !== "agent") return null;
+  return function ContextPopover(props: PluginComposerPillPopoverProps) {
     return (
       <ContextPopoverBody
         agentId={props.agentId}

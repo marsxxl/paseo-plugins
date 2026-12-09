@@ -393,8 +393,11 @@ const EXCLUDED_NESTED_IN_CHAT_SELECTOR = [
   EXCLUDED_SCROLL_ANCESTOR_SELECTOR,
   '[data-testid*="drawer"]',
 ].join(", ");
-const SELECTED_AGENT_TAB_SELECTOR = '[data-testid^="workspace-tab-agent_"][aria-selected="true"]';
-const AGENT_TAB_PREFIX = "workspace-tab-agent_";
+const SELECTED_WORKSPACE_TAB_SELECTOR = '[data-testid^="workspace-tab-"][aria-selected="true"]';
+const AGENT_TAB_EXACT_PREFIX = "workspace-tab-agent_";
+const WORKSPACE_TAB_PREFIX = "workspace-tab-";
+const NON_AGENT_TAB_PREFIX_RE =
+  /^(?:terminal|file|panel|plugin|diff|browser|preview|settings|search|git|explorer)(?:[_:-]|$)/i;
 const DECK_PREFIX = "workspace-deck-entry-";
 const SCAN_THROTTLE_MS = 200;
 const COPIED_RESET_MS = 1_500;
@@ -419,6 +422,7 @@ export interface TurnFooterThemeColors {
 
 export interface TurnFooterActionPayload {
   readonly agentId: string | null;
+  readonly agentIdExact?: boolean;
   readonly workspaceId: string | null;
   readonly targetTurn: TurnTargetHint;
 }
@@ -714,40 +718,57 @@ function belongsDirectlyToChatScroll(el: WebElement, chatScroll: WebElement): bo
   return true;
 }
 
+interface ParsedTabAgentId {
+  readonly agentId: string;
+  readonly exact: boolean;
+}
+
+function parseAgentIdFromTabTestId(testId: string): ParsedTabAgentId | null {
+  if (!testId.startsWith(WORKSPACE_TAB_PREFIX)) return null;
+  if (testId.startsWith(AGENT_TAB_EXACT_PREFIX)) {
+    const id = testId.slice(AGENT_TAB_EXACT_PREFIX.length).trim();
+    return id ? { agentId: id, exact: true } : null;
+  }
+  const rest = testId.slice(WORKSPACE_TAB_PREFIX.length).trim();
+  if (!rest || NON_AGENT_TAB_PREFIX_RE.test(rest)) return null;
+  if (rest.startsWith("agent:") || rest.startsWith("agent-")) {
+    const stripped = rest.slice(6).trim();
+    return stripped ? { agentId: stripped, exact: true } : null;
+  }
+  return { agentId: rest, exact: false };
+}
+
 function resolveAgentIdForChatScroll(
   chatScroll: WebElement,
   deck: WebElement | null,
   body: WebElement | null,
-): string | null {
+): ParsedTabAgentId | null {
   const scrollRect = chatScroll.getBoundingClientRect();
   const stopAt = deck ?? body;
   let cur: WebElement | null = chatScroll.parentElement;
   let hops = 0;
 
   while (cur && hops < 18) {
-    const selectedTabs = Array.from(cur.querySelectorAll(SELECTED_AGENT_TAB_SELECTOR)).filter(
-      (tab) => !tab.closest(EXCLUDED_SCROLL_ANCESTOR_SELECTOR),
-    );
+    const selectedTabs = Array.from(cur.querySelectorAll(SELECTED_WORKSPACE_TAB_SELECTOR))
+      .filter((tab) => !tab.closest(EXCLUDED_SCROLL_ANCESTOR_SELECTOR))
+      .map((tab) => ({
+        tab,
+        parsed: parseAgentIdFromTabTestId(tab.getAttribute("data-testid") ?? ""),
+      }))
+      .filter((entry): entry is { tab: WebElement; parsed: ParsedTabAgentId } => entry.parsed !== null);
+
     if (selectedTabs.length === 1) {
-      const testId = selectedTabs[0].getAttribute("data-testid") ?? "";
-      if (testId.startsWith(AGENT_TAB_PREFIX)) {
-        const id = testId.slice(AGENT_TAB_PREFIX.length).trim();
-        if (id) return id;
-      }
+      return selectedTabs[0].parsed;
     } else if (selectedTabs.length > 1) {
       // Split-pane workspace: choose the selected agent tab aligned with this chat scroll
       // on both X (side-by-side splits) and Y (top/bottom stacked splits).
-      let bestId: string | null = null;
+      let best: ParsedTabAgentId | null = null;
       let bestTier = Number.POSITIVE_INFINITY;
       let bestPrimary = Number.POSITIVE_INFINITY;
       let bestSecondary = Number.POSITIVE_INFINITY;
       const scrollCenterX = (scrollRect.left + scrollRect.right) / 2;
       const scrollCenterY = (scrollRect.top + scrollRect.bottom) / 2;
-      for (const tab of selectedTabs) {
-        const testId = tab.getAttribute("data-testid") ?? "";
-        if (!testId.startsWith(AGENT_TAB_PREFIX)) continue;
-        const id = testId.slice(AGENT_TAB_PREFIX.length).trim();
-        if (!id) continue;
+      for (const { tab, parsed } of selectedTabs) {
         const r = tab.getBoundingClientRect();
         const centerX = (r.left + r.right) / 2;
         const centerY = (r.top + r.bottom) / 2;
@@ -791,15 +812,20 @@ function resolveAgentIdForChatScroll(
         if (
           tier < bestTier ||
           (tier === bestTier && primary < bestPrimary) ||
-          (tier === bestTier && primary === bestPrimary && secondary < bestSecondary)
+          (tier === bestTier && primary === bestPrimary && secondary < bestSecondary) ||
+          (tier === bestTier &&
+            primary === bestPrimary &&
+            secondary === bestSecondary &&
+            parsed.exact &&
+            !best?.exact)
         ) {
           bestTier = tier;
           bestPrimary = primary;
           bestSecondary = secondary;
-          bestId = id;
+          best = parsed;
         }
       }
-      if (bestId) return bestId;
+      if (best) return best;
     }
 
     if (cur === stopAt) break;
@@ -1386,10 +1412,11 @@ export function installTurnFooterActionsBridge(
 
     const deck = chatScroll.closest(DECK_SELECTOR);
     const workspaceId = parseWorkspaceIdFromDeck(deck);
-    const agentId = resolveAgentIdForChatScroll(chatScroll, deck, doc.body);
+    const domAgent = resolveAgentIdForChatScroll(chatScroll, deck, doc.body);
     const targetTurn = extractTurnTargetHint(chatScroll, footer);
     const payload: TurnFooterActionPayload = {
-      agentId,
+      agentId: domAgent?.agentId ?? null,
+      agentIdExact: domAgent?.exact ?? false,
       workspaceId,
       targetTurn,
     };

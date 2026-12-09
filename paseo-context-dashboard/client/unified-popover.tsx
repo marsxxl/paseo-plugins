@@ -1,4 +1,4 @@
-import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
+import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useCallback, useState } from "react";
 import { View } from "react-native";
@@ -27,7 +27,7 @@ export function UnifiedPopoverBody({
 }: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openSettings: () => void;
@@ -74,125 +74,154 @@ export function UnifiedPopoverBody({
 
   const sp = data?.speed;
 
-  const innerContent = (
-    <View style={{ gap: ty.gap + 1 }}>
-      {/* Unified V3 Quiet Header + Sub-Tab Switcher */}
-      <View style={{ gap: 7 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-          {data?.provider ? (
-            <ProviderDotLabel
-              provider={data.provider}
-              suffix={data.modelLabel}
-              theme={theme}
-              fontSize={ty.sub}
-            />
-          ) : (
-            <View />
-          )}
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-            {sp?.isStreaming ? (
-              <TintedPill
-                label="LIVE"
-                color={ACCENT.emerald}
-                backgroundColor={ACCENT.emeraldSoft}
-                fontSize={ty.micro}
-                dot
-              />
-            ) : data?.status === "running" ? (
-              <TintedPill
-                label={t.runningBusy}
-                color={ACCENT.amber}
-                backgroundColor={ACCENT.amberSoft}
-                fontSize={ty.micro}
-                dot
-              />
-            ) : null}
-          </View>
-        </View>
+  const pad = ty.pad + 1;
 
-        <SegmentedControl
-          options={tabOptions}
-          value={activeTab}
-          onChange={handleTabChange}
-          theme={theme}
-          compact
-        />
+  const headerControls = (
+    <View style={{ gap: 7 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        {data?.provider ? (
+          <ProviderDotLabel
+            provider={data.provider}
+            suffix={data.modelLabel}
+            theme={theme}
+            fontSize={ty.sub}
+          />
+        ) : (
+          <View />
+        )}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+          {sp?.isStreaming ? (
+            <TintedPill
+              label="LIVE"
+              color={ACCENT.emerald}
+              backgroundColor={ACCENT.emeraldSoft}
+              fontSize={ty.micro}
+              dot
+            />
+          ) : data?.status === "running" ? (
+            <TintedPill
+              label={t.runningBusy}
+              color={ACCENT.amber}
+              backgroundColor={ACCENT.amberSoft}
+              fontSize={ty.micro}
+              dot
+            />
+          ) : null}
+        </View>
       </View>
 
-      {activeTab === "speed" ? (
-        <SpeedPopoverView
-          agentId={agentId}
-          workspaceId={workspaceId}
-          theme={theme}
-          compact={compact}
-          close={close}
-          openGlobalDashboard={openGlobalDashboard}
-          embedded
-          data={data}
-          prefs={prefs}
-        />
-      ) : activeTab === "token" ? (
-        <TokenPopoverView
-          agentId={agentId}
-          workspaceId={workspaceId}
-          theme={theme}
-          compact={compact}
-          close={close}
-          openGlobalDashboard={openGlobalDashboard}
-          embedded
-          data={data}
-          loading={loading}
-          prefs={prefs}
-          update={update}
-        />
-      ) : activeTab === "quota" && hasQuota ? (
-        <QuotaPopoverView
-          agentId={agentId}
-          workspaceId={workspaceId}
-          theme={theme}
-          compact={compact}
-          close={close}
-          openGlobalDashboard={openGlobalDashboard}
-          embedded
-          data={data}
-          refresh={refresh}
-          prefs={prefs}
-        />
-      ) : (
-        <ContextPopoverView
-          agentId={agentId}
-          workspaceId={workspaceId}
-          theme={theme}
-          compact={compact}
-          close={close}
-          openSettings={openSettings}
-          openGlobalDashboard={openGlobalDashboard}
-          embedded
-          data={data}
-          loading={loading}
-          refresh={refresh}
-          prefs={prefs}
-          update={update}
-        />
-      )}
+      <SegmentedControl
+        options={tabOptions}
+        value={activeTab}
+        onChange={handleTabChange}
+        theme={theme}
+        compact
+      />
     </View>
   );
 
+  const activeTabView =
+    activeTab === "speed" ? (
+      <SpeedPopoverView
+        agentId={agentId}
+        workspaceId={workspaceId}
+        theme={theme}
+        compact={compact}
+        close={close}
+        openGlobalDashboard={openGlobalDashboard}
+        embedded
+        data={data}
+        prefs={prefs}
+      />
+    ) : activeTab === "token" ? (
+      <TokenPopoverView
+        agentId={agentId}
+        workspaceId={workspaceId}
+        theme={theme}
+        compact={compact}
+        close={close}
+        openGlobalDashboard={openGlobalDashboard}
+        embedded
+        data={data}
+        loading={loading}
+        prefs={prefs}
+        update={update}
+      />
+    ) : activeTab === "quota" && hasQuota ? (
+      <QuotaPopoverView
+        agentId={agentId}
+        workspaceId={workspaceId}
+        theme={theme}
+        compact={compact}
+        close={close}
+        openGlobalDashboard={openGlobalDashboard}
+        embedded
+        data={data}
+        refresh={refresh}
+        prefs={prefs}
+      />
+    ) : (
+      <ContextPopoverView
+        agentId={agentId}
+        workspaceId={workspaceId}
+        theme={theme}
+        compact={compact}
+        close={close}
+        openSettings={openSettings}
+        openGlobalDashboard={openGlobalDashboard}
+        embedded
+        data={data}
+        loading={loading}
+        refresh={refresh}
+        prefs={prefs}
+        update={update}
+      />
+    );
+
   if (inModal) {
-    return innerContent;
+    return (
+      <View style={{ gap: ty.gap + 1 }}>
+        {headerControls}
+        {activeTabView}
+      </View>
+    );
   }
 
   return (
-    <ScrollView
+    <View
       style={{
-        width: compact ? undefined : Math.min(358, ty.popoverWidth + 10),
-        maxHeight: compact ? 490 : 540,
+        width: compact ? "100%" : Math.min(358, ty.popoverWidth + 10),
+        maxWidth: "100%",
+        ...(compact
+          ? { flex: 1, minHeight: 0 }
+          : { maxHeight: 438, overflow: "hidden" as const }),
         backgroundColor: theme.colors.surface0,
       }}
-      contentContainerStyle={{ padding: ty.pad + 1 }}
     >
-      {innerContent}
-    </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: pad,
+          paddingTop: pad,
+          paddingBottom: 8,
+          borderBottomWidth: 1,
+          borderBottomColor: theme.colors.border,
+          backgroundColor: theme.colors.surface0,
+        }}
+      >
+        {headerControls}
+      </View>
+      <ScrollView
+        style={{ flexShrink: 1, minHeight: 0 }}
+        contentContainerStyle={{
+          paddingHorizontal: pad,
+          paddingTop: Math.max(8, ty.gap),
+          paddingBottom: pad,
+        }}
+      >
+        {activeTabView}
+      </ScrollView>
+    </View>
   );
 }
 
@@ -200,8 +229,7 @@ export function createUnifiedPopover(
   openSettings: () => void,
   openGlobalDashboard: GlobalDashboardOpener,
 ) {
-  return function UnifiedPopover(props: PluginButtonContentProps) {
-    if (props.context !== "agent") return null;
+  return function UnifiedPopover(props: PluginComposerPillPopoverProps) {
     return (
       <UnifiedPopoverBody
         agentId={props.agentId}

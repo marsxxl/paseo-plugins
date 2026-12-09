@@ -1,4 +1,4 @@
-import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
+import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import type { SessionTelemetry } from "../shared/contracts.js";
@@ -22,7 +22,7 @@ import { useAgentTelemetry, useDashboardPreferences } from "./use-telemetry.js";
 export function TokenPopoverBody(props: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openGlobalDashboard: GlobalDashboardOpener;
@@ -48,7 +48,7 @@ export function TokenPopoverView({
 }: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openGlobalDashboard: GlobalDashboardOpener;
@@ -109,32 +109,29 @@ export function TokenPopoverView({
     { value: "hit_only", label: t.modeHitOnly },
   ];
 
-  const content = (
-    <View
-      style={{
-        backgroundColor: theme.colors.surface0,
-        gap: Math.max(7.5, ty.gap - 0.5),
-      }}
-    >
-      {/* Unified V4 Quiet Header */}
-      {!embedded ? (
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 5.5, flexShrink: 0 }}>
-            <Icon icon={TOKEN_DB_ICON} size={13.5} color={ACCENT.blue} />
-            <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>
-              {t.tokenCacheTitle}
-            </Text>
-          </View>
-          {data?.provider ? (
-            <ProviderDotLabel
-              provider={data.provider}
-              suffix={data.modelLabel}
-              theme={theme}
-              fontSize={ty.sub}
-            />
-          ) : null}
-        </View>
+  const bodyGap = Math.max(7.5, ty.gap - 0.5);
+
+  const headerRow = (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5.5, flexShrink: 0 }}>
+        <Icon icon={TOKEN_DB_ICON} size={13.5} color={ACCENT.blue} />
+        <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>
+          {t.tokenCacheTitle}
+        </Text>
+      </View>
+      {data?.provider ? (
+        <ProviderDotLabel
+          provider={data.provider}
+          suffix={data.modelLabel}
+          theme={theme}
+          fontSize={ty.sub}
+        />
       ) : null}
+    </View>
+  );
+
+  const bodySections = (
+    <>
 
       {/* Clean Full-Width Token & Cache Savings Hero */}
       <View
@@ -354,98 +351,137 @@ export function TokenPopoverView({
           compact
         />
       </View>
+    </>
+  );
 
-      {/* Unified V4 Footer: Today + Month + Share Receipt + Dashboard */}
-      <View
-        style={{
-          paddingTop: 7,
-          borderTopWidth: 1,
-          borderTopColor: theme.colors.border,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 6,
-        }}
-      >
-        <View style={{ flexDirection: "row", gap: 12 }}>
-          <View style={{ gap: 1 }}>
-            <Text style={{ fontSize: ty.micro, color: theme.colors.foregroundMuted }}>{t.todayUsage}</Text>
-            <View style={{ flexDirection: "row", alignItems: "baseline", gap: 3.5 }}>
-              <Text style={[{ fontSize: ty.body + 0.5, fontWeight: "700", color: theme.colors.foreground }, TABULAR_NUMS]}>
-                {formatCompactTokens(tokens?.todayTotalTokens ?? 0)}
-              </Text>
-              {(tokens?.todayEstimatedCostUsd ?? 0) > 0 ? (
-                <Text style={[{ fontSize: ty.micro, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
-                  {formatMoney(tokens?.todayEstimatedCostUsd ?? 0, prefs.currency)}
-                </Text>
-              ) : null}
-            </View>
-          </View>
-          <View style={{ gap: 1 }}>
-            <Text style={{ fontSize: ty.micro, color: theme.colors.foregroundMuted }}>{t.monthUsage}</Text>
+  const footerRow = (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 6,
+      }}
+    >
+      <View style={{ flexDirection: "row", gap: 12 }}>
+        <View style={{ gap: 1 }}>
+          <Text style={{ fontSize: ty.micro, color: theme.colors.foregroundMuted }}>{t.todayUsage}</Text>
+          <View style={{ flexDirection: "row", alignItems: "baseline", gap: 3.5 }}>
             <Text style={[{ fontSize: ty.body + 0.5, fontWeight: "700", color: theme.colors.foreground }, TABULAR_NUMS]}>
-              {formatCompactTokens(tokens?.monthTotalTokens ?? 0)}
+              {formatCompactTokens(tokens?.todayTotalTokens ?? 0)}
             </Text>
+            {(tokens?.todayEstimatedCostUsd ?? 0) > 0 ? (
+              <Text style={[{ fontSize: ty.micro, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
+                {formatMoney(tokens?.todayEstimatedCostUsd ?? 0, prefs.currency)}
+              </Text>
+            ) : null}
           </View>
         </View>
-
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <TactileButton
-            onPress={() => {
-              close();
-              openGlobalDashboard(workspaceId, agentId, "share");
-            }}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 3.5,
-              paddingHorizontal: 7.5,
-              paddingVertical: 4.5,
-              borderRadius: 6.5,
-              backgroundColor: theme.colors.surface2,
-            }}
-          >
-            <Icon name="Receipt" size={11} color={theme.colors.foreground} />
-            <Text style={{ fontSize: ty.sub, fontWeight: "600", color: theme.colors.foreground }}>
-              {isEn ? "Receipt" : isTw ? "帳單" : "账单"}
-            </Text>
-          </TactileButton>
-          <TactileButton
-            onPress={() => {
-              close();
-              openGlobalDashboard(workspaceId, agentId, "global");
-            }}
-            style={{
-              paddingHorizontal: 8.5,
-              paddingVertical: 4.5,
-              borderRadius: 6.5,
-              backgroundColor: ACCENT.blueSoft,
-            }}
-          >
-            <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
-              {t.viewDashboard}
-            </Text>
-          </TactileButton>
+        <View style={{ gap: 1 }}>
+          <Text style={{ fontSize: ty.micro, color: theme.colors.foregroundMuted }}>{t.monthUsage}</Text>
+          <Text style={[{ fontSize: ty.body + 0.5, fontWeight: "700", color: theme.colors.foreground }, TABULAR_NUMS]}>
+            {formatCompactTokens(tokens?.monthTotalTokens ?? 0)}
+          </Text>
         </View>
+      </View>
+
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <TactileButton
+          onPress={() => {
+            close();
+            openGlobalDashboard(workspaceId, agentId, "share");
+          }}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 3.5,
+            paddingHorizontal: 7.5,
+            paddingVertical: 4.5,
+            borderRadius: 6.5,
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <Icon name="Receipt" size={11} color={theme.colors.foreground} />
+          <Text style={{ fontSize: ty.sub, fontWeight: "600", color: theme.colors.foreground }}>
+            {isEn ? "Receipt" : isTw ? "帳單" : "账单"}
+          </Text>
+        </TactileButton>
+        <TactileButton
+          onPress={() => {
+            close();
+            openGlobalDashboard(workspaceId, agentId, "global");
+          }}
+          style={{
+            paddingHorizontal: 8.5,
+            paddingVertical: 4.5,
+            borderRadius: 6.5,
+            backgroundColor: ACCENT.blueSoft,
+          }}
+        >
+          <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
+            {t.viewDashboard}
+          </Text>
+        </TactileButton>
       </View>
     </View>
   );
 
   if (embedded) {
-    return content;
+    return (
+      <View style={{ backgroundColor: theme.colors.surface0, gap: bodyGap }}>
+        {bodySections}
+        <View style={{ paddingTop: 7, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+          {footerRow}
+        </View>
+      </View>
+    );
   }
 
   return (
-    <ScrollView
+    <View
       style={{
-        width: compact ? undefined : Math.min(358, ty.popoverWidth + 12),
-        maxHeight: compact ? 480 : 540,
+        width: compact ? "100%" : Math.min(358, ty.popoverWidth + 12),
+        maxWidth: "100%",
+        ...(compact
+          ? { flex: 1, minHeight: 0 }
+          : { maxHeight: 438, overflow: "hidden" as const }),
         backgroundColor: theme.colors.surface0,
       }}
-      contentContainerStyle={{ padding: ty.pad }}
     >
-      {content}
-    </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: ty.pad,
+          paddingTop: ty.pad,
+          paddingBottom: Math.max(6, bodyGap - 0.5),
+        }}
+      >
+        {headerRow}
+      </View>
+      <ScrollView
+        style={{ flexShrink: 1, minHeight: 0 }}
+        contentContainerStyle={{
+          paddingHorizontal: ty.pad,
+          paddingBottom: Math.max(8, bodyGap),
+          gap: bodyGap,
+        }}
+      >
+        {bodySections}
+      </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: ty.pad,
+          paddingTop: 7.5,
+          paddingBottom: ty.pad,
+          borderTopWidth: 1,
+          borderTopColor: theme.colors.border,
+          backgroundColor: theme.colors.surface0,
+        }}
+      >
+        {footerRow}
+      </View>
+    </View>
   );
 }
 
@@ -468,7 +504,7 @@ function TokenColumn({
   valSize: number;
   pad: number;
   rightBorder?: boolean;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
 }) {
   return (
     <View
@@ -498,8 +534,7 @@ function TokenColumn({
 }
 
 export function createTokenPopover(openGlobalDashboard: GlobalDashboardOpener) {
-  return function TokenPopover(props: PluginButtonContentProps) {
-    if (props.context !== "agent") return null;
+  return function TokenPopover(props: PluginComposerPillPopoverProps) {
     return (
       <TokenPopoverBody
         agentId={props.agentId}

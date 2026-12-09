@@ -6,7 +6,7 @@ import {
 import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { Platform, View, type ViewProps } from "react-native";
 import { getStrings, resolveLocale } from "./client/i18n";
-import { CindyModelPillController } from "./client/model-pill-controller";
+import { createCindyModelPillItem } from "./client/model-pill";
 import { CindyRuntimeStore } from "./client/runtime-store";
 import { createCindySettingsScreen } from "./client/settings-screen";
 import {
@@ -64,12 +64,6 @@ function createSettingsSyncBridge(store: CindyRuntimeStore) {
       return store.registerSettingsPatcher(patchSettings);
     }, [patchSettings]);
 
-    useEffect(() => {
-      if (isActiveAgentComposer) {
-        store.refreshAgentsIfStale();
-      }
-    }, [isActiveAgentComposer, composer.agent.provider, composer.agent.model]);
-
     const useIsoLayoutEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
     useIsoLayoutEffect(() => {
       if (Platform.OS !== "web" || !isActiveAgentComposer) return;
@@ -125,13 +119,17 @@ export default function contribute(client: PluginClientContext) {
     Component: CindySidebarView,
   });
 
-  // 5. Start event-driven Cindy Unified Model & Effort pill controller for active agents.
-  const pillController = new CindyModelPillController({
-    client,
+  // 5. Register declarative Cindy Unified Model & Effort composer pill item (Paseo 0.20.3+).
+  const CindyModelPillItem = createCindyModelPillItem({
     store,
+    hostLocale: client.i18n.locale,
     openSettings,
   });
-  pillController.start();
+  const removeModelPill = client.addComposerPillItem({
+    id: "model",
+    title: strings.modelPillTitle,
+    Component: CindyModelPillItem,
+  });
 
   // 6. Register Settings screen under Settings > Plugins > Cindy UI.
   const CindySettingsScreen = createCindySettingsScreen({
@@ -189,7 +187,7 @@ export default function contribute(client: PluginClientContext) {
   });
 
   return () => {
-    pillController.dispose();
+    removeModelPill();
     store.dispose();
     disposeCindySidebarClocks();
     disposeAllCindyWebResources();

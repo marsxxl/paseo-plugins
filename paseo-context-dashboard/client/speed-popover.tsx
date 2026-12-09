@@ -1,4 +1,4 @@
-import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
+import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import type { SessionTelemetry } from "../shared/contracts.js";
@@ -26,7 +26,7 @@ export type GlobalDashboardOpener = (
 export function SpeedPopoverBody(props: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openGlobalDashboard: GlobalDashboardOpener;
@@ -50,7 +50,7 @@ export function SpeedPopoverView({
 }: {
   agentId: string;
   workspaceId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
   compact: boolean;
   close: () => void;
   openGlobalDashboard: GlobalDashboardOpener;
@@ -101,51 +101,48 @@ export function SpeedPopoverView({
       ? `${formatCompactTokens(sp.sampledOutputTokens)} / ${formatCompactTokens(tok?.outputTokens ?? sp.sampledOutputTokens)}`
       : formatCompactTokens(tok?.outputTokens ?? 0);
 
-  const content = (
-    <View
-      style={{
-        backgroundColor: theme.colors.surface0,
-        gap: Math.max(7.5, ty.gap - 0.5),
-      }}
-    >
-      {/* Unified V4 Quiet Header */}
-      {!embedded ? (
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 5.5 }}>
-            <Icon icon={SPEED_ICON} size={13.5} color={primaryAccent} />
-            <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>
-              {sp?.isStreaming ? t.liveStreaming : t.latestDecode}
-            </Text>
-          </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
-            {sp?.isStreaming ? (
-              <TintedPill
-                label="LIVE"
-                color={ACCENT.emerald}
-                backgroundColor={ACCENT.emeraldSoft}
-                fontSize={ty.micro}
-                dot
-              />
-            ) : data?.status === "running" ? (
-              <TintedPill
-                label={t.runningBusy}
-                color={ACCENT.amber}
-                backgroundColor={ACCENT.amberSoft}
-                fontSize={ty.micro}
-                dot
-              />
-            ) : null}
-            {data?.provider ? (
-              <ProviderDotLabel
-                provider={data.provider}
-                suffix={data.modelLabel}
-                theme={theme}
-                fontSize={ty.sub}
-              />
-            ) : null}
-          </View>
-        </View>
-      ) : null}
+  const bodyGap = Math.max(7.5, ty.gap - 0.5);
+
+  const headerRow = (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5.5 }}>
+        <Icon icon={SPEED_ICON} size={13.5} color={primaryAccent} />
+        <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>
+          {sp?.isStreaming ? t.liveStreaming : t.latestDecode}
+        </Text>
+      </View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
+        {sp?.isStreaming ? (
+          <TintedPill
+            label="LIVE"
+            color={ACCENT.emerald}
+            backgroundColor={ACCENT.emeraldSoft}
+            fontSize={ty.micro}
+            dot
+          />
+        ) : data?.status === "running" ? (
+          <TintedPill
+            label={t.runningBusy}
+            color={ACCENT.amber}
+            backgroundColor={ACCENT.amberSoft}
+            fontSize={ty.micro}
+            dot
+          />
+        ) : null}
+        {data?.provider ? (
+          <ProviderDotLabel
+            provider={data.provider}
+            suffix={data.modelLabel}
+            theme={theme}
+            fontSize={ty.sub}
+          />
+        ) : null}
+      </View>
+    </View>
+  );
+
+  const bodySections = (
+    <>
 
       {/* Clean Full-Width Speed Hero + Inline History Bars */}
       <View
@@ -370,57 +367,96 @@ export function SpeedPopoverView({
             : ""}
         </Text>
       </View>
+    </>
+  );
 
-      {/* Unified V4 Minimal Footer */}
-      <View
+  const footerRow = (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 6,
+      }}
+    >
+      <Text style={[{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
+        {t.turnsSteps(ctx?.turns ?? 0, ctx?.steps ?? 0)} · {t.samplesCount(sp?.sampleCount ?? 0)}
+      </Text>
+      <TactileButton
+        onPress={() => {
+          close();
+          openGlobalDashboard(workspaceId, agentId, "models");
+        }}
         style={{
-          paddingTop: 7,
-          borderTopWidth: 1,
-          borderTopColor: theme.colors.border,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 6,
+          paddingHorizontal: 8.5,
+          paddingVertical: 4.5,
+          borderRadius: 6.5,
+          backgroundColor: ACCENT.blueSoft,
         }}
       >
-        <Text style={[{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
-          {t.turnsSteps(ctx?.turns ?? 0, ctx?.steps ?? 0)} · {t.samplesCount(sp?.sampleCount ?? 0)}
+        <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
+          {t.viewSpeedBoard}
         </Text>
-        <TactileButton
-          onPress={() => {
-            close();
-            openGlobalDashboard(workspaceId, agentId, "models");
-          }}
-          style={{
-            paddingHorizontal: 8.5,
-            paddingVertical: 4.5,
-            borderRadius: 6.5,
-            backgroundColor: ACCENT.blueSoft,
-          }}
-        >
-          <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
-            {t.viewSpeedBoard}
-          </Text>
-        </TactileButton>
-      </View>
+      </TactileButton>
     </View>
   );
 
   if (embedded) {
-    return content;
+    return (
+      <View style={{ backgroundColor: theme.colors.surface0, gap: bodyGap }}>
+        {bodySections}
+        <View style={{ paddingTop: 7, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+          {footerRow}
+        </View>
+      </View>
+    );
   }
 
   return (
-    <ScrollView
+    <View
       style={{
-        width: compact ? undefined : Math.min(358, ty.popoverWidth + 12),
-        maxHeight: compact ? 480 : 540,
+        width: compact ? "100%" : Math.min(358, ty.popoverWidth + 12),
+        maxWidth: "100%",
+        ...(compact
+          ? { flex: 1, minHeight: 0 }
+          : { maxHeight: 438, overflow: "hidden" as const }),
         backgroundColor: theme.colors.surface0,
       }}
-      contentContainerStyle={{ padding: ty.pad }}
     >
-      {content}
-    </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: ty.pad,
+          paddingTop: ty.pad,
+          paddingBottom: Math.max(6, bodyGap - 0.5),
+        }}
+      >
+        {headerRow}
+      </View>
+      <ScrollView
+        style={{ flexShrink: 1, minHeight: 0 }}
+        contentContainerStyle={{
+          paddingHorizontal: ty.pad,
+          paddingBottom: Math.max(8, bodyGap),
+          gap: bodyGap,
+        }}
+      >
+        {bodySections}
+      </ScrollView>
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: ty.pad,
+          paddingTop: 7.5,
+          paddingBottom: ty.pad,
+          borderTopWidth: 1,
+          borderTopColor: theme.colors.border,
+          backgroundColor: theme.colors.surface0,
+        }}
+      >
+        {footerRow}
+      </View>
+    </View>
   );
 }
 
@@ -445,7 +481,7 @@ function HairlineCell({
   microSize: number;
   pad: number;
   rightBorder?: boolean;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
 }) {
   return (
     <View
@@ -484,8 +520,7 @@ function HairlineCell({
 }
 
 export function createSpeedPopover(openGlobalDashboard: GlobalDashboardOpener) {
-  return function SpeedPopover(props: PluginButtonContentProps) {
-    if (props.context !== "agent") return null;
+  return function SpeedPopover(props: PluginComposerPillPopoverProps) {
     return (
       <SpeedPopoverBody
         agentId={props.agentId}

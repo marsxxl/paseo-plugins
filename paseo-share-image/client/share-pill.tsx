@@ -1,0 +1,99 @@
+import {
+  type PluginComposerPillItemProps,
+  useAgent,
+} from "@getpaseo/plugin/client";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { type ComponentType, useCallback, useEffect, useSyncExternalStore } from "react";
+import type { ShareModalStore } from "./share-store";
+
+/**
+ * Creates a declarative Paseo 0.20.3+ `addComposerPillItem` component for `paseo-share-image`.
+ *
+ * - Mounted by Paseo for every visible agent tab on this host (zero eager agent-list RPCs).
+ * - Always keeps `ShareModalStore` synced with the authoritative visible `{ agentId, workspaceId }`
+ *   and live `useAgent(agentId)` metadata — even when `showComposerPill` is disabled — so turn
+ *   footer actions never have to rely on fragile DOM tab scraping.
+ * - Renders `<ComposerPill>` when `showComposerPill` is enabled and returns `null` when disabled.
+ * - Pressing the pill opens the full `ShareModalHost` (or fallback screen) directly.
+ */
+export function createSharePillItem(
+  store: ShareModalStore,
+): ComponentType<PluginComposerPillItemProps> {
+  return function SharePillItem({
+    theme,
+    workspaceId,
+    agentId,
+  }: PluginComposerPillItemProps) {
+    const showComposerPill = useSyncExternalStore(
+      store.subscribe,
+      () => store.getSettings().showComposerPill,
+      () => store.getSettings().showComposerPill,
+    );
+    const agent = useAgent(agentId);
+
+    // Keep theme synced even if composer controls collapse into an overflow sheet.
+    useEffect(() => {
+      store.updateTheme(theme);
+    }, [theme]);
+
+    // Authoritatively register this visible agent tab (only runs on mount/unmount or ID change
+    // so background streaming ticks in another split pane never steal active focus).
+    useEffect(() => {
+      if (!agentId) return;
+      return store.registerVisibleAgent(agentId, workspaceId);
+    }, [agentId, workspaceId]);
+
+    // Keep known agent metadata fresh in the store from Paseo's client state cache.
+    useEffect(() => {
+      if (!agent || agent.background) return;
+      const effectiveWorkspaceId = agent.workspaceId || workspaceId;
+      if (!effectiveWorkspaceId) return;
+      const updatedAtMs = Math.max(
+        Date.parse(agent.lastActivityAt) || 0,
+        Date.parse(agent.updatedAt) || 0,
+      );
+      store.upsertKnownAgent({
+        id: agent.id,
+        workspaceId: effectiveWorkspaceId,
+        title: agent.title,
+        provider: agent.provider,
+        model: agent.model,
+        updatedAtMs,
+      });
+    }, [
+      workspaceId,
+      agent?.id,
+      agent?.background,
+      agent?.workspaceId,
+      agent?.title,
+      agent?.provider,
+      agent?.model,
+      agent?.lastActivityAt,
+      agent?.updatedAt,
+    ]);
+
+    const handlePress = useCallback(() => {
+      if (!agentId) return;
+      const effectiveWorkspaceId = agent?.workspaceId || workspaceId;
+      store.markActiveAgent(agentId, effectiveWorkspaceId);
+      store.openForAgent(agentId, effectiveWorkspaceId, {
+        title: agent?.title,
+        provider: agent?.provider,
+        model: agent?.model,
+      });
+    }, [agentId, workspaceId, agent?.workspaceId, agent?.title, agent?.provider, agent?.model]);
+
+    if (!showComposerPill) {
+      return null;
+    }
+
+    return (
+      <ComposerPill
+        icon="Image"
+        label="分享图片"
+        title="分享为图片"
+        onPress={handlePress}
+      />
+    );
+  };
+}
