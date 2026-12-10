@@ -65,37 +65,37 @@ paseo plugin update --all --yes
 | ![主题工坊封面](./paseo-theme-studio/assets/cover.png) | ![主题工坊详情](./paseo-theme-studio/assets/detail.png) |
 
 ### Cindy 风格界面（`paseo-cindy-ui`）
-| 极简侧边栏与统一模型面板 | 绝对档位色与永久删除 |
+| 统一模型面板与绝对档位滑块 | 极简双态侧边栏与右键永久删除 |
 | --- | --- |
 | ![Cindy UI 封面](./paseo-cindy-ui/assets/cover.png) | ![Cindy UI 详情](./paseo-cindy-ui/assets/detail.png) |
 
 ### 任务看板（`paseo-tasks-board`）
-| 多泳道看板全局 | 右侧详情面板与 1/2/3 审批 |
+| 多泳道看板与 1/2/3 键盘审批 | 可拖拽右侧详情面板 |
 | --- | --- |
 | ![任务看板封面](./paseo-tasks-board/assets/cover.png) | ![任务看板详情](./paseo-tasks-board/assets/detail.png) |
 
 ### 用量看板（`paseo-context-dashboard`）
-| 光学浅水瓶与输入框胶囊 | 全局洞察与用量小票工坊 |
+| 1M 光学浅水瓶与 8 分类语义拆解 | 全局洞察与多渠道分布 |
 | --- | --- |
 | ![用量看板封面](./paseo-context-dashboard/assets/cover.png) | ![用量看板详情](./paseo-context-dashboard/assets/detail.png) |
 
 ### 对话导航与检索（`paseo-chat-navigator`）
-| 右侧 TOC 大纲与置顶 Prompt 浮条 | 跨 Provider 全文秒搜与星标书签 |
+| 置顶 Prompt 浮条与右侧 TOC 大纲 | 跨 Provider 全文秒搜 |
 | --- | --- |
 | ![对话导航封面](./paseo-chat-navigator/assets/cover.png) | ![对话导航详情](./paseo-chat-navigator/assets/detail.png) |
 
 ### 文件与效率工作台（`paseo-file-dock`）
-| 文件芯片、划词翻译与分屏预览 | 交互式 HTML 与 CSV 表格预览 |
+| 多标签分屏预览与划词翻译 | 中文自动命名预设与多格式工具 |
 | --- | --- |
 | ![文件工作台封面](./paseo-file-dock/assets/cover.png) | ![文件工作台详情](./paseo-file-dock/assets/detail.png) |
 
 ### 分享为图片（`paseo-share-image`）
-| 实时预览导出弹窗 | 2× 高清导出成品样例 |
+| 实时预览导出弹窗与 2× PNG 成品 | 回合精细勾选与本地路径脱敏 |
 | --- | --- |
 | ![分享为图片封面](./paseo-share-image/assets/cover.png) | ![分享为图片详情](./paseo-share-image/assets/detail.png) |
 
 ### 工作进度条（`paseo-work-progress`）
-| 时间线里程碑与输入框胶囊 | 交互式浮层与多状态卡片 |
+| 实时时间线进度、浮层与输入框胶囊 | 已完成清单与跨渠道协议解析 |
 | --- | --- |
 | ![工作进度条封面](./paseo-work-progress/assets/cover.png) | ![工作进度条详情](./paseo-work-progress/assets/detail.png) |
 

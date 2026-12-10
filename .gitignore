@@ -25,3 +25,6 @@ build/
 # Local agent instructions (private)
 AGENTS.md
 CLAUDE.md
+
+# Local raw unredacted screenshots (private)
+插件配图/

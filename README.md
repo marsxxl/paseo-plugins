@@ -65,37 +65,37 @@ paseo plugin update --all --yes
 | ![Theme Studio Cover](./paseo-theme-studio/assets/cover.png) | ![Theme Studio Detail](./paseo-theme-studio/assets/detail.png) |
 
 ### Cindy UI (`paseo-cindy-ui`)
-| Minimal Sidebar & Unified Model Picker | Absolute Effort Tiers & Permanent Delete |
+| Unified Model Picker & Absolute EffortSlider | Minimal Dual-State Sidebar & Permanent Delete |
 | --- | --- |
 | ![Cindy UI Cover](./paseo-cindy-ui/assets/cover.png) | ![Cindy UI Detail](./paseo-cindy-ui/assets/detail.png) |
 
 ### Tasks Board (`paseo-tasks-board`)
-| Multi-Lane Kanban Board | Details Inspector & Keyboard Approval |
+| Multi-Lane Kanban & 1/2/3 Keyboard Approval | Resizable Details Inspector |
 | --- | --- |
 | ![Tasks Board Cover](./paseo-tasks-board/assets/cover.png) | ![Tasks Board Detail](./paseo-tasks-board/assets/detail.png) |
 
 ### Context Dashboard (`paseo-context-dashboard`)
-| Optical Context Vial & Composer Pills | Global Insights & Usage Receipt Studio |
+| 1M Optical Context Vial & Semantic Breakdown | Global Insights & Multi-Provider Breakdown |
 | --- | --- |
 | ![Context Dashboard Cover](./paseo-context-dashboard/assets/cover.png) | ![Context Dashboard Detail](./paseo-context-dashboard/assets/detail.png) |
 
 ### Chat Navigator & Search (`paseo-chat-navigator`)
-| Right-Side TOC Outline & Sticky Prompt Bar | Cross-Provider Search & Bookmarks |
+| Sticky Prompt Bar & Right-Side TOC Outline | Cross-Provider Full-Text Search |
 | --- | --- |
 | ![Chat Navigator Cover](./paseo-chat-navigator/assets/cover.png) | ![Chat Navigator Detail](./paseo-chat-navigator/assets/detail.png) |
 
 ### File & Chat Dock (`paseo-file-dock`)
-| File Chips, Translation & Split Preview | Interactive HTML & CSV Table Viewers |
+| Multi-Tab File Preview & Selection Translate | Chinese Auto-Naming Presets & Viewers |
 | --- | --- |
 | ![File Dock Cover](./paseo-file-dock/assets/cover.png) | ![File Dock Detail](./paseo-file-dock/assets/detail.png) |
 
 ### Share as Image (`paseo-share-image`)
-| Live Preview Modal | Exported 2× PNG Cards |
+| Live Preview Modal & 2× PNG Export | Turn Picker & Local Path Masking |
 | --- | --- |
 | ![Share as Image Cover](./paseo-share-image/assets/cover.png) | ![Share as Image Detail](./paseo-share-image/assets/detail.png) |
 
 ### Work Progress (`paseo-work-progress`)
-| Live Timeline Milestone & Composer Pill | Interactive Popover & Card States |
+| Live Timeline Checklist, Popover & Composer Pill | Completed Checklist & Multi-Provider Parsing |
 | --- | --- |
 | ![Work Progress Cover](./paseo-work-progress/assets/cover.png) | ![Work Progress Detail](./paseo-work-progress/assets/detail.png) |
 
