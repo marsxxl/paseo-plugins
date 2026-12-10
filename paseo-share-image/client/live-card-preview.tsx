@@ -906,12 +906,16 @@ export const LiveCardPreview = memo(function LiveCardPreview({
     [palette],
   );
 
-  // Scale outer padding & card width proportionally to fit the preview box crisply
+  // Scale outer padding & card width proportionally to fit the preview box crisply,
+  // capping `post` mode so wide desktop viewports never stretch the 680px card beyond real scale.
   const maxStageWidth = Math.max(240, viewportWidth - 20);
   const targetLogicalWidth = mode === "conversation" ? 420 : 680;
+  const naturalStageWidth = targetLogicalWidth + padding * 2;
   const stageWidth =
-    mode === "conversation" ? Math.min(maxStageWidth, 380) : maxStageWidth;
-  const scaleRatio = Math.min(1, stageWidth / (targetLogicalWidth + padding * 2));
+    mode === "conversation"
+      ? Math.min(maxStageWidth, 380)
+      : Math.min(maxStageWidth, naturalStageWidth, 720);
+  const scaleRatio = Math.min(1, stageWidth / naturalStageWidth);
   const scaledPadding = Math.round(padding * scaleRatio);
   const fontSize = mode === "conversation" ? 12.5 : 13;
   const innerPadH = mode === "conversation" ? 18 : 24;

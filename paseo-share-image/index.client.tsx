@@ -328,7 +328,7 @@ export default function contribute(client: PluginClientContext) {
     return target;
   };
 
-  const handleTurnShareImage = (payload: TurnFooterActionPayload) => {
+  const handleTurnShareImage = (payload: TurnFooterActionPayload): void | Promise<void> => {
     if (disposed) return;
     const syncTarget = store.resolveAgentTarget({
       agentId: payload.agentId,
@@ -349,7 +349,7 @@ export default function contribute(client: PluginClientContext) {
       return;
     }
 
-    void resolveTurnAgentTarget(payload).then((target) => {
+    return resolveTurnAgentTarget(payload).then((target) => {
       if (disposed) return;
       if (!target) {
         store.pushToast("当前工作区暂无可分享的对话", "error");

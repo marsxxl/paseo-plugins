@@ -44,11 +44,12 @@ interface RegisteredHost {
   agentId: string | null;
   workspaceId: string | null;
   readonly persistent: boolean;
+  readonly visible: boolean;
   lastActiveSeq: number;
 }
 
 const REOPEN_GUARD_MS = 180;
-const FALLBACK_WATCHDOG_MS = 180;
+const FALLBACK_WATCHDOG_MS = 450;
 const PENDING_TOAST_TTL_MS = 5_000;
 const ACTIVE_AGENT_FALLBACK_LIMIT = 100;
 const MAX_KNOWN_AGENTS = 250;
@@ -587,7 +588,12 @@ export class ShareModalStore {
 
   registerHost(
     hostId: symbol,
-    context: { agentId?: string | null; workspaceId?: string | null; persistent?: boolean },
+    context: {
+      agentId?: string | null;
+      workspaceId?: string | null;
+      persistent?: boolean;
+      visible?: boolean;
+    },
   ): () => void {
     if (this.disposed) return () => undefined;
     const existingIdx = this.hosts.findIndex((h) => h.id === hostId);
@@ -597,11 +603,13 @@ export class ShareModalStore {
     }
     this.hostActivitySeq += 1;
     const persistent = context.persistent ?? (context.agentId ?? null) === null;
+    const visible = context.visible ?? false;
     this.hosts.unshift({
       id: hostId,
       agentId: context.agentId ?? prev?.agentId ?? null,
       workspaceId: context.workspaceId ?? prev?.workspaceId ?? null,
       persistent,
+      visible,
       lastActiveSeq: this.hostActivitySeq,
     });
 
@@ -664,6 +672,29 @@ export class ShareModalStore {
     };
   }
 
+  updateHostContext(
+    hostId: symbol,
+    context: { agentId?: string | null; workspaceId?: string | null },
+  ): void {
+    if (this.disposed) return;
+    const host = this.hosts.find((h) => h.id === hostId);
+    if (!host) return;
+    let changed = false;
+    if (context.agentId !== undefined && host.agentId !== context.agentId) {
+      host.agentId = context.agentId;
+      changed = true;
+    }
+    if (context.workspaceId !== undefined && host.workspaceId !== context.workspaceId) {
+      host.workspaceId = context.workspaceId;
+      changed = true;
+    }
+    if (changed) {
+      this.hostActivitySeq += 1;
+      host.lastActiveSeq = this.hostActivitySeq;
+      this.syncPrimaryHostWhileClosed();
+    }
+  }
+
   confirmModalRendered(requestSeq: number, hostId: symbol): void {
     if (this.disposed) return;
     if (this.state.open && this.state.requestSeq === requestSeq) {
@@ -693,6 +724,9 @@ export class ShareModalStore {
 
     for (const host of this.hosts) {
       let score = 0;
+      if (host.visible) {
+        score += 100;
+      }
       if (explicitAgent && host.agentId === explicitAgent) {
         score += 80;
       } else if (!explicitAgent && this.lastActiveAgentId && host.agentId === this.lastActiveAgentId) {

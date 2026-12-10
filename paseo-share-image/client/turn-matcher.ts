@@ -43,6 +43,7 @@ export interface TurnMatchResult {
   readonly ambiguous?: boolean;
   readonly neighborMatched?: boolean;
   readonly neighborMismatch?: boolean;
+  readonly prevBoundaryTruncated?: boolean;
 }
 
 export function getMessageTurnKey(msg: Pick<ShareMessage, "turnKey" | "turnIndex">): string {
@@ -235,6 +236,23 @@ export function shouldLoadOlderHistoryForTarget(
   if (match.confidence === "exact") return false;
   if (match.confidence === "position") return true;
   if (match.ambiguous || match.neighborMismatch) return true;
+  if (match.prevBoundaryTruncated) {
+    // When the clicked turn is simply the oldest loaded turn in the initial tail window
+    // (common for long tool-heavy latest turns), accept a strong content match immediately
+    // instead of paging backward through up to 10 pages of older history.
+    const confirmedBottomTurn =
+      target.isAtBottom === true &&
+      typeof target.turnIndexFromEnd === "number" &&
+      target.turnIndexFromEnd === 0 &&
+      (match.score ?? 0) >= 6;
+    if (confirmedBottomTurn) {
+      return false;
+    }
+    if (target.isAtBottom !== false && (match.score ?? 0) >= 7) {
+      return false;
+    }
+    return true;
+  }
   // When the user scrolled up in a virtualized list, require neighbor confirmation
   // (or exact ID match) before accepting a match from only the latest tail page.
   if (target.isAtBottom === false) {
@@ -262,9 +280,11 @@ export function shouldLoadOlderHistoryForTarget(
 export function resolveTargetTurnIndex(
   messages: readonly ShareMessage[],
   target: TurnTargetHint,
+  options: { hasOlder?: boolean } = {},
 ): TurnMatchResult | null {
   const turns = groupChatTurns(messages);
   if (turns.length === 0) return null;
+  const hasOlder = options.hasOlder === true;
 
   const targetTurnId = target.turnId?.trim() || null;
   if (targetTurnId) {
@@ -359,6 +379,7 @@ export function resolveTargetTurnIndex(
     let bestDist = Number.POSITIVE_INFINITY;
     let bestNeighborMatched = false;
     let bestNeighborMismatch = false;
+    let bestPrevBoundaryTruncated = false;
     let tiedAtBest = 0;
 
     for (let i = 0; i < preparedTurns.length; i += 1) {
@@ -411,6 +432,7 @@ export function resolveTargetTurnIndex(
       // Neighboring turn context strongly disambiguates repeated short replies in virtualized lists.
       let neighborMatched = false;
       let neighborMismatch = false;
+      let prevBoundaryTruncated = false;
 
       if (normPrevAssistant || normPrevUser) {
         if (i > 0) {
@@ -437,6 +459,9 @@ export function resolveTargetTurnIndex(
           }
           if (prevHit) neighborMatched = true;
           else neighborMismatch = true;
+        } else if (hasOlder) {
+          // Turn `i === 0` is merely at the older boundary of the currently fetched tail window.
+          prevBoundaryTruncated = true;
         } else {
           neighborMismatch = true;
         }
@@ -490,6 +515,7 @@ export function resolveTargetTurnIndex(
           bestTurn = cur.bucket;
           bestNeighborMatched = neighborMatched;
           bestNeighborMismatch = neighborMismatch;
+          bestPrevBoundaryTruncated = prevBoundaryTruncated;
           tiedAtBest = 1;
         } else if (score === bestScore) {
           tiedAtBest += 1;
@@ -498,6 +524,7 @@ export function resolveTargetTurnIndex(
             bestTurn = cur.bucket;
             bestNeighborMatched = neighborMatched;
             bestNeighborMismatch = neighborMismatch;
+            bestPrevBoundaryTruncated = prevBoundaryTruncated;
           }
         }
       }
@@ -512,6 +539,7 @@ export function resolveTargetTurnIndex(
         ambiguous: tiedAtBest > 1,
         neighborMatched: bestNeighborMatched,
         neighborMismatch: bestNeighborMismatch,
+        prevBoundaryTruncated: bestPrevBoundaryTruncated,
       };
     }
   }

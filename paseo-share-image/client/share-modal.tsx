@@ -682,17 +682,25 @@ function ShareModalBody({
 
       let matchedTurnKey: string | null = null;
       if (effectiveTargetTurn) {
-        let match = resolveTargetTurnIndex(data.messages, effectiveTargetTurn);
+        let match = resolveTargetTurnIndex(data.messages, effectiveTargetTurn, {
+          hasOlder: data.hasOlder,
+        });
         if (shouldLoadOlderHistoryForTarget(match, effectiveTargetTurn, data.hasOlder)) {
           data = await fetchConversationDirect(store.client, activeAgentId, {
             loadAll: true,
             existing: data,
+            stopWhen: ({ messages, hasOlder }) => {
+              const candidate = resolveTargetTurnIndex(messages, effectiveTargetTurn, { hasOlder });
+              return !shouldLoadOlderHistoryForTarget(candidate, effectiveTargetTurn, hasOlder);
+            },
             fallbackTitle: activeHint?.title,
             fallbackProvider: activeHint?.provider,
             fallbackModel: activeHint?.model,
           });
           if (canceled) return;
-          match = resolveTargetTurnIndex(data.messages, effectiveTargetTurn);
+          match = resolveTargetTurnIndex(data.messages, effectiveTargetTurn, {
+            hasOlder: data.hasOlder,
+          });
         }
         matchedTurnKey = match ? match.turnKey : null;
       }
@@ -1248,7 +1256,7 @@ function ShareModalBody({
     <View
       testID={isWebPlatform() ? "theme-studio-preserve" : undefined}
       {...WEB_PRESERVE_ROOT_PROPS}
-      style={{ flex: 1, gap: 12 }}
+      style={{ flex: 1, minHeight: 0, gap: 12 }}
     >
       {/* On-demand Multi-Agent Switcher reading Paseo's live workspace client state */}
       <WorkspaceAgentSwitcher
@@ -1486,8 +1494,7 @@ function ShareModalBody({
         onLayout={handlePreviewLayout}
         style={{
           flex: 1,
-          minHeight: layout.compact ? 250 : 340,
-          maxHeight: layout.compact ? 380 : 460,
+          minHeight: layout.compact ? 200 : 260,
           borderRadius: 14,
           backgroundColor: theme.colors.surface1,
           borderWidth: 1,
@@ -1525,10 +1532,10 @@ function ShareModalBody({
           </View>
         ) : (
           <ScrollView
-            style={{ flex: 1 }}
+            style={{ flex: 1, minHeight: 0 }}
             contentContainerStyle={{
               alignItems: "center",
-              padding: 10,
+              padding: 12,
             }}
             showsVerticalScrollIndicator
           >
@@ -1770,6 +1777,7 @@ export const ShareModalHost = memo(function ShareModalHost({
   hostAgentId,
   hostWorkspaceId,
   persistent,
+  visible,
 }: {
   store: ShareModalStore;
   theme: PluginHostProps["theme"];
@@ -1778,6 +1786,7 @@ export const ShareModalHost = memo(function ShareModalHost({
   hostAgentId?: string | null;
   hostWorkspaceId?: string | null;
   persistent?: boolean;
+  visible?: boolean;
 }) {
   const toast = useToast();
   const hostIdRef = useRef<symbol | null>(providedHostId ?? null);
@@ -1785,6 +1794,14 @@ export const ShareModalHost = memo(function ShareModalHost({
     hostIdRef.current = Symbol("share-modal-host");
   }
   const hostId = providedHostId ?? hostIdRef.current;
+  const latestContextRef = useRef({
+    agentId: hostAgentId ?? null,
+    workspaceId: hostWorkspaceId ?? null,
+  });
+  latestContextRef.current = {
+    agentId: hostAgentId ?? null,
+    workspaceId: hostWorkspaceId ?? null,
+  };
 
   useEffect(() => {
     store.updateTheme(theme);
@@ -1793,12 +1810,20 @@ export const ShareModalHost = memo(function ShareModalHost({
   useEffect(
     () =>
       store.registerHost(hostId, {
-        agentId: hostAgentId,
-        workspaceId: hostWorkspaceId,
+        agentId: latestContextRef.current.agentId,
+        workspaceId: latestContextRef.current.workspaceId,
         persistent,
+        visible,
       }),
-    [store, hostId, hostAgentId, hostWorkspaceId, persistent],
+    [store, hostId, persistent, visible],
   );
+
+  useEffect(() => {
+    store.updateHostContext(hostId, {
+      agentId: hostAgentId ?? null,
+      workspaceId: hostWorkspaceId ?? null,
+    });
+  }, [store, hostId, hostAgentId, hostWorkspaceId]);
 
   const getHostSnap = useCallback(() => store.getHostSnapshot(hostId), [store, hostId]);
   const snapshot = useSyncExternalStore(store.subscribe, getHostSnap);
@@ -1927,21 +1952,32 @@ export function createFallbackShareScreen(store: ShareModalStore) {
         {...WEB_PRESERVE_ROOT_PROPS}
         style={{
           flex: 1,
+          minHeight: 0,
           padding: layout.compact ? 14 : 24,
           backgroundColor: theme.colors.surface0,
+          alignItems: "center",
         }}
       >
-        <ShareModalBody
-          agentId={agentId}
-          workspaceId={workspaceId}
-          hint={null}
-          targetTurn={fallbackTargetTurn}
-          requestSeq={requestSeq}
-          store={store}
-          theme={theme}
-          layout={layout}
-          onDone={() => undefined}
-        />
+        <View
+          style={{
+            flex: 1,
+            minHeight: 0,
+            width: "100%",
+            maxWidth: layout.compact ? undefined : 780,
+          }}
+        >
+          <ShareModalBody
+            agentId={agentId}
+            workspaceId={workspaceId}
+            hint={null}
+            targetTurn={fallbackTargetTurn}
+            requestSeq={requestSeq}
+            store={store}
+            theme={theme}
+            layout={layout}
+            onDone={() => undefined}
+          />
+        </View>
       </View>
     );
   };

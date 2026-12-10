@@ -4,6 +4,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { ComposerPill } from "@getpaseo/plugin/client/ui";
 import { type ComponentType, useCallback, useEffect, useSyncExternalStore } from "react";
+import { ShareModalHost } from "./share-modal";
 import type { ShareModalStore } from "./share-store";
 
 /**
@@ -21,6 +22,7 @@ export function createSharePillItem(
 ): ComponentType<PluginComposerPillItemProps> {
   return function SharePillItem({
     theme,
+    layout,
     workspaceId,
     agentId,
   }: PluginComposerPillItemProps) {
@@ -83,17 +85,28 @@ export function createSharePillItem(
       });
     }, [agentId, workspaceId, agent?.workspaceId, agent?.title, agent?.provider, agent?.model]);
 
-    if (!showComposerPill) {
-      return null;
-    }
+    const effectiveWorkspaceId = agent?.workspaceId || workspaceId;
 
     return (
-      <ComposerPill
-        icon="Image"
-        label="分享图片"
-        title="分享为图片"
-        onPress={handlePress}
-      />
+      <>
+        <ShareModalHost
+          store={store}
+          theme={theme}
+          layout={layout}
+          hostAgentId={agentId || null}
+          hostWorkspaceId={effectiveWorkspaceId || null}
+          persistent={false}
+          visible
+        />
+        {showComposerPill ? (
+          <ComposerPill
+            icon="Image"
+            label="分享图片"
+            title="分享为图片"
+            onPress={handlePress}
+          />
+        ) : null}
+      </>
     );
   };
 }

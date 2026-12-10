@@ -84,16 +84,20 @@ export async function copyAgentAsMarkdown(
   let singleTurn = false;
 
   if (targetTurn) {
-    let match = resolveTargetTurnIndex(conv.messages, targetTurn);
+    let match = resolveTargetTurnIndex(conv.messages, targetTurn, { hasOlder: conv.hasOlder });
     if (shouldLoadOlderHistoryForTarget(match, targetTurn, conv.hasOlder)) {
       conv = await fetchConversationDirect(client, ctx.agentId, {
         loadAll: true,
         existing: conv,
+        stopWhen: ({ messages, hasOlder }) => {
+          const candidate = resolveTargetTurnIndex(messages, targetTurn, { hasOlder });
+          return !shouldLoadOlderHistoryForTarget(candidate, targetTurn, hasOlder);
+        },
         fallbackTitle: ctx.title,
         fallbackProvider: ctx.provider,
         fallbackModel: ctx.model,
       });
-      match = resolveTargetTurnIndex(conv.messages, targetTurn);
+      match = resolveTargetTurnIndex(conv.messages, targetTurn, { hasOlder: conv.hasOlder });
     }
 
     if (match) {

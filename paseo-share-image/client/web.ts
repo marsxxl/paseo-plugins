@@ -433,7 +433,7 @@ export interface TurnFooterWebConfig {
 }
 
 export interface TurnFooterWebCallbacks {
-  readonly onShareTurnImage: (payload: TurnFooterActionPayload) => void;
+  readonly onShareTurnImage: (payload: TurnFooterActionPayload) => void | Promise<void>;
   readonly onCopyTurnMarkdown: (payload: TurnFooterActionPayload) => Promise<boolean>;
 }
 
@@ -888,28 +888,86 @@ const SKIP_TEXT_TESTIDS = new Set([
   "copy-button",
 ]);
 
-const MAX_EXTRACTED_DOM_CHARS = 24_000;
+const DEFAULT_SNIPPET_NON_WS_BUDGET = 420;
+const MAX_SNIPPET_RAW_CHARS = 2_400;
 const MAX_EXTRACTED_DOM_DEPTH = 64;
 
 /**
- * Extracts readable text from a message element while inserting separators across block
- * boundaries (preventing `textContent` from gluing adjacent paragraphs, list items,
- * headings, or table cells together) and skipping UI chrome / injected plugin nodes.
+ * O(1) top-down exclusion check matching `EXCLUDED_NESTED_IN_CHAT_SELECTOR`
+ * so `extractStructuredElementText` never calls `el.closest(...)` on every descendant span.
  */
-function extractStructuredElementText(root: WebElement): string {
+function isExcludedNestedElement(el: WebElement, testId: string): boolean {
+  if (el.getAttribute("aria-modal") === "true") return true;
+  const role = el.getAttribute("role");
+  if (role === "dialog" || role === "menu" || role === "listbox") return true;
+  if (testId) {
+    if (
+      testId === "provider-subagent-panel" ||
+      testId === "workspace-explorer-sidebar" ||
+      testId.startsWith("sidebar-") ||
+      testId.includes("subagent") ||
+      testId.includes("popover") ||
+      testId.includes("modal") ||
+      testId.includes("drawer")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function countNonWhitespaceChars(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code > 32 && code !== 160) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Fast, bounded directional text extraction from a message element.
+ * Walks forward (`head`) or backward (`tail`) with O(1) top-down pruning and stops
+ * once enough readable text has been gathered for a 160-char snippet, avoiding
+ * full-DOM scans and per-node `closest()` calls on long turns.
+ */
+function extractStructuredElementText(
+  root: WebElement,
+  options: { direction?: "head" | "tail"; maxNonWsChars?: number; maxRawChars?: number } = {},
+): string {
+  const isTail = options.direction === "tail";
+  const maxNonWs = options.maxNonWsChars ?? DEFAULT_SNIPPET_NON_WS_BUDGET;
+  const maxRaw = options.maxRawChars ?? MAX_SNIPPET_RAW_CHARS;
   const parts: string[] = [];
-  let charCount = 0;
+  let nonWsCount = 0;
+  let rawCount = 0;
+
+  const reachedBudget = () => nonWsCount >= maxNonWs || rawCount >= maxRaw;
+
+  const pushText = (val: string) => {
+    if (!val || reachedBudget()) return;
+    const remainingRaw = maxRaw - rawCount;
+    const chunk =
+      val.length > remainingRaw
+        ? isTail
+          ? val.slice(val.length - remainingRaw)
+          : val.slice(0, remainingRaw)
+        : val;
+    if (!chunk) return;
+    parts.push(chunk);
+    rawCount += chunk.length;
+    nonWsCount += countNonWhitespaceChars(chunk);
+  };
 
   const walk = (node: WebNode, depth: number): void => {
-    if (depth > MAX_EXTRACTED_DOM_DEPTH || charCount >= MAX_EXTRACTED_DOM_CHARS) {
+    if (depth > MAX_EXTRACTED_DOM_DEPTH || reachedBudget()) {
       return;
     }
     if (node.nodeType === 3) {
       const val = node.nodeValue ?? node.textContent ?? "";
-      if (val) {
-        parts.push(val);
-        charCount += val.length;
-      }
+      if (val) pushText(val);
       return;
     }
     if (node.nodeType !== 1) return;
@@ -922,12 +980,7 @@ function extractStructuredElementText(root: WebElement): string {
 
     const testId = el.getAttribute("data-testid") ?? "";
     if (testId && SKIP_TEXT_TESTIDS.has(testId)) return;
-    if (el !== root && el.closest(EXCLUDED_NESTED_IN_CHAT_SELECTOR)) {
-      const excluded = el.closest(EXCLUDED_NESTED_IN_CHAT_SELECTOR);
-      if (excluded && (excluded === el || root.contains?.(excluded))) {
-        return;
-      }
-    }
+    if (el !== root && isExcludedNestedElement(el, testId)) return;
 
     // Skip toolbar/copy chrome buttons inside code headers or message footers.
     if (tag === "BUTTON") {
@@ -936,35 +989,41 @@ function extractStructuredElementText(root: WebElement): string {
 
     if (tag === "BR") {
       parts.push("\n");
-      charCount += 1;
+      rawCount += 1;
       return;
     }
 
     const isBlock = BLOCK_TEXT_TAGS.has(tag);
     if (isBlock && parts.length > 0) {
       parts.push("\n");
-      charCount += 1;
+      rawCount += 1;
     }
 
     const children = el.childNodes;
     if (children && children.length > 0) {
-      for (let i = 0; i < children.length; i += 1) {
-        walk(children[i], depth + 1);
-        if (charCount >= MAX_EXTRACTED_DOM_CHARS) break;
+      if (isTail) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          walk(children[i], depth + 1);
+          if (reachedBudget()) break;
+        }
+      } else {
+        for (let i = 0; i < children.length; i += 1) {
+          walk(children[i], depth + 1);
+          if (reachedBudget()) break;
+        }
       }
     } else if (el.textContent) {
-      parts.push(el.textContent);
-      charCount += el.textContent.length;
+      pushText(el.textContent);
     }
 
     if (isBlock && parts.length > 0) {
       parts.push("\n");
-      charCount += 1;
+      rawCount += 1;
     }
   };
 
   walk(root, 0);
-  return parts.join("");
+  return isTail ? parts.reverse().join("") : parts.join("");
 }
 
 const TRAILING_CLOCK_BODY =
@@ -1063,7 +1122,7 @@ function extractTurnTargetHint(chatScroll: WebElement, footer: WebElement): Turn
     .filter((entry) => entry.rect.height > 0)
     .sort((a, b) => a.rect.top - b.rect.top);
 
-  const extractSliceAtFooterIndex = (idx: number) => {
+  const extractSliceAtFooterIndex = (idx: number, kind: "current" | "prev" | "next") => {
     const entry = completedFooters[idx];
     if (!entry) return null;
     const top = entry.rect.top;
@@ -1085,22 +1144,55 @@ function extractTurnTargetHint(chatScroll: WebElement, footer: WebElement): Turn
     let assistantHeadSnippet: string | null = null;
     let assistantTailSnippet: string | null = null;
 
-    if (firstAssistantEl && firstAssistantEl !== lastAssistantEl) {
-      const firstText = cleanAssistantText(extractStructuredElementText(firstAssistantEl));
-      if (firstText) {
-        firstAssistantHeadSnippet = firstText.slice(0, 160);
+    if (kind === "current") {
+      if (firstAssistantEl && firstAssistantEl !== lastAssistantEl) {
+        const firstText = cleanAssistantText(
+          extractStructuredElementText(firstAssistantEl, { direction: "head" }),
+        );
+        if (firstText) {
+          firstAssistantHeadSnippet = firstText.slice(0, 160);
+        }
       }
-    }
 
-    if (lastAssistantEl) {
-      const msgRow = lastAssistantEl.closest("[data-message-id]");
-      if (msgRow && !msgRow.querySelector(USER_MSG_SELECTOR)) {
-        assistantMessageId = msgRow.getAttribute("data-message-id")?.trim() || null;
+      if (lastAssistantEl) {
+        const msgRow = lastAssistantEl.closest("[data-message-id]");
+        if (msgRow && !msgRow.querySelector(USER_MSG_SELECTOR)) {
+          assistantMessageId = msgRow.getAttribute("data-message-id")?.trim() || null;
+        }
+        const headText = cleanAssistantText(
+          extractStructuredElementText(lastAssistantEl, { direction: "head" }),
+        );
+        const tailText = cleanAssistantText(
+          extractStructuredElementText(lastAssistantEl, { direction: "tail" }),
+        );
+        if (headText) {
+          assistantHeadSnippet = headText.slice(0, 160);
+        }
+        if (tailText) {
+          assistantTailSnippet = tailText.length > 160 ? tailText.slice(-160) : tailText;
+        } else if (headText) {
+          assistantTailSnippet = headText.length > 160 ? headText.slice(-160) : headText;
+        }
       }
-      const text = cleanAssistantText(extractStructuredElementText(lastAssistantEl));
-      if (text) {
-        assistantHeadSnippet = text.slice(0, 160);
-        assistantTailSnippet = text.length > 160 ? text.slice(-160) : text;
+    } else if (kind === "prev") {
+      if (lastAssistantEl) {
+        const tailText = cleanAssistantText(
+          extractStructuredElementText(lastAssistantEl, { direction: "tail" }),
+        );
+        if (tailText) {
+          assistantTailSnippet = tailText.length > 160 ? tailText.slice(-160) : tailText;
+        }
+      }
+    } else if (kind === "next") {
+      const targetEl = firstAssistantEl ?? lastAssistantEl;
+      if (targetEl) {
+        const headText = cleanAssistantText(
+          extractStructuredElementText(targetEl, { direction: "head" }),
+        );
+        if (headText) {
+          firstAssistantHeadSnippet = headText.slice(0, 160);
+          assistantHeadSnippet = firstAssistantHeadSnippet;
+        }
       }
     }
 
@@ -1109,21 +1201,37 @@ function extractTurnTargetHint(chatScroll: WebElement, footer: WebElement): Turn
     let userTimeHint: string | null = null;
 
     if (turnUserEl) {
-      const msgRow = turnUserEl.closest("[data-message-id]");
-      if (msgRow && !msgRow.querySelector(ASSISTANT_MSG_SELECTOR)) {
-        userMessageId = msgRow.getAttribute("data-message-id")?.trim() || null;
+      if (kind === "current") {
+        const msgRow = turnUserEl.closest("[data-message-id]");
+        if (msgRow && !msgRow.querySelector(ASSISTANT_MSG_SELECTOR)) {
+          userMessageId = msgRow.getAttribute("data-message-id")?.trim() || null;
+        }
       }
-      const extracted = extractUserPromptAndTime(extractStructuredElementText(turnUserEl));
+      const headRaw = extractStructuredElementText(turnUserEl, {
+        direction: "head",
+        maxNonWsChars: 600,
+      });
+      const extracted = extractUserPromptAndTime(headRaw);
       if (extracted.text) {
         userSnippet = extracted.text.slice(0, 160);
       }
       userTimeHint = extracted.timeHint;
+      if (kind === "current" && !userTimeHint && headRaw.length >= 600) {
+        const tailRaw = extractStructuredElementText(turnUserEl, {
+          direction: "tail",
+          maxNonWsChars: 64,
+          maxRawChars: 160,
+        });
+        userTimeHint = extractUserPromptAndTime(tailRaw).timeHint;
+      }
     }
 
     const turnId =
-      readClosestTurnId(entry.el, chatScroll) ??
-      readClosestTurnId(lastAssistantEl, chatScroll) ??
-      readClosestTurnId(turnUserEl, chatScroll);
+      kind === "current"
+        ? (readClosestTurnId(entry.el, chatScroll) ??
+            readClosestTurnId(lastAssistantEl, chatScroll) ??
+            readClosestTurnId(turnUserEl, chatScroll))
+        : null;
 
     return {
       turnId,
@@ -1137,11 +1245,11 @@ function extractTurnTargetHint(chatScroll: WebElement, footer: WebElement): Turn
     };
   };
 
-  const currentSlice = myIdx >= 0 ? extractSliceAtFooterIndex(myIdx) : null;
-  const prevSlice = myIdx > 0 ? extractSliceAtFooterIndex(myIdx - 1) : null;
+  const currentSlice = myIdx >= 0 ? extractSliceAtFooterIndex(myIdx, "current") : null;
+  const prevSlice = myIdx > 0 ? extractSliceAtFooterIndex(myIdx - 1, "prev") : null;
   const nextSlice =
     myIdx >= 0 && myIdx + 1 < completedFooters.length
-      ? extractSliceAtFooterIndex(myIdx + 1)
+      ? extractSliceAtFooterIndex(myIdx + 1, "next")
       : null;
 
   return {
@@ -1422,7 +1530,16 @@ export function installTurnFooterActionsBridge(
     };
 
     if (action === "share-image") {
-      callbacks.onShareTurnImage(payload);
+      if (btn.getAttribute("data-busy") === "1") return;
+      const pending = callbacks.onShareTurnImage(payload);
+      if (pending && typeof (pending as Promise<void>).then === "function") {
+        btn.setAttribute("data-busy", "1");
+        void (pending as Promise<void>).finally(() => {
+          if (!disposed) {
+            btn.removeAttribute("data-busy");
+          }
+        });
+      }
       return;
     }
 

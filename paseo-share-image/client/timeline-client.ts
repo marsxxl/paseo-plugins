@@ -383,6 +383,8 @@ export async function fetchConversationDirect(
   options: {
     loadAll?: boolean;
     existing?: ClientConversationSnapshot | null;
+    /** Optional early-stop predicate checked after each backward page when paging older history. */
+    stopWhen?: (snapshot: { messages: readonly ShareMessage[]; hasOlder: boolean }) => boolean;
     fallbackTitle?: string | null;
     fallbackProvider?: string | null;
     fallbackModel?: string | null;
@@ -434,6 +436,30 @@ export async function fetchConversationDirect(
       hasOlder = older.hasOlder;
       cursor = older.startCursor ?? null;
       pages += 1;
+
+      if (options.stopWhen) {
+        const candidateEntries = dedupeEntries(pageChunks);
+        const candidateMessages = buildMessagesFromEntries(candidateEntries);
+        const moreAvailable = Boolean(hasOlder && cursor);
+        if (options.stopWhen({ messages: candidateMessages, hasOlder: moreAvailable })) {
+          const title =
+            latestSnap?.title?.trim() ||
+            existing.title ||
+            options.fallbackTitle?.trim() ||
+            deriveFallbackTitle(candidateMessages);
+          return {
+            agentId,
+            title,
+            provider: latestSnap?.provider ?? existing.provider,
+            model: latestSnap?.model ?? existing.model,
+            messages: candidateMessages,
+            hasOlder: moreAvailable,
+            oldestCursor: cursor,
+            epoch: expectedEpoch,
+            rawEntries: moreAvailable ? candidateEntries : [],
+          };
+        }
+      }
     }
 
     if (!epochMismatch) {
@@ -519,6 +545,14 @@ export async function fetchConversationDirect(
     pages += 1;
     if (!loadAll && hasNonEmptyChatMessage(olderEntries)) {
       break;
+    }
+    if (options.stopWhen) {
+      const candidateEntries = dedupeEntries(pageChunks);
+      const candidateMessages = buildMessagesFromEntries(candidateEntries);
+      const moreAvailable = Boolean(hasOlder && cursor);
+      if (options.stopWhen({ messages: candidateMessages, hasOlder: moreAvailable })) {
+        break;
+      }
     }
   }
 
