@@ -36,6 +36,12 @@ import {
   translateUiString,
   type ZhL10nScope,
 } from "../shared/zh-l10n-dict";
+import {
+  computeBalancedTableLayout,
+  MAX_BALANCED_TABLE_COLS,
+  MAX_SAMPLED_TABLE_ROWS,
+  TS_TABLE_LAYOUT_ATTR,
+} from "../shared/table-balance";
 import { guardCssRuleList, type CssRuleLike } from "./css-guard";
 import type { ResolvedLocale } from "./i18n";
 
@@ -93,6 +99,8 @@ interface WebElement {
   scrollWidth: number;
   clientWidth: number;
   clientHeight: number;
+  colSpan?: number;
+  rowSpan?: number;
   parentElement: WebElement | null;
   firstElementChild: WebElement | null;
   lastElementChild: WebElement | null;
@@ -235,13 +243,14 @@ const FONT_METRICS_CACHE_KEY = "paseo-theme-studio/font-center-cache/v1";
 const FONT_METRICS_CACHE_MAX_ENTRIES = 6;
 const FONT_METRICS_CACHE_MAX_BYTES = 2048;
 const DARK_ROOT_CLASS_RE =
-  /\b(dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkPureBlack|pluginDark)\b/;
+  /\b(dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkNikus|darkPureBlack|pluginDark)\b/;
 const BUILTIN_DARK_THEME_IDS = new Set([
   "dark",
   "zinc",
   "midnight",
   "claude",
   "ghostty",
+  "nikus",
   "pureBlack",
 ]);
 const CUSTOM_THEME_CATALOG_PREFIX = `${PLUGIN_ID}/theme/`;
@@ -1112,9 +1121,9 @@ const PICKER_ROW_SEL = '[data-combobox-option-index] > button';
 const CHIPS_SEL =
   '[data-testid="combined-model-selector"], [data-testid="agent-thinking-selector"], [data-testid="mode-control"]';
 const PILL_EXCLUDE_ANCESTOR_SEL =
-  '[data-ts-part="composer"], [data-ts-part="queued"], [data-testid="composer-autocomplete-popover"], [data-ts-part="permission"], [data-testid="question-form-card"], [data-testid="permission-plan-card"], [data-ts-surface], [data-ts-part="plugin-popover"], [role="dialog"], [role="menu"], [role="listbox"], [data-history-row-id], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="parent-agent-callout"], [data-testid="agent-timeline-sync-error"]';
+  '[data-ts-part="composer"], [data-ts-part="queued"], [data-testid="composer-autocomplete-popover"], [data-ts-part="permission"], [data-testid="question-form-card"], [data-testid="permission-plan-card"], [data-ts-surface], [data-ts-part="plugin-popover"], [role="dialog"], [role="menu"], [role="listbox"], [data-history-row-id], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="agent-heartbeats-panel"], [data-testid="parent-agent-callout"], [data-testid="agent-timeline-sync-error"]';
 const PILL_BUILTIN_SEL =
-  '[data-testid="subagents-track-header"], [data-testid="agent-task-list-header"], [data-testid="background-work"], [data-testid="composer-diff-stat-pill"], [data-testid="composer-parent-agent-pill"], [data-testid="scroll-to-bottom-button"], [data-testid="parent-agent-callout-open"], [data-testid*="attachment"], [data-ts-part="primary"], [data-ts-part="secondary"], [data-ts-part="chip"]';
+  '[data-testid="subagents-track-header"], [data-testid="agent-task-list-header"], [data-testid="background-work"], [data-testid="agent-heartbeats"], [data-testid="composer-diff-stat-pill"], [data-testid="composer-parent-agent-pill"], [data-testid="scroll-to-bottom-button"], [data-testid="parent-agent-callout-open"], [data-testid*="attachment"], [data-ts-part="primary"], [data-ts-part="secondary"], [data-ts-part="chip"]';
 const PILL_CHEVRON_SEL =
   'path[d="m18 15-6-6-6 6"], path[d="m6 9 6 6 6-6"], polyline[points="18 15 12 9 6 15"], polyline[points="6 9 12 15 18 9"]';
 const EXTERNAL_PLUGIN_EXCLUDE_SEL = [
@@ -1149,11 +1158,13 @@ const OBSERVER_IGNORE_SEL = [
   '[data-psi-turn-actions="1"]',
   '[data-testid="terminal-surface"]',
   '[data-testid="sidebar-workspace-timestamp"]',
+  '[data-testid="status-waiting-ring"]',
+  '[data-testid="workspace-status-indicator-waiting"]',
 ].join(", ");
 const OBSERVER_TARGET_IGNORE_SEL = `${OBSERVER_IGNORE_SEL}, [data-testid="turn-working-indicator"]`;
 const FAST_ATTR_IGNORE_SEL = `${OBSERVER_TARGET_IGNORE_SEL}, [data-testid="composer-track-scroll"], svg`;
 const TRACK_OVERLAY_SEL =
-  '[data-menu-surface="true"], [role="menu"], [role="dialog"], [data-popover="true"], [data-testid*="popover"], [data-testid="background-work-panel"], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"]';
+  '[data-menu-surface="true"], [role="menu"], [role="dialog"], [data-popover="true"], [data-testid*="popover"], [data-testid="background-work-panel"], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="agent-heartbeats-panel"]';
 const SIDEBAR_TIMER_TEXT_RE =
   /^\s*(?:\d{1,2}:\d{2}(?::\d{2})?|\d+(?:\.\d+)?\s*(?:ms|s|m|h|d|w|%|k|M|tok\/s|t\/s)?)\s*$/i;
 const HAS_ASCII_WORD_RE = /[A-Za-z]{2}/;
@@ -1172,19 +1183,24 @@ const DOM_OBSERVER_ATTR_FILTER = [
   "data-state",
 ];
 const NATIVE_FALLBACK_HEADER_PANEL_SEL = [
-  '[data-testid="sessions-search-input"]',
   '[data-testid="schedules-list"]',
   '[data-testid="schedules-table"]',
   '[data-testid="schedules-empty"]',
-  '[data-testid="sessions-empty"]',
 ].join(", ");
 const COMMON_OVERLAY_EXCLUDE_SEL =
-  `[data-ts-part="composer"], [data-ts-part="queued"], [data-testid="composer-autocomplete-popover"], [data-ts-part="permission"], [data-testid="question-form-card"], [data-testid="permission-plan-card"], [data-testid="settings-detail-pane"], nav[data-testid="settings-sidebar"], [role="dialog"], [role="tooltip"], [data-ts-picker], [data-ts-part="host-menu"], [data-ts-setting-menu], [data-testid="combobox-desktop-container"], [data-testid="command-center-panel"], [data-testid="workspace-hover-card"], [data-testid="chat-outline-preview"], [data-testid="context-window-details"], [data-testid="turn-metrics-details"], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-history-row-id], ${EXTERNAL_PLUGIN_EXCLUDE_SEL}`;
+  `[data-ts-part="composer"], [data-ts-part="queued"], [data-testid="composer-autocomplete-popover"], [data-ts-part="permission"], [data-testid="question-form-card"], [data-testid="permission-plan-card"], [data-testid="settings-detail-pane"], nav[data-testid="settings-sidebar"], [role="dialog"], [role="tooltip"], [data-ts-picker], [data-ts-part="host-menu"], [data-ts-setting-menu], [data-testid="combobox-desktop-container"], [data-testid="command-center-panel"], [data-testid="workspace-hover-card"], [data-testid="chat-outline-preview"], [data-testid="context-window-details"], [data-testid="turn-metrics-details"], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="agent-heartbeats-panel"], [data-history-row-id], ${EXTERNAL_PLUGIN_EXCLUDE_SEL}`;
 const PLUGIN_POPOVER_EXCLUDE_SEL = `${COMMON_OVERLAY_EXCLUDE_SEL}, [role="menu"], [role="listbox"], [data-ts-surface], [data-ts-part="menu"]`;
 const SETTINGS_PORTAL_EXCLUDE_SEL = `${COMMON_OVERLAY_EXCLUDE_SEL}, [data-ts-part="plugin-popover"]`;
 const TEXT_INPUT_SEL =
   'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="url"], input[type="email"], input[type="password"], input[type="number"]';
 const STREAM_PROSE_SEL = ".enrm-text, [data-bcblock]";
+const MARKDOWN_TABLE_SCOPE_SEL =
+  ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="permission-plan-card"], [data-testid="workspace-file-pane"]) .enrm-text';
+const MARKDOWN_TABLE_SEL = `${MARKDOWN_TABLE_SCOPE_SEL} table`;
+const TABLE_DEBOUNCE_MS = 180;
+const TABLE_SETTLE_MS = 650;
+const MAX_PENDING_TABLES = 64;
+const MAX_SCAN_TABLES_PER_PASS = 48;
 const FAST_STREAM_CHAR_SKIP_SEL =
   '.enrm-text, [data-testid="assistant-message"], [data-testid="user-message"], [data-testid="terminal-surface"], [data-testid="composer-track-scroll"], [data-testid="turn-working-indicator"]';
 const TIMELINE_INTERACTIVE_SEL =
@@ -1312,13 +1328,8 @@ const ZH_CHROME_SCOPE_SEL = [
   '[data-testid="schedules-list"]',
   '[data-testid="schedules-table"]',
   '[data-testid="schedules-status-filter"]',
-  '[data-testid="sessions-empty"]',
   '[data-testid="schedules-empty"]',
   '[data-ts-panel-kind="static"]',
-  '[data-testid="open-project-submit"]',
-  '[data-testid="open-project-import-session"]',
-  '[data-testid="open-project-setup-providers"]',
-  '[data-testid="open-project-pair-device"]',
   '[data-testid^="community-links-"]',
   '[data-ts-part="route-gate"]',
   '[data-testid="workspace-loading"]',
@@ -1727,7 +1738,7 @@ const SURFACE_PARTS: Array<[string, (el: WebElement) => WebElement | null | unde
     '[role="menuitem"]',
     (el) =>
       el.closest(
-        '[data-menu-surface="true"], [role="menu"], [data-testid="workspace-hover-card"], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"]',
+        '[data-menu-surface="true"], [role="menu"], [data-testid="workspace-hover-card"], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="agent-heartbeats-panel"]',
       ),
     "menu",
   ],
@@ -1797,11 +1808,7 @@ const WINDOW_PARTS: Array<[string, (el: WebElement) => WebElement | null | undef
   ['[data-testid="sidebar-footer"]', (el) => clipAncestorAt(el, 3), "left-clip"],
   ['[data-testid="sidebar-footer"]', (el) => clipAncestorAt(el, 4), "left-clip"],
   ['[data-testid="sidebar-footer"]', (el) => (clipAncestorAt(el, 3) ? ancestorAt(el, 5) : null), "left-col"],
-  [
-    '[data-testid="sidebar-global-new-workspace"]',
-    (el) => el.parentElement?.parentElement?.parentElement,
-    "nav",
-  ],
+  ['[data-testid="sidebar-nav-scroll"]', (el) => el, "nav"],
   [
     '[data-testid="sidebar-display-preferences-menu"]',
     (el) => el.parentElement?.parentElement?.parentElement?.firstElementChild,
@@ -1945,6 +1952,9 @@ export function installThemeChromeEngine(
   let walkedPanels = new WeakSet<WebElement>();
   let taggedVisibleDecks = new WeakSet<WebElement>();
   let liveWorkspaceDecks = new WeakSet<WebElement>();
+  let balancedTableDecks = new WeakSet<WebElement>();
+  let dirtyTableDecks = new WeakSet<WebElement>();
+  const tableSigCache = new WeakMap<WebElement, string>();
   let checkedNonPillButtons = new WeakSet<WebElement>();
   const slashObservers = new Map<
     WebElement,
@@ -1995,10 +2005,14 @@ export function installThemeChromeEngine(
   let initZhTimer: ReturnType<typeof setTimeout> | null = null;
   let initZhRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let zhFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let tableFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let tableSettleTimer: ReturnType<typeof setTimeout> | null = null;
   let domObserver: WebMutationObserver | null = null;
   let domObserverAttached = false;
   const pendingRoots = new Set<WebElement>();
   const pendingZhRoots = new Set<WebElement>();
+  const pendingTables = new Set<WebElement>();
+  const settleTables = new Set<WebElement>();
   const pendingComposerTargets = new Set<WebElement>();
   const pendingPillTargets = new Set<WebElement>();
   const pendingDepthTargets = new Set<WebElement>();
@@ -2109,7 +2123,11 @@ export function installThemeChromeEngine(
   const isSidebarLeafTick = (el: WebElement): boolean => {
     const tid = el.getAttribute("data-testid");
     if (tid) {
-      return tid === "sidebar-workspace-timestamp";
+      return (
+        tid === "sidebar-workspace-timestamp" ||
+        tid === "status-waiting-ring" ||
+        tid === "workspace-status-indicator-waiting"
+      );
     }
     const tag = el.tagName?.toUpperCase();
     if (tag === "BUTTON") return false;
@@ -2146,7 +2164,9 @@ export function installThemeChromeEngine(
         tid === "composer-track-scroll" ||
         tid === "turn-working-indicator" ||
         tid === "terminal-surface" ||
-        tid === "sidebar-workspace-timestamp"
+        tid === "sidebar-workspace-timestamp" ||
+        tid === "status-waiting-ring" ||
+        tid === "workspace-status-indicator-waiting"
       ) {
         return false;
       }
@@ -2159,7 +2179,8 @@ export function installThemeChromeEngine(
         tid === "turn-metrics-details" ||
         tid === "background-work-panel" ||
         tid === "subagents-track-header-panel" ||
-        tid === "agent-task-list-header-panel"
+        tid === "agent-task-list-header-panel" ||
+        tid === "agent-heartbeats-panel"
       ) {
         return true;
       }
@@ -3792,13 +3813,23 @@ export function installThemeChromeEngine(
   const tagSidebarUtilityWrappers = (roots: WebElement[]) => {
     if (config.hideSchedulesNav) {
       for (const sched of withinRoots(roots, '[data-testid="sidebar-schedules"]')) {
+        if (
+          sched.closest(
+            '[data-testid="sidebar-footer-overflow-menu"], [data-menu-surface="true"], [role="menu"]',
+          )
+        ) {
+          continue;
+        }
         let wrap = sched.parentElement;
         while (
           wrap &&
           wrap.children.length === 1 &&
           wrap.getAttribute(TS_WIN_ATTR) !== "nav" &&
+          wrap.getAttribute(TS_WIN_ATTR) !== "left" &&
+          wrap.getAttribute("data-testid") !== "sidebar-footer-bottom-line" &&
+          wrap.getAttribute("data-testid") !== "sidebar-footer" &&
           !wrap.querySelector(
-            '[data-testid="sidebar-global-new-workspace"], [data-testid="sidebar-search"]',
+            '[data-testid="sidebar-global-new-workspace"], [data-testid="sidebar-search"], [data-testid="sidebar-add-project"], [data-testid="sidebar-settings"]',
           )
         ) {
           setAttrIfDiff(wrap, TS_SCHEDULES_WRAP_ATTR, "");
@@ -4030,7 +4061,7 @@ export function installThemeChromeEngine(
       writes.length = 0;
     }
 
-    // Fallback: tag native Paseo screen top titlebars (History/Schedules) inside floating panels,
+    // Fallback: tag native Paseo screen top titlebars (Schedules) inside floating panels,
     // without touching independent plugin full-screen screens (Tasks Board / Global Search / Dashboard).
     const panels = new Set<WebElement>(withinRoots(roots, `[${TS_WIN_ATTR}="panel"]`));
     for (const p of touchedPanels) {
@@ -4039,9 +4070,7 @@ export function installThemeChromeEngine(
     for (const panel of panels) {
       // Tag static non-chat panels via attribute so CSS & ZH localization never run panel-wide relational scans.
       const isStaticPanel = Boolean(
-        panel.querySelector(
-          '[data-testid="sessions-search-input"], [data-testid="new-workspace-project-picker-trigger"], [data-testid="open-project-submit"]',
-        ),
+        panel.querySelector('[data-testid="new-workspace-project-picker-trigger"]'),
       );
       if (isStaticPanel) {
         writes.push(() => setAttrIfDiff(panel, "data-ts-panel-kind", "static"));
@@ -4093,12 +4122,14 @@ export function installThemeChromeEngine(
     }
 
     // Tag boundary between core nav items and plugin header items inside `[data-ts-win="nav"]`
-    // (runs once when sidebar/plugin nav mounts; replaces wide blank gap with a clean 1px inset hairline).
+    // (runs only when native nav items live inside `sidebar-nav-scroll`; in Paseo 0.21+,
+    // `sidebar-search` & `sidebar-global-new-workspace` live in the top bar and skip this cleanly).
     const NATIVE_NAV_SEL =
-      '[data-testid="sidebar-global-new-workspace"], [data-testid="sidebar-sessions"], [data-testid="sidebar-search"], [data-testid="sidebar-schedules"]';
-    const newWsEls = new Set<WebElement>(
-      withinRoots(roots, '[data-testid="sidebar-global-new-workspace"]'),
-    );
+      '[data-testid="sidebar-global-new-workspace"], [data-testid="sidebar-search"], [data-testid="sidebar-schedules"]';
+    const newWsEls = new Set<WebElement>();
+    for (const el of withinRoots(roots, '[data-testid="sidebar-global-new-workspace"]')) {
+      if (el.closest(`[${TS_WIN_ATTR}="nav"]`)) newWsEls.add(el);
+    }
     for (const root of roots) {
       const enclosingNav = root.closest(`[${TS_WIN_ATTR}="nav"]`);
       if (
@@ -4110,8 +4141,8 @@ export function installThemeChromeEngine(
       }
     }
     for (const newWs of newWsEls) {
-      const nav = newWs.parentElement?.parentElement?.parentElement;
-      if (!nav || nav.getAttribute(TS_WIN_ATTR) !== "nav") continue;
+      const nav = newWs.closest(`[${TS_WIN_ATTR}="nav"]`);
+      if (!nav) continue;
 
       let taggedBoundary = false;
       let group: WebElement | null = newWs;
@@ -4508,6 +4539,351 @@ export function installThemeChromeEngine(
     }
   };
 
+  // 7b. Content-aware Markdown table column balancing (zero DOM node insertion, pure CSS vars).
+  const BLOCK_CELL_TAGS = new Set(["P", "DIV", "LI", "BLOCKQUOTE", "PRE"]);
+  const SKIP_CELL_TAGS = new Set(["STYLE", "SCRIPT", "SVG"]);
+  const TABLE_STRUCT_TAGS = new Set(["TABLE", "TBODY", "THEAD", "TFOOT", "TR", "TD", "TH"]);
+
+  const extractTableCellText = (cell: WebElement): string => {
+    if (!cell.firstElementChild) {
+      return (cell.textContent ?? "").trim();
+    }
+    const parts: string[] = [];
+    let visited = 0;
+    const pushNewline = () => {
+      if (parts.length > 0 && parts[parts.length - 1] !== "\n") {
+        parts.push("\n");
+      }
+    };
+    const walk = (node: WebNode, depth: number) => {
+      if (visited >= 120 || depth > 8) return;
+      visited += 1;
+      if (node.nodeType === 3) {
+        const val = node.nodeValue;
+        if (val) parts.push(val);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const el = node as unknown as WebElement;
+      const tag = el.tagName?.toUpperCase() ?? "";
+      if (SKIP_CELL_TAGS.has(tag)) return;
+      if (tag === "BR") {
+        pushNewline();
+        return;
+      }
+      const isBlock = BLOCK_CELL_TAGS.has(tag);
+      if (isBlock) pushNewline();
+      const children = el.childNodes;
+      if (children) {
+        for (let i = 0; i < children.length && visited < 120; i += 1) {
+          const ch = children[i];
+          if (ch) walk(ch, depth + 1);
+        }
+      }
+      if (isBlock) pushNewline();
+    };
+    const children = cell.childNodes;
+    if (children) {
+      for (let i = 0; i < children.length && visited < 120; i += 1) {
+        const ch = children[i];
+        if (ch) walk(ch, 0);
+      }
+    }
+    return parts.join("").trim();
+  };
+
+  const hasCellSpan = (cell: WebElement): boolean => {
+    const cs =
+      typeof cell.colSpan === "number"
+        ? cell.colSpan
+        : Number.parseInt(cell.getAttribute("colspan") ?? "1", 10);
+    if (Number.isFinite(cs) && cs > 1) return true;
+    const rs =
+      typeof cell.rowSpan === "number"
+        ? cell.rowSpan
+        : Number.parseInt(cell.getAttribute("rowspan") ?? "1", 10);
+    return Number.isFinite(rs) && rs > 1;
+  };
+
+  const clearBalancedTableState = (table: WebElement) => {
+    if (table.hasAttribute(TS_TABLE_LAYOUT_ATTR)) {
+      table.removeAttribute(TS_TABLE_LAYOUT_ATTR);
+    }
+    table.style.removeProperty("--ts-table-w");
+    for (let col = 1; col <= MAX_BALANCED_TABLE_COLS; col += 1) {
+      table.style.removeProperty(`--ts-c${col}`);
+    }
+  };
+
+  const stripBalancedTables = () => {
+    for (const table of Array.from(doc.querySelectorAll(`[${TS_TABLE_LAYOUT_ATTR}]`))) {
+      clearBalancedTableState(table);
+    }
+  };
+
+  const collectDirectTableRows = (
+    table: WebElement,
+  ): { headerTr: WebElement | null; bodyTrs: WebElement[] } => {
+    let headerTr: WebElement | null = null;
+    const bodyTrs: WebElement[] = [];
+    const sections = table.children;
+    for (let i = 0; i < sections.length; i += 1) {
+      const sec = sections[i];
+      if (!sec) continue;
+      const tag = sec.tagName?.toUpperCase() ?? "";
+      if (tag === "THEAD") {
+        const rows = sec.children;
+        for (let r = 0; r < rows.length; r += 1) {
+          const row = rows[r];
+          if (row && row.tagName?.toUpperCase() === "TR") {
+            if (!headerTr) headerTr = row;
+            else if (bodyTrs.length < MAX_SAMPLED_TABLE_ROWS) bodyTrs.push(row);
+          }
+        }
+      } else if (tag === "TBODY" || tag === "TFOOT") {
+        const rows = sec.children;
+        for (let r = 0; r < rows.length && bodyTrs.length < MAX_SAMPLED_TABLE_ROWS; r += 1) {
+          const row = rows[r];
+          if (row && row.tagName?.toUpperCase() === "TR") {
+            bodyTrs.push(row);
+          }
+        }
+      } else if (tag === "TR") {
+        const firstCell = sec.firstElementChild;
+        if (!headerTr && firstCell?.tagName?.toUpperCase() === "TH") {
+          headerTr = sec;
+        } else if (bodyTrs.length < MAX_SAMPLED_TABLE_ROWS) {
+          bodyTrs.push(sec);
+        }
+      }
+    }
+    return { headerTr, bodyTrs };
+  };
+
+  const extractRowCells = (tr: WebElement): string[] | null => {
+    const out: string[] = [];
+    const children = tr.children;
+    for (let i = 0; i < children.length; i += 1) {
+      const cell = children[i];
+      if (!cell) continue;
+      const tag = cell.tagName?.toUpperCase();
+      if (tag !== "TH" && tag !== "TD") continue;
+      if (hasCellSpan(cell)) return null;
+      out.push(extractTableCellText(cell));
+    }
+    return out;
+  };
+
+  const measureTableContainerContext = (
+    table: WebElement,
+    colCount: number,
+  ): { availableWidthPx: number; canScrollX: boolean; baseFontSizePx: number } => {
+    let availableWidthPx = 0;
+    let canScrollX = false;
+    let cur = table.parentElement;
+    for (let depth = 0; cur && cur !== doc.body && depth < 4; depth += 1) {
+      const cw = cur.clientWidth;
+      if (availableWidthPx === 0 && cw >= 240) {
+        availableWidthPx = cw;
+      }
+      if (colCount >= 4 && !canScrollX) {
+        try {
+          const ox = getComputedStyle(cur).getPropertyValue("overflow-x").trim();
+          if (ox === "auto" || ox === "scroll") {
+            canScrollX = true;
+          }
+        } catch {
+          // Ignore transient style read error.
+        }
+      }
+      if (cur.matches(".enrm-text")) break;
+      cur = cur.parentElement;
+    }
+    if (availableWidthPx === 0) {
+      availableWidthPx = table.clientWidth >= 240 ? table.clientWidth : 760;
+    }
+    const baseFontSizePx = Math.max(11, Math.min(24, readHostAppearance().contentFontSize * 0.92));
+    return { availableWidthPx, canScrollX, baseFontSizePx };
+  };
+
+  const balanceMarkdownTable = (table: WebElement) => {
+    if (table.isConnected === false) return;
+    if (table.parentElement?.closest("table")) return;
+    if (!table.closest(MARKDOWN_TABLE_SCOPE_SEL)) return;
+
+    const { headerTr, bodyTrs } = collectDirectTableRows(table);
+    if (!headerTr && bodyTrs.length === 0) return;
+
+    const headerCells = headerTr ? extractRowCells(headerTr) : [];
+    if (headerCells === null) {
+      clearBalancedTableState(table);
+      tableSigCache.set(table, "skip:span");
+      return;
+    }
+
+    const bodyRows: string[][] = [];
+    let colCount = headerCells.length;
+    let checksum = headerCells.length * 31;
+    for (let i = 0; i < headerCells.length; i += 1) {
+      const txt = headerCells[i]!;
+      checksum = (checksum * 33 + txt.length) & 0x7fffffff;
+    }
+
+    for (let r = 0; r < bodyTrs.length; r += 1) {
+      const cells = extractRowCells(bodyTrs[r]!);
+      if (cells === null) {
+        clearBalancedTableState(table);
+        tableSigCache.set(table, "skip:span");
+        return;
+      }
+      if (cells.length > colCount) colCount = cells.length;
+      for (let c = 0; c < cells.length; c += 1) {
+        const txt = cells[c]!;
+        const len = txt.length;
+        const headCode = len > 0 ? txt.charCodeAt(0) : 0;
+        const tailCode = len > 1 ? txt.charCodeAt(len - 1) : 0;
+        checksum = (checksum * 31 + len * 7 + headCode + tailCode) & 0x7fffffff;
+      }
+      bodyRows.push(cells);
+    }
+
+    if (colCount < 2 || colCount > MAX_BALANCED_TABLE_COLS) {
+      clearBalancedTableState(table);
+      tableSigCache.set(table, `skip:cols:${colCount}`);
+      return;
+    }
+
+    const { availableWidthPx, canScrollX, baseFontSizePx } = measureTableContainerContext(
+      table,
+      colCount,
+    );
+    const widthBucket = Math.round(availableWidthPx / 48);
+    const sig = `${colCount}:${bodyRows.length}:${widthBucket}:${canScrollX ? 1 : 0}:${Math.round(baseFontSizePx)}:${checksum}`;
+    if (tableSigCache.get(table) === sig && table.hasAttribute(TS_TABLE_LAYOUT_ATTR)) {
+      return;
+    }
+
+    const layout = computeBalancedTableLayout({
+      headerCells,
+      bodyRows,
+      availableWidthPx,
+      canScrollX,
+      baseFontSizePx,
+    });
+    if (!layout) {
+      clearBalancedTableState(table);
+      tableSigCache.set(table, sig);
+      return;
+    }
+
+    for (let col = 1; col <= MAX_BALANCED_TABLE_COLS; col += 1) {
+      const prop = `--ts-c${col}`;
+      const val = layout.colWidths[col - 1];
+      if (val) {
+        if (table.style.getPropertyValue(prop) !== val) {
+          table.style.setProperty(prop, val);
+        }
+      } else if (table.style.getPropertyValue(prop)) {
+        table.style.removeProperty(prop);
+      }
+    }
+    if (layout.mode === "scroll" && layout.tableWidthPx) {
+      const tw = `${layout.tableWidthPx}px`;
+      if (table.style.getPropertyValue("--ts-table-w") !== tw) {
+        table.style.setProperty("--ts-table-w", tw);
+      }
+    } else if (table.style.getPropertyValue("--ts-table-w")) {
+      table.style.removeProperty("--ts-table-w");
+    }
+
+    setAttrIfDiff(table, TS_TABLE_LAYOUT_ATTR, layout.mode);
+    tableSigCache.set(table, sig);
+  };
+
+  const flushTableBatch = (queue: Set<WebElement>) => {
+    if (disposed || queue.size === 0) {
+      queue.clear();
+      return;
+    }
+    const batch = Array.from(queue);
+    queue.clear();
+    for (let i = 0; i < batch.length; i += 1) {
+      const table = batch[i];
+      if (!table || table.isConnected === false) continue;
+      const deck = table.closest(DECK_SEL);
+      if (deck && isHiddenDeck(deck)) {
+        dirtyTableDecks.add(deck);
+        continue;
+      }
+      try {
+        balanceMarkdownTable(table);
+      } catch {
+        // Never break host chat rendering on transient streaming table DOM mismatch.
+      }
+    }
+  };
+
+  const scheduleTableFlush = () => {
+    if (disposed || tableFlushTimer !== null) return;
+    tableFlushTimer = scheduleTimeout(() => {
+      tableFlushTimer = null;
+      flushTableBatch(pendingTables);
+    }, TABLE_DEBOUNCE_MS);
+  };
+
+  const scheduleTableSettle = () => {
+    if (disposed) return;
+    cancelTrackedTimeout(tableSettleTimer);
+    tableSettleTimer = scheduleTimeout(() => {
+      tableSettleTimer = null;
+      flushTableBatch(settleTables);
+    }, TABLE_SETTLE_MS);
+  };
+
+  const enqueueMarkdownTable = (table: WebElement, needsSettle: boolean) => {
+    if (disposed || table.isConnected === false) return;
+    const deck = table.closest(DECK_SEL);
+    if (deck && isHiddenDeck(deck)) {
+      dirtyTableDecks.add(deck);
+      return;
+    }
+    if (pendingTables.size < MAX_PENDING_TABLES) {
+      pendingTables.add(table);
+      scheduleTableFlush();
+    }
+    if (needsSettle && settleTables.size < MAX_PENDING_TABLES) {
+      settleTables.add(table);
+      scheduleTableSettle();
+    }
+  };
+
+  const queueMarkdownTablesInRoots = (roots: readonly WebElement[], needsSettle: boolean) => {
+    if (disposed || roots.length === 0) return;
+    let queued = 0;
+    for (let r = 0; r < roots.length && queued < MAX_SCAN_TABLES_PER_PASS; r += 1) {
+      const root = roots[r];
+      if (!root || root.isConnected === false) continue;
+      if (root.tagName?.toUpperCase() === "TABLE") {
+        enqueueMarkdownTable(root, needsSettle);
+        queued += 1;
+        continue;
+      }
+      if (!root.firstElementChild) continue;
+      const tables =
+        root === doc.body
+          ? doc.querySelectorAll(MARKDOWN_TABLE_SEL)
+          : root.matches(MARKDOWN_TABLE_SCOPE_SEL) || root.closest(MARKDOWN_TABLE_SCOPE_SEL)
+            ? root.querySelectorAll("table")
+            : root.querySelectorAll(MARKDOWN_TABLE_SEL);
+      for (let i = 0; i < tables.length && queued < MAX_SCAN_TABLES_PER_PASS; i += 1) {
+        const tbl = tables[i];
+        if (!tbl) continue;
+        enqueueMarkdownTable(tbl, needsSettle);
+        queued += 1;
+      }
+    }
+  };
+
   const syncDomObserver = () => {
     if (disposed || !domObserver || domObserverAttached) return;
     // Keep characterData: false on document.body so Chromium never allocates MutationRecords
@@ -4707,6 +5083,12 @@ export function installThemeChromeEngine(
             decorateProjectTriggers(roots);
             decoratePopovers(roots);
           }
+          queueMarkdownTablesInRoots(roots, false);
+          const visibleDecks = doc.querySelectorAll(DECK_SEL);
+          for (let i = 0; i < visibleDecks.length; i += 1) {
+            const deck = visibleDecks[i];
+            if (deck && !isHiddenDeck(deck)) balancedTableDecks.add(deck);
+          }
         } catch {
           // Never break host UI rendering on transient startup DOM mismatch.
         }
@@ -4744,7 +5126,7 @@ export function installThemeChromeEngine(
           if (
             allowRetry &&
             !doc.querySelector(
-              '[data-testid="sidebar-footer"], [data-testid="workspace-header-title"], [data-testid="open-project-submit"]',
+              '[data-testid="sidebar-footer"], [data-testid="workspace-header-title"]',
             )
           ) {
             initZhRetryTimer = scheduleTimeout(() => {
@@ -5019,6 +5401,7 @@ export function installThemeChromeEngine(
           if (config.hideHeaderGitButton) {
             tagHeaderGitWrappers(windowRoots);
           }
+          queueMarkdownTablesInRoots(windowRoots, false);
         }
         markVisibleDecksTagged(added);
         if (config.zhUiPatch && config.locale === "zh") {
@@ -5060,15 +5443,81 @@ export function installThemeChromeEngine(
     typeof MutationObserver === "function"
       ? new MutationObserver((records) => {
           if (disposed) return;
-          if (
-            !config.uiSurfaceSkin &&
-            !config.enhancedPickers &&
-            config.windowStyle === "paseo" &&
-            !config.minimalSidebarFooter &&
-            !config.hideSchedulesNav &&
-            !config.hideHeaderGitButton &&
-            !(config.zhUiPatch && config.locale === "zh")
-          ) {
+          const trackTableRecord = (rec: WebMutationRecord, targetEl: WebElement): boolean => {
+            if (rec.type === "attributes") {
+              const targetTid = targetEl.getAttribute("data-testid");
+              if (targetTid && targetTid.startsWith("workspace-deck-entry-")) {
+                if (!isHiddenDeck(targetEl)) {
+                  if (dirtyTableDecks.has(targetEl) || !balancedTableDecks.has(targetEl)) {
+                    dirtyTableDecks.delete(targetEl);
+                    balancedTableDecks.add(targetEl);
+                    queueMarkdownTablesInRoots([targetEl], false);
+                  }
+                }
+              }
+              return false;
+            }
+            if (rec.addedNodes.length === 0) return false;
+            const tTag = targetEl.tagName?.toUpperCase() ?? "";
+            if (TABLE_STRUCT_TAGS.has(tTag)) {
+              const tbl = tTag === "TABLE" ? targetEl : targetEl.closest("table");
+              if (tbl && tbl.closest(MARKDOWN_TABLE_SCOPE_SEL)) {
+                enqueueMarkdownTable(tbl, true);
+                return true;
+              }
+              return false;
+            }
+            if (targetEl.closest(STREAM_PROSE_SEL)) {
+              for (let i = 0; i < rec.addedNodes.length; i += 1) {
+                const node = rec.addedNodes[i] as { nodeType?: number } | null;
+                if (node?.nodeType !== 1) continue;
+                const el = node as unknown as WebElement;
+                const elTag = el.tagName?.toUpperCase() ?? "";
+                if (elTag === "TABLE") {
+                  enqueueMarkdownTable(el, true);
+                } else if (
+                  el.firstElementChild !== null &&
+                  (elTag === "DIV" || elTag === "SECTION")
+                ) {
+                  const firstTag = el.firstElementChild.tagName?.toUpperCase() ?? "";
+                  if (firstTag === "TABLE") {
+                    enqueueMarkdownTable(el.firstElementChild, true);
+                  } else if (el.querySelector("table")) {
+                    queueMarkdownTablesInRoots([el], true);
+                  }
+                }
+              }
+              return true;
+            }
+            return false;
+          };
+
+          const chromeDomActive = Boolean(
+            config.uiSurfaceSkin ||
+              config.enhancedPickers ||
+              config.windowStyle !== "paseo" ||
+              config.minimalSidebarFooter ||
+              config.hideSchedulesNav ||
+              config.hideHeaderGitButton ||
+              (config.zhUiPatch && config.locale === "zh"),
+          );
+          if (!chromeDomActive) {
+            for (const rec of records) {
+              const t = rec.target as { nodeType?: number; parentElement?: WebElement | null } | null;
+              const targetEl = t?.nodeType === 1 ? (t as unknown as WebElement) : t?.parentElement ?? null;
+              if (!targetEl) continue;
+              if (trackTableRecord(rec, targetEl)) continue;
+              if (rec.type === "childList" && rec.addedNodes.length > 0) {
+                for (let i = 0; i < rec.addedNodes.length; i += 1) {
+                  const node = rec.addedNodes[i] as { nodeType?: number } | null;
+                  if (node?.nodeType !== 1) continue;
+                  const el = node as unknown as WebElement;
+                  if (el.firstElementChild !== null && el.querySelector("table")) {
+                    queueMarkdownTablesInRoots([el], false);
+                  }
+                }
+              }
+            }
             return;
           }
           let hasSettingsContext: boolean | null = null;
@@ -5170,10 +5619,17 @@ export function installThemeChromeEngine(
               // RetainedPanel deck visibility toggle (`workspace-deck-entry-*`)
               const targetTid = targetEl.getAttribute("data-testid");
               if (targetTid && targetTid.startsWith("workspace-deck-entry-")) {
-                if (!isHiddenDeck(targetEl) && !taggedVisibleDecks.has(targetEl)) {
-                  liveWorkspaceDecks.delete(targetEl);
-                  pendingRoots.add(targetEl);
-                  queuedAny = true;
+                if (!isHiddenDeck(targetEl)) {
+                  if (!taggedVisibleDecks.has(targetEl)) {
+                    liveWorkspaceDecks.delete(targetEl);
+                    pendingRoots.add(targetEl);
+                    queuedAny = true;
+                  }
+                  if (dirtyTableDecks.has(targetEl) || !balancedTableDecks.has(targetEl)) {
+                    dirtyTableDecks.delete(targetEl);
+                    balancedTableDecks.add(targetEl);
+                    queueMarkdownTablesInRoots([targetEl], false);
+                  }
                 }
                 continue;
               }
@@ -5256,6 +5712,7 @@ export function installThemeChromeEngine(
 
             // --- CHILDLIST PATH: Record-level high-frequency noise short-circuits ---
             if (targetEl.closest(OBSERVER_TARGET_IGNORE_SEL)) continue;
+            if (trackTableRecord(rec, targetEl)) continue;
             if (targetEl.closest(STREAM_PROSE_SEL)) continue;
 
             // High-frequency composer pill track (1s elapsed time, tok/s, token count ticks)
@@ -5287,7 +5744,7 @@ export function installThemeChromeEngine(
             // High-frequency leaf timer/status ticks inside left sidebar (`00:49` -> `00:50`, Cindy/native rows)
             if (
               targetEl.closest(
-                `[${TS_WIN_ATTR}="left"], [data-testid="sidebar-project-workspace-list-scroll"], [data-testid="sidebar-status-list-scroll"]`,
+                `[${TS_WIN_ATTR}="left"], [data-testid="sidebar-project-workspace-list-scroll"], [data-testid="sidebar-status-list-scroll"], [data-testid="sidebar-archived-group"]`,
               )
             ) {
               if (
@@ -5384,15 +5841,23 @@ export function installThemeChromeEngine(
             // Skip work inside hidden RetainedPanel background workspaces; mark dirty so reveal tags them once.
             const enclosingDeck = targetEl.closest(DECK_SEL);
             if (enclosingDeck && isHiddenDeck(enclosingDeck)) {
+              let markedChrome = false;
+              let markedTable = dirtyTableDecks.has(enclosingDeck);
               for (let i = 0; i < rec.addedNodes.length; i += 1) {
                 const node = rec.addedNodes[i] as { nodeType?: number } | null;
                 if (node?.nodeType === 1) {
                   const el = node as unknown as WebElement;
-                  if (!el.closest(OBSERVER_IGNORE_SEL) && !isStreamOrHistoryNoise(el)) {
+                  if (el.closest(OBSERVER_IGNORE_SEL)) continue;
+                  if (!markedTable && (el.tagName?.toUpperCase() === "TABLE" || (el.firstElementChild !== null && Boolean(el.querySelector("table"))))) {
+                    dirtyTableDecks.add(enclosingDeck);
+                    markedTable = true;
+                  }
+                  if (!markedChrome && !isStreamOrHistoryNoise(el)) {
                     taggedVisibleDecks.delete(enclosingDeck);
                     liveWorkspaceDecks.delete(enclosingDeck);
-                    break;
+                    markedChrome = true;
                   }
+                  if (markedChrome && markedTable) break;
                 }
               }
               continue;
@@ -5435,6 +5900,13 @@ export function installThemeChromeEngine(
                   const inMessage = Boolean(
                     el.closest('[data-testid="user-message"], [data-testid="assistant-message"]'),
                   );
+                  if (
+                    el.firstElementChild !== null &&
+                    !el.closest('[data-testid="user-message"], [data-testid="terminal-surface"]') &&
+                    el.querySelector("table")
+                  ) {
+                    queueMarkdownTablesInRoots([el], false);
+                  }
                   if (!inMessage) {
                     const isWorking = el.matches('[data-testid="turn-working-indicator"]');
                     if (config.uiSurfaceSkin && !isWorking) {
@@ -5628,6 +6100,10 @@ export function installThemeChromeEngine(
       zhFlushTimer = null;
       cancelTrackedTimeout(zhPruneTimer);
       zhPruneTimer = null;
+      cancelTrackedTimeout(tableFlushTimer);
+      tableFlushTimer = null;
+      cancelTrackedTimeout(tableSettleTimer);
+      tableSettleTimer = null;
       cancelCssGuardFrame(CHROME_SURFACE_STYLE_ID);
       cancelCssGuardFrame(CHROME_PICKER_STYLE_ID);
       for (const id of trackedTimers) clearTimeout(id);
@@ -5639,6 +6115,8 @@ export function installThemeChromeEngine(
     });
     pendingRoots.clear();
     pendingZhRoots.clear();
+    pendingTables.clear();
+    settleTables.clear();
     pendingComposerTargets.clear();
     pendingPillTargets.clear();
     pendingDepthTargets.clear();
@@ -5698,6 +6176,7 @@ export function installThemeChromeEngine(
     });
     safeCleanup(() => {
       stripStampedTitles();
+      stripBalancedTables();
       stripAttributes([
         ...SURFACE_TS_ATTRS,
         ...PICKER_TS_ATTRS,

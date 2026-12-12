@@ -1,4 +1,9 @@
-import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
+import type { PluginAgentSnapshot, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
+import {
+  useAgent,
+  useWorkspace,
+  type PluginComposerPillPopoverProps,
+} from "@getpaseo/plugin/client";
 import { copyText, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
@@ -14,6 +19,7 @@ import {
   makeCompletedRingSvg,
   makeFailedRingSvg,
   makeProgressRingSvg,
+  makeWaitingRingSvg,
 } from "./icons";
 import {
   computeStepStats,
@@ -55,6 +61,31 @@ interface UnifiedRow {
 }
 
 const NOOP_UNSUBSCRIBE = () => {};
+
+function selectLiveAgentWaiting(a: PluginAgentSnapshot): {
+  isActive: boolean;
+  waitingCount: number;
+} {
+  const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
+  const waitingOn =
+    typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn > 0
+      ? Math.floor(rawWaitingOn)
+      : 0;
+  const bg = a.backgroundWork as { count?: unknown; runningCount?: unknown } | undefined;
+  const rawBg = bg?.runningCount ?? bg?.count;
+  const bgCount =
+    typeof rawBg === "number" && Number.isFinite(rawBg) && rawBg > 0
+      ? Math.floor(rawBg)
+      : 0;
+  return {
+    isActive: a.status === "running" || a.status === "initializing",
+    waitingCount: Math.max(waitingOn, bgCount),
+  };
+}
+
+function selectWorkspaceIndicator(w: PluginWorkspaceSnapshot) {
+  return w.indicator;
+}
 
 // Shared lightweight 1s ticker used strictly by tiny elapsed-time leaf components inside an
 // open + running popover. Automatically stops when no running leaves are mounted or window is hidden.
@@ -269,7 +300,7 @@ export function createProgressPopover({
   openSettings,
 }: ProgressPopoverDeps) {
   return function ProgressPopover(props: PluginComposerPillPopoverProps) {
-    const { theme, layout, close, agentId } = props;
+    const { theme, layout, close, agentId, workspaceId } = props;
     const toast = useToast();
 
     useEffect(() => {
@@ -300,7 +331,23 @@ export function createProgressPopover({
     const copy = useMemo(() => getCopy(locale), [locale, settings.language]);
     const palette = useMemo(() => getProgressPalette(theme), [theme]);
 
-    const isRunning = snapshot?.isRunning ?? false;
+    const liveAgent = useAgent(agentId, selectLiveAgentWaiting);
+    const workspaceIndicator = useWorkspace(workspaceId, selectWorkspaceIndicator);
+
+    const isRunning = snapshot ? snapshot.isRunning : (liveAgent?.isActive ?? false);
+    const directWaitingCount = Math.max(
+      snapshot?.waitingCount ?? 0,
+      liveAgent?.waitingCount ?? 0,
+    );
+    const fallbackWorkspaceWaiting =
+      !isRunning &&
+      directWaitingCount === 0 &&
+      workspaceIndicator === "waiting" &&
+      store.getWorkspaceAgentCount(workspaceId) <= 1
+        ? 1
+        : 0;
+    const waitingCount = Math.max(directWaitingCount, fallbackWorkspaceWaiting);
+    const isWaitingBackground = !isRunning && waitingCount > 0;
     const hasExplicitSteps = (snapshot?.steps.length ?? 0) > 0;
     const isTurnFailed =
       snapshot?.agentStatus === "error" || snapshot?.lastTurnOutcome === "failed";
@@ -381,6 +428,13 @@ export function createProgressPopover({
           bg: palette.accentSoft,
         };
       }
+      if (isWaitingBackground) {
+        return {
+          label: copy.statusWaitingBackground(waitingCount),
+          color: palette.warning,
+          bg: palette.warningSoft,
+        };
+      }
       if (stats.failed > 0 || isTurnFailed) {
         return {
           label: copy.statusFailed,
@@ -400,7 +454,18 @@ export function createProgressPopover({
         color: theme.colors.foregroundMuted,
         bg: theme.colors.surface2,
       };
-    }, [isRunning, stats.failed, stats.allDone, rows.length, isTurnFailed, copy, palette, theme]);
+    }, [
+      isRunning,
+      isWaitingBackground,
+      waitingCount,
+      stats.failed,
+      stats.allDone,
+      rows.length,
+      isTurnFailed,
+      copy,
+      palette,
+      theme,
+    ]);
 
     const heroSubtitle = useMemo(() => {
       if (stats.currentStep) {
@@ -408,6 +473,9 @@ export function createProgressPopover({
       }
       if (stats.failedStep) {
         return stats.failedStep.title;
+      }
+      if (isWaitingBackground) {
+        return copy.waitingBackgroundSubtitle(waitingCount);
       }
       if (stats.allSkipped && !isRunning) {
         return copy.milestoneAllSkipped(stats.total);
@@ -421,9 +489,12 @@ export function createProgressPopover({
         return rows[rows.length - 1].title;
       }
       return copy.liveActivityEmpty;
-    }, [stats, isRunning, hasExplicitSteps, rows, copy]);
+    }, [stats, isRunning, isWaitingBackground, waitingCount, hasExplicitSteps, rows, copy]);
 
     const headerIcon = useMemo(() => {
+      if (isWaitingBackground) {
+        return makeWaitingRingSvg(palette.warning);
+      }
       if (stats.failed > 0 || isTurnFailed) {
         return makeFailedRingSvg(palette.danger);
       }
@@ -434,7 +505,17 @@ export function createProgressPopover({
         hasExplicitSteps ? stats.percent : isRunning ? 35 : stats.percent,
         isRunning ? palette.accent : theme.colors.foregroundMuted,
       );
-    }, [stats.failed, stats.allDone, stats.percent, hasExplicitSteps, isRunning, isTurnFailed, palette, theme]);
+    }, [
+      isWaitingBackground,
+      stats.failed,
+      stats.allDone,
+      stats.percent,
+      hasExplicitSteps,
+      isRunning,
+      isTurnFailed,
+      palette,
+      theme,
+    ]);
 
     const activeRowStartedAtMs = useMemo(() => {
       if (!snapshot || !isRunning) return null;
@@ -510,9 +591,11 @@ export function createProgressPopover({
         : snapshot?.currentPhase === "thinking"
           ? copy.thinkingShort
           : copy.workingShort
-      : hasExplicitSteps
-        ? copy.modePlanShort
-        : copy.modeAutoShort;
+      : isWaitingBackground
+        ? copy.waitingBackgroundPill(waitingCount)
+        : hasExplicitSteps
+          ? copy.modePlanShort
+          : copy.modeAutoShort;
 
     return (
       <View
@@ -600,7 +683,7 @@ export function createProgressPopover({
                 label={statusTone.label}
                 color={statusTone.color}
                 backgroundColor={statusTone.bg}
-                dot={isRunning}
+                dot={isRunning || isWaitingBackground}
                 fontSize={10}
               />
             </View>
@@ -907,7 +990,9 @@ export function createProgressPopover({
             ) : (
               <View style={{ paddingVertical: 18, alignItems: "center" }}>
                 <Text style={{ fontSize: 11.5, color: theme.colors.foregroundMuted }}>
-                  {copy.liveActivityEmpty}
+                  {isWaitingBackground
+                    ? copy.waitingBackgroundSubtitle(waitingCount)
+                    : copy.liveActivityEmpty}
                 </Text>
               </View>
             )}

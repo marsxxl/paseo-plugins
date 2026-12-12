@@ -199,13 +199,14 @@ export default function contribute(client: PluginClientContext) {
     const locale = resolveLocale(settings.language, client.i18n.locale);
     const strings = getStrings(locale);
 
+    const hiddenPresetSet = new Set(settings.hiddenPresetIds);
     const pinnedIds = new Set<string>([
       ...settings.favoriteThemeIds,
       ...settings.customThemes.map((t) => t.id),
     ]);
     const quickThemes = [
       ...settings.customThemes,
-      ...CURATED_PRESETS.filter((p) => pinnedIds.has(p.id)),
+      ...CURATED_PRESETS.filter((p) => !hiddenPresetSet.has(p.id) && pinnedIds.has(p.id)),
     ];
 
     const sig = `${locale}|${quickThemes.map((t) => `${t.id}:${t.name}`).join(",")}`;
@@ -309,7 +310,7 @@ export default function contribute(client: PluginClientContext) {
         openScreen({ screenId: STUDIO_SCREEN_ID });
         return;
       }
-      const matched = matchThemeByQuery(trimmed, settings.customThemes);
+      const matched = matchThemeByQuery(trimmed, settings.customThemes, settings.hiddenPresetIds);
       if (!matched) {
         getToast()?.show(strings.toastSlashNotFound(trimmed), {
           variant: "info",

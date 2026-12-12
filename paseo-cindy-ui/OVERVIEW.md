@@ -5,13 +5,13 @@ Brings Cindy's minimal dual-state sidebar and unified model & reasoning-effort p
 ## Features
 
 ### 1. Cindy Minimal Sidebar
-- **Project folders + Running pinned on top**: Collapsible project folders (default) with quick `+` new-workspace triggers, one-click Collapse All / Expand All folders, a Pinned section, and an optional flat status list mode.
-- **Full conversation context menu**: Right-click any conversation row on desktop (or long-press on touch, or hover for quick Archive / More buttons) to **Pin / Unpin**, **Rename** (with reset to default), **Copy title / directory path**, **Archive** (with active-workspace redirect and safety confirm for running tasks), or **Delete permanently** (with inline confirmation, cross-host guard, and authoritative server-side session cleanup).
+- **Project folders + Running pinned on top**: Collapsible project folders (default) with official Paseo project icons, quick `+` new-workspace triggers, one-click Collapse All / Expand All folders, a Pinned section, and an optional flat status list mode.
+- **Full conversation context menu**: Right-click any conversation row on desktop (or long-press on touch, or hover for quick Archive / More buttons) to **Pin / Unpin**, **Rename** (with reset to default), **Copy title / directory path**, **Archive** (with active-workspace redirect and safety confirm for running/waiting tasks), or **Delete permanently** (with inline confirmation, cross-host guard, and authoritative server-side session cleanup).
 - **On-demand Archived section**: Collapsible **Archived** section at the bottom of the sidebar (collapsed by default with zero background fetches or polling). Expands on click to load recent archived conversations lazily with bounded paging, progressive rendering, search filtering, hover quick-delete, and right-click actions (**Restore**, **Copy title / path**, **Delete permanently**).
-- **Native History right-click actions (desktop/web)**: A single delegated `contextmenu` listener matches Paseo's `agent-row-${serverId}-${agentId}` attribute strictly against known host IDs (zero `MutationObserver`, zero title guessing), enabling right-click **Restore** and **Delete permanently** (with inline confirmation and authoritative server-side archived check) directly on archived rows in Paseo's built-in **History** screen. Gracefully degrades to a no-op if a future Paseo release changes that `data-testid`.
-- **Dual-state engine marks**: Monochrome icons at rest (Claude Code pixel face, Codex flower + `>_`, Pi `π`, Antigravity, Gemini, OpenAI) that shift to Thinking Orange (`#EA6B17`) with a compositor-only breathing pulse while running (automatically paused when the window is hidden).
+- **Dual-state engine marks & Waiting status**: Monochrome icons at rest (Claude Code pixel face, Codex flower + `>_`, OpenCode block `O`, Pi `π`, Antigravity, Gemini, OpenAI) that shift to Thinking Orange (`#EA6B17`) with a low-frequency stepped breathing pulse while running (automatically paused when the window is hidden), plus a calm static **Waiting** indicator for workspaces waiting on background tasks or subagents.
 - **Remote host signal arc**: Marks workspaces hosted on secondary/remote Paseo hosts with an overflowing top-right signal wave on the existing engine icon without stacking extra icons.
-- **Clean typography & timing**: Elevated selected card row, compact `Model · Effort` subtitle on running and active rows, live `MM:SS` timer on running tasks (paused automatically when no task is running), 6px semantic status dots (`#19D2C1` needs input, `#2AAE5B` done, `#D91F37` error), and inline search.
+- **Clean typography & timing**: Elevated selected card row, compact `Model · Effort` subtitle on running, waiting, and active rows, live `MM:SS` timer on running tasks (paused automatically when no task is running), 6px semantic status dots (`#19D2C1` needs input, `#2AAE5B` done, `#D91F37` error), and inline search.
+- **One-click sidebar toggle**: Switch between Cindy Minimal Sidebar and Paseo's default sidebar via Settings > Plugins > Cindy UI, Command Center, `/cindy sidebar`, or `Mod+Shift+S` (customizable under Settings > Shortcuts).
 
 ### 2. Cindy Unified Model & Effort Picker
 - **Composer pill trigger**: Displays the active provider brand mark, compact model name, and short reasoning-effort tier above active agent composers.
@@ -22,8 +22,8 @@ Brings Cindy's minimal dual-state sidebar and unified model & reasoning-effort p
 
 ## Setup
 
-Requires Paseo 0.19.0 or newer.
-- Enable the Cindy sidebar under **Settings > Sidebar > Cindy Minimal Sidebar** (switch back anytime).
+Requires Paseo 0.21.0 or newer.
+- Toggle the Cindy sidebar anytime via **Settings > Plugins > Cindy UI**, **Settings > Sidebar**, Command Center, `/cindy sidebar`, or `Mod+Shift+S`.
 - Configure model picker behavior, native button visibility, sidebar grouping, and language under **Settings > Plugins > Cindy UI**.
 
 ## Privacy, Safety & Resource Notes

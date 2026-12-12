@@ -98,6 +98,8 @@ function StudioScreenBody({
   const [ioExportTarget, setIoExportTarget] = useState<ThemeLike | null>(null);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState("");
+  // Restore Removed Presets Modal state
+  const [restoreOpen, setRestoreOpen] = useState(false);
 
   useEffect(() => {
     if (params?.tab === "gallery" || params?.tab === "editor" || params?.tab === "polish") {
@@ -716,6 +718,77 @@ function StudioScreenBody({
     });
   };
 
+  const handleDeletePreset = (id: string) => {
+    if (!CURATED_PRESETS.some((p) => p.id === id)) return;
+    const wasActive =
+      canControlHostAppearance && readHostAppearance().pluginThemeId === themeCatalogId(id);
+    void persistSettings(
+      (prev) => {
+        const cleaned = prev.hiddenPresetIds.filter((h) =>
+          CURATED_PRESETS.some((p) => p.id === h),
+        );
+        return {
+          ...prev,
+          hiddenPresetIds: cleaned.includes(id) ? cleaned : [...cleaned, id],
+          favoriteThemeIds: prev.favoriteThemeIds.filter((f) => f !== id),
+        };
+      },
+      true,
+    ).then((ok) => {
+      if (ok) {
+        invalidateCachedThemeVars(themeCatalogId(id));
+        toast.show(strings.toastPresetDeleted, { variant: "info", durationMs: 2200 });
+        if (wasActive) {
+          void drainPendingSaves().then(() => {
+            applyBuiltinAppTheme("auto");
+          });
+        }
+      }
+    });
+  };
+
+  const handleRestorePreset = (id: string) => {
+    void persistSettings(
+      (prev) => ({
+        ...prev,
+        hiddenPresetIds: prev.hiddenPresetIds.filter(
+          (h) => h !== id && CURATED_PRESETS.some((p) => p.id === h),
+        ),
+      }),
+      true,
+    ).then((ok) => {
+      if (ok) {
+        toast.show(strings.toastPresetRestored, { variant: "success", durationMs: 1800 });
+      }
+    });
+  };
+
+  const handleRestoreAllPresets = () => {
+    void persistSettings(
+      (prev) => ({
+        ...prev,
+        hiddenPresetIds: [],
+      }),
+      true,
+    ).then((ok) => {
+      if (ok) {
+        setRestoreOpen(false);
+        toast.show(strings.toastPresetsRestoredAll, { variant: "success", durationMs: 2000 });
+      }
+    });
+  };
+
+  const hiddenPresets = useMemo(() => {
+    const hiddenSet = new Set(currentValues.hiddenPresetIds);
+    return CURATED_PRESETS.filter((p) => hiddenSet.has(p.id));
+  }, [currentValues.hiddenPresetIds]);
+
+  useEffect(() => {
+    if (restoreOpen && hiddenPresets.length === 0) {
+      setRestoreOpen(false);
+    }
+  }, [restoreOpen, hiddenPresets.length]);
+
   const handleToggleFavorite = (id: string) => {
     void persistSettings((prev) => {
       const exists = prev.favoriteThemeIds.includes(id);
@@ -1015,6 +1088,7 @@ function StudioScreenBody({
             compact={layout.compact}
             hostAppearance={hostAppearance}
             customThemes={currentValues.customThemes}
+            hiddenPresetIds={currentValues.hiddenPresetIds}
             favoriteIds={currentValues.favoriteThemeIds}
             onApplyPluginTheme={handleApplyPluginTheme}
             onApplyBuiltinTheme={handleApplyBuiltinTheme}
@@ -1025,6 +1099,8 @@ function StudioScreenBody({
               setTab("editor");
             }}
             onDeleteCustomTheme={handleDeleteCustom}
+            onDeletePresetTheme={handleDeletePreset}
+            onOpenRestorePresets={() => setRestoreOpen(true)}
             onToggleFavorite={handleToggleFavorite}
             onOpenImportExport={(item) => {
               setIoExportTarget(item ?? null);
@@ -1198,6 +1274,157 @@ function StudioScreenBody({
                   {strings.modalImportBtn}
                 </Text>
               </Pressable>
+            </View>
+          </View>
+        </Modal.Content>
+      </Modal>
+
+      {/* Restore Removed Presets Modal */}
+      <Modal
+        title={strings.restoreModalTitle}
+        icon={<Icon name="RotateCcw" size={16} color={c.accent} />}
+        open={restoreOpen}
+        onOpenChange={setRestoreOpen}
+      >
+        <Modal.Content>
+          <View style={{ gap: 14 }}>
+            <Text style={{ fontSize: 12.5, lineHeight: 18, color: c.foregroundMuted }}>
+              {strings.restoreModalSubtitle(hiddenPresets.length)}
+            </Text>
+
+            <ScrollView style={{ maxHeight: 360 }}>
+              <View style={{ gap: 8 }}>
+                {hiddenPresets.map((preset) => (
+                  <View
+                    key={preset.id}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: 9,
+                      backgroundColor: c.surface1,
+                      borderWidth: 1,
+                      borderColor: c.border,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 7,
+                        backgroundColor: preset.colors.background,
+                        borderWidth: 1,
+                        borderColor: preset.colors.border,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        position: "relative",
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "700",
+                          color: preset.colors.foreground,
+                          letterSpacing: -0.3,
+                        }}
+                      >
+                        Aa
+                      </Text>
+                      <View
+                        style={{
+                          position: "absolute",
+                          right: 3.5,
+                          bottom: 3.5,
+                          width: 5.5,
+                          height: 5.5,
+                          borderRadius: 999,
+                          backgroundColor: preset.colors.accent,
+                        }}
+                      />
+                    </View>
+
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <Text
+                          style={{ fontSize: 12.5, fontWeight: "600", color: c.foreground }}
+                          numberOfLines={1}
+                        >
+                          {locale === "zh" ? preset.nameZh : preset.name}
+                        </Text>
+                        <Text style={{ fontSize: 10.5, color: c.foregroundMuted }}>
+                          {preset.appearance === "light" ? strings.badgeLight : strings.badgeDark}
+                        </Text>
+                      </View>
+                      <Text
+                        style={{ fontSize: 11, color: c.foregroundMuted }}
+                        numberOfLines={1}
+                      >
+                        {locale === "zh" ? preset.taglineZh : preset.taglineEn}
+                      </Text>
+                    </View>
+
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => handleRestorePreset(preset.id)}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        height: 28,
+                        paddingHorizontal: 10,
+                        borderRadius: 7,
+                        backgroundColor: c.surface2,
+                        borderWidth: 1,
+                        borderColor: c.border,
+                      }}
+                    >
+                      <Icon name="RotateCcw" size={11.5} color={c.foreground} />
+                      <Text style={{ fontSize: 11.5, fontWeight: "500", color: c.foreground }}>
+                        {strings.actionRestore}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setRestoreOpen(false)}
+                style={{
+                  paddingHorizontal: 13,
+                  paddingVertical: 8,
+                  borderRadius: 8,
+                  backgroundColor: c.surface2,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                }}
+              >
+                <Text style={{ fontSize: 12.5, color: c.foreground }}>{strings.actionClose}</Text>
+              </Pressable>
+              {hiddenPresets.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleRestoreAllPresets}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                    backgroundColor: c.accent,
+                  }}
+                >
+                  <Icon name="RotateCcw" size={13} color={c.accentForeground} />
+                  <Text style={{ fontSize: 12.5, fontWeight: "600", color: c.accentForeground }}>
+                    {strings.actionRestoreAllPresets(hiddenPresets.length)}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
         </Modal.Content>

@@ -1252,8 +1252,8 @@ function telemetryPayloadSignature(data: SessionTelemetry): string {
 export function subscribeAgentTelemetry(
   agentId: string,
   context: PluginSubscriptionContext<SessionTelemetry>,
-): void {
-  if (context.signal.aborted) return;
+): () => void {
+  if (context.signal.aborted) return () => {};
 
   if (!isAgentSnapshotComplete(agentSnapshots.get(agentId))) {
     void ensureServerAgentWatcher(context.paseo);
@@ -1464,6 +1464,7 @@ export function subscribeAgentTelemetry(
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    context.signal.removeEventListener("abort", cleanup);
     if (fullTimer !== null) {
       clearTimeout(fullTimer);
       fullTimer = null;
@@ -1512,4 +1513,5 @@ export function subscribeAgentTelemetry(
   context.signal.addEventListener("abort", cleanup, { once: true });
 
   void emitFull(false);
+  return cleanup;
 }

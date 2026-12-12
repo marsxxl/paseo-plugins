@@ -623,6 +623,21 @@ export const PASEO_BUILTIN_THEMES: readonly PaseoBuiltinThemeSpec[] = [
     },
   },
   {
+    id: "nikus",
+    name: "Nikus",
+    nameZh: "Nikus 暖金",
+    appearance: "dark",
+    colors: {
+      background: "#222222",
+      raised: "#262626",
+      control: "#2f2e2c",
+      border: "#32312e",
+      foreground: "#dad7cb",
+      mutedForeground: "#9b968c",
+      accent: "#e1cd81",
+    },
+  },
+  {
     id: "pureBlack",
     name: "Pure Black",
     nameZh: "Pure Black 纯黑",

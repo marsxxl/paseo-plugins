@@ -33,6 +33,17 @@ export function createWorkspaceProgressBadge(store: WorkProgressStore) {
       snapshot.agentStatus === "error" || snapshot.lastTurnOutcome === "failed";
     const stats = snapshot.stepStats;
 
+    if (!snapshot.isRunning && snapshot.isWaitingBackground) {
+      const copy = getCopy(store.getLocale());
+      return (
+        <WorkspaceRowBadge
+          icon="Clock"
+          label={copy.waitingBackgroundBadge(snapshot.waitingCount)}
+          tone="warning"
+        />
+      );
+    }
+
     if (stats.total > 0) {
       if (snapshot.isRunning) {
         return (

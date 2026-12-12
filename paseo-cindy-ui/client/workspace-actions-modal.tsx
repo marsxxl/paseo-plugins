@@ -279,7 +279,11 @@ export function CindyWorkspaceActionsModal({
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
-                    if (target.indicator === "running" || target.indicator === "needs_input") {
+                    if (
+                      target.indicator === "running" ||
+                      target.indicator === "waiting" ||
+                      target.indicator === "needs_input"
+                    ) {
                       setMode("confirm-archive");
                       return;
                     }

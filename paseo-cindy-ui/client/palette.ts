@@ -24,6 +24,8 @@ export const CINDY_COLORS = {
   thinkingOrange: "#EA6B17",
   statusDone: "#2AAE5B",
   statusAwaiting: "#19D2C1",
+  statusWaiting: "#3E74D1",
+  statusWaitingDark: "#74A8FF",
   statusError: "#D91F37",
   favoriteStarLight: "#D99A06",
   favoriteStarDark: "#E8B425",
@@ -32,6 +34,8 @@ export const CINDY_COLORS = {
   engineClaudeDark: "#E58D6E",
   engineCodex: "#5B8DEF",
   engineCodexDark: "#7DA6FF",
+  engineOpenCode: "#211E1E",
+  engineOpenCodeDark: "#E6E3E0",
   enginePi: "#8B5CF6",
   enginePiDark: "#A78BFA",
   engineGemini: "#4285F4",
@@ -322,6 +326,9 @@ export function getEngineBrandColor(
   }
   if (p.includes("codex") || p.includes("openai")) {
     return dark ? CINDY_COLORS.engineCodexDark : CINDY_COLORS.engineCodex;
+  }
+  if (p.includes("opencode") || p === "open-code" || p === "open_code") {
+    return dark ? CINDY_COLORS.engineOpenCodeDark : CINDY_COLORS.engineOpenCode;
   }
   if (p === "pi" || p.startsWith("pi-") || p.endsWith("-pi")) {
     return dark ? CINDY_COLORS.enginePiDark : CINDY_COLORS.enginePi;

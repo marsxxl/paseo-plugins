@@ -1,6 +1,19 @@
-import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
-import { Icon, Loading, Markdown, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useProjects,
+  type PluginClientContext,
+  type PluginScreenProps,
+  type ProjectRef,
+} from "@getpaseo/plugin/client";
+import {
+  Icon,
+  Loading,
+  Markdown,
+  ProjectIcon,
+  ScrollView,
+  TextInput,
+  useToast,
+} from "@getpaseo/plugin/client/ui";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, View, type StyleProp, type TextInput as RNTextInput, type TextStyle } from "react-native";
 import {
   ALL_LANES,
@@ -204,18 +217,144 @@ function laneAccentColor(lane: TaskLane, colors: PluginScreenProps["theme"]["col
   }
 }
 
+interface BoardTypography {
+  readonly xs: number;
+  readonly meta: number;
+  readonly sm: number;
+  readonly cardTitle: number;
+  readonly compactTitle: number;
+  readonly laneHeader: number;
+  readonly body: number;
+  readonly detailsTitle: number;
+  readonly overviewTitle: number;
+  readonly statNum: number;
+  readonly lineHeightCard: number;
+  readonly lineHeightCompact: number;
+  readonly lineHeightBody: number;
+  readonly lineHeightDetailsTitle: number;
+  readonly controlHeight: number;
+  readonly scale: number;
+}
+
+function clampNum(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function roundHalf(value: number): number {
+  return Math.round(value * 2) / 2;
+}
+
+function resolveBoardTypography(
+  fontSize?: PluginScreenProps["theme"]["fontSize"],
+): BoardTypography {
+  const baseFs = clampNum(fontSize?.base ?? 14, 11, 20);
+  const smFs = clampNum(fontSize?.sm ?? 12, 10, 17);
+  const lgFs = clampNum(fontSize?.lg ?? 16, 13, 24);
+  const scale = clampNum(baseFs / 14, 0.85, 1.35);
+
+  const xs = roundHalf(clampNum(10.5 * scale, 9.5, 14));
+  const meta = roundHalf(clampNum(smFs * 0.92, 9.5, 15));
+  const sm = roundHalf(clampNum(smFs * 0.96, 10, 16));
+  const cardTitle = roundHalf(clampNum(baseFs * 0.93, 11.5, 18));
+  const compactTitle = roundHalf(clampNum(baseFs * 0.89, 11, 17));
+  const laneHeader = roundHalf(clampNum(baseFs * 0.9, 11, 17));
+  const body = roundHalf(clampNum(baseFs * 0.9, 11, 17.5));
+  const detailsTitle = roundHalf(clampNum(lgFs * 0.94, 13, 21));
+  const overviewTitle = roundHalf(clampNum(baseFs, 12, 19));
+  const statNum = Math.round(clampNum(lgFs * 1.125, 15, 25));
+
+  return {
+    xs,
+    meta,
+    sm,
+    cardTitle,
+    compactTitle,
+    laneHeader,
+    body,
+    detailsTitle,
+    overviewTitle,
+    statNum,
+    lineHeightCard: Math.round(cardTitle * 1.38),
+    lineHeightCompact: Math.round(compactTitle * 1.38),
+    lineHeightBody: Math.round(body * 1.44),
+    lineHeightDetailsTitle: Math.round(detailsTitle * 1.38),
+    controlHeight: Math.round(clampNum(28 * scale, 26, 36)),
+    scale,
+  };
+}
+
+function isDarkSurface(color: string): boolean {
+  const clean = color.trim();
+  let r: number | null = null;
+  let g: number | null = null;
+  let b: number | null = null;
+  if (clean.startsWith("#")) {
+    const hex = clean.slice(1);
+    if (hex.length === 3) {
+      r = Number.parseInt(hex[0] + hex[0], 16);
+      g = Number.parseInt(hex[1] + hex[1], 16);
+      b = Number.parseInt(hex[2] + hex[2], 16);
+    } else if (hex.length === 6 || hex.length === 8) {
+      r = Number.parseInt(hex.slice(0, 2), 16);
+      g = Number.parseInt(hex.slice(2, 4), 16);
+      b = Number.parseInt(hex.slice(4, 6), 16);
+    }
+  } else {
+    const match = clean.match(
+      /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i,
+    );
+    if (match) {
+      r = Number(match[1]);
+      g = Number(match[2]);
+      b = Number(match[3]);
+    }
+  }
+  if (r === null || g === null || b === null || Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return false;
+  }
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.45;
+}
+
+function getWaitingBgTint(isDark: boolean): { fg: string; bg: string; border: string } {
+  if (isDark) {
+    return {
+      fg: "#A5B4FC",
+      bg: "rgba(129, 140, 248, 0.16)",
+      border: "rgba(129, 140, 248, 0.34)",
+    };
+  }
+  return {
+    fg: "#4F46E5",
+    bg: "rgba(99, 102, 241, 0.11)",
+    border: "rgba(99, 102, 241, 0.28)",
+  };
+}
+
+function renderProjectIcon(
+  projectRef: ProjectRef | null,
+  displayName: string,
+  size = 13,
+): ReactNode {
+  if (typeof ProjectIcon !== "function" || !projectRef) return null;
+  return <ProjectIcon project={projectRef} size={size} displayName={displayName} />;
+}
+
 function PillToggle({
   label,
   active,
   onPress,
   colors,
   icon,
+  leading,
+  typo,
 }: {
   label: string;
   active?: boolean;
   onPress: () => void;
   colors: PluginScreenProps["theme"]["colors"];
   icon?: string;
+  leading?: ReactNode;
+  typo?: BoardTypography;
 }) {
   return (
     <Pressable
@@ -224,8 +363,8 @@ function PillToggle({
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 4,
-        height: 28,
+        gap: 4.5,
+        height: typo?.controlHeight ?? 28,
         paddingHorizontal: 9,
         borderRadius: 7,
         borderWidth: 1,
@@ -233,13 +372,15 @@ function PillToggle({
         backgroundColor: active ? colors.surface2 : colors.surface1,
       }}
     >
-      {icon ? (
+      {leading ? (
+        leading
+      ) : icon ? (
         <Icon name={icon} size={12.5} color={active ? colors.accent : colors.foregroundMuted} />
       ) : null}
       <Text
         numberOfLines={1}
         style={{
-          fontSize: 12,
+          fontSize: typo?.sm ?? 12,
           fontWeight: active ? "600" : "500",
           color: active ? colors.foreground : colors.foregroundMuted,
         }}
@@ -256,12 +397,16 @@ function CycleButton<T extends string>({
   onChange,
   colors,
   prefixIcon,
+  leading,
+  typo,
 }: {
   value: T;
   options: readonly { value: T; label: string }[];
   onChange: (next: T) => void;
   colors: PluginScreenProps["theme"]["colors"];
   prefixIcon?: string;
+  leading?: ReactNode;
+  typo?: BoardTypography;
 }) {
   const idx = Math.max(
     0,
@@ -276,8 +421,8 @@ function CycleButton<T extends string>({
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 4,
-        height: 28,
+        gap: 4.5,
+        height: typo?.controlHeight ?? 28,
         paddingHorizontal: 9,
         borderRadius: 7,
         borderWidth: 1,
@@ -285,8 +430,15 @@ function CycleButton<T extends string>({
         backgroundColor: colors.surface1,
       }}
     >
-      {prefixIcon ? <Icon name={prefixIcon} size={12.5} color={colors.foregroundMuted} /> : null}
-      <Text numberOfLines={1} style={{ fontSize: 12, fontWeight: "500", color: colors.foreground }}>
+      {leading ? (
+        leading
+      ) : prefixIcon ? (
+        <Icon name={prefixIcon} size={12.5} color={colors.foregroundMuted} />
+      ) : null}
+      <Text
+        numberOfLines={1}
+        style={{ fontSize: typo?.sm ?? 12, fontWeight: "500", color: colors.foreground }}
+      >
         {current.label}
       </Text>
     </Pressable>
@@ -366,6 +518,8 @@ interface TaskCardProps {
   showContextUsage: boolean;
   strings: BoardStrings;
   colors: PluginScreenProps["theme"]["colors"];
+  typo: BoardTypography;
+  isDark: boolean;
   onSelect: (taskId: string) => void;
   onOpen: (task: BoardTaskItem) => void;
   onStop: (task: BoardTaskItem) => void;
@@ -398,6 +552,8 @@ const TaskCard = memo(function TaskCard({
   showContextUsage,
   strings,
   colors,
+  typo,
+  isDark,
   onSelect,
   onOpen,
   onStop,
@@ -511,7 +667,15 @@ const TaskCard = memo(function TaskCard({
     openBoardContextMenu(x, y, items);
   };
 
-  const dotColor = task.lastError ? colors.statusDanger : laneAccentColor(task.lane, colors);
+  const isWaitingBg =
+    task.isWaitingBackground && task.status !== "running" && task.status !== "initializing";
+  const isActivelyRunning = task.lane === "running" && !isWaitingBg;
+  const waitTint = getWaitingBgTint(isDark);
+  const dotColor = task.lastError
+    ? colors.statusDanger
+    : isWaitingBg
+      ? waitTint.fg
+      : laneAccentColor(task.lane, colors);
 
   const firstPerm = task.pendingPermissions[0] ?? null;
   const permChoices = firstPerm
@@ -588,25 +752,31 @@ const TaskCard = memo(function TaskCard({
             }}
           />
           {task.parentAgentId ? (
-            <Text style={{ fontSize: 11, fontWeight: "700", color: colors.accent }}>↳</Text>
+            <Text style={{ fontSize: typo.meta, fontWeight: "700", color: colors.accent }}>↳</Text>
           ) : null}
           {showProject ? (
+            <>
+              {renderProjectIcon(task.projectRef, task.projectName, 13)}
+              <Text
+                numberOfLines={1}
+                style={{
+                  flex: 1,
+                  fontSize: typo.meta,
+                  fontWeight: "500",
+                  color: colors.foregroundMuted,
+                }}
+              >
+                {task.projectName}
+                {task.workspaceTitle && task.workspaceTitle !== task.projectName
+                  ? ` › ${task.workspaceTitle}`
+                  : ""}
+              </Text>
+            </>
+          ) : (
             <Text
               numberOfLines={1}
-              style={{
-                flex: 1,
-                fontSize: 11,
-                fontWeight: "500",
-                color: colors.foregroundMuted,
-              }}
+              style={{ flex: 1, fontSize: typo.meta, color: colors.foregroundMuted }}
             >
-              {task.projectName}
-              {task.workspaceTitle && task.workspaceTitle !== task.projectName
-                ? ` › ${task.workspaceTitle}`
-                : ""}
-            </Text>
-          ) : (
-            <Text numberOfLines={1} style={{ flex: 1, fontSize: 11, color: colors.foregroundMuted }}>
               {task.providerLabel}
             </Text>
           )}
@@ -726,14 +896,14 @@ const TaskCard = memo(function TaskCard({
           </View>
         ) : (
           <ElapsedBadge
-            isRunning={task.lane === "running"}
+            isRunning={isActivelyRunning}
             startedAt={task.activeTurnStartedAt}
             lastActivityAt={task.lastActivityAt}
             isZh={isZh}
             style={{
-              fontSize: 11,
-              fontWeight: task.lane === "running" ? "600" : "400",
-              color: task.lane === "running" ? colors.accent : colors.foregroundMuted,
+              fontSize: typo.meta,
+              fontWeight: isActivelyRunning ? "600" : "400",
+              color: isActivelyRunning ? colors.accent : colors.foregroundMuted,
               fontVariant: ["tabular-nums"],
             }}
           />
@@ -744,14 +914,46 @@ const TaskCard = memo(function TaskCard({
       <Text
         numberOfLines={isCompact ? 1 : 2}
         style={{
-          fontSize: isCompact ? 12.5 : 13,
+          fontSize: isCompact ? typo.compactTitle : typo.cardTitle,
           fontWeight: "600",
-          lineHeight: 18,
+          lineHeight: isCompact ? typo.lineHeightCompact : typo.lineHeightCard,
           color: colors.foreground,
         }}
       >
         {task.title}
       </Text>
+
+      {/* Compact Waiting-on-Background Calm Badge */}
+      {isCompact && isWaitingBg ? (
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 6,
+              paddingVertical: 2,
+              borderRadius: 5,
+              backgroundColor: waitTint.bg,
+              borderWidth: 1,
+              borderColor: waitTint.border,
+            }}
+          >
+            <Icon name="Clock" size={10} color={waitTint.fg} />
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: typo.xs,
+                fontWeight: "600",
+                color: waitTint.fg,
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {strings.badgeWaitingBg(task.waitingCount)}
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       {/* Waiting Permission Inline Bar */}
       {firstPerm ? (
@@ -769,7 +971,7 @@ const TaskCard = memo(function TaskCard({
           <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
             <Text
               numberOfLines={2}
-              style={{ flex: 1, fontSize: 11.5, fontWeight: "500", color: colors.foreground }}
+              style={{ flex: 1, fontSize: typo.sm, fontWeight: "500", color: colors.foreground }}
             >
               {firstPerm.title || firstPerm.name}
               {firstPerm.description ? ` · ${firstPerm.description}` : ""}
@@ -923,7 +1125,7 @@ const TaskCard = memo(function TaskCard({
         <Text
           numberOfLines={1}
           style={{
-            fontSize: 11,
+            fontSize: typo.meta,
             color: colors.statusDanger,
             backgroundColor: colors.surface0,
             paddingHorizontal: 6,
@@ -938,6 +1140,35 @@ const TaskCard = memo(function TaskCard({
       {/* Metadata Pills Row (Standard / Full) */}
       {!isCompact ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+          {isWaitingBg ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: waitTint.bg,
+                borderWidth: 1,
+                borderColor: waitTint.border,
+              }}
+            >
+              <Icon name="Clock" size={10} color={waitTint.fg} />
+              <Text
+                numberOfLines={1}
+                style={{
+                  fontSize: typo.xs,
+                  fontWeight: "600",
+                  color: waitTint.fg,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {strings.badgeWaitingBg(task.waitingCount)}
+              </Text>
+            </View>
+          ) : null}
+
           {showModel && (task.modelLabel || task.providerLabel) ? (
             <Pressable
               onPress={(e) => {
@@ -954,11 +1185,16 @@ const TaskCard = memo(function TaskCard({
                 backgroundColor: colors.surface2,
               }}
             >
-              <Text numberOfLines={1} style={{ fontSize: 10.5, fontWeight: "500", color: colors.foreground }}>
+              <Text
+                numberOfLines={1}
+                style={{ fontSize: typo.xs, fontWeight: "500", color: colors.foreground }}
+              >
                 {task.modelLabel ?? task.providerLabel}
               </Text>
               {task.thinking ? (
-                <Text style={{ fontSize: 10, color: colors.foregroundMuted }}>· {task.thinking}</Text>
+                <Text style={{ fontSize: typo.xs, color: colors.foregroundMuted }}>
+                  · {task.thinking}
+                </Text>
               ) : null}
             </Pressable>
           ) : null}
@@ -983,7 +1219,7 @@ const TaskCard = memo(function TaskCard({
               }}
             >
               <Icon name="GitBranch" size={10} color={colors.foregroundMuted} />
-              <Text numberOfLines={1} style={{ fontSize: 10.5, color: colors.foregroundMuted }}>
+              <Text numberOfLines={1} style={{ fontSize: typo.xs, color: colors.foregroundMuted }}>
                 {task.branch}
               </Text>
             </Pressable>
@@ -1009,7 +1245,7 @@ const TaskCard = memo(function TaskCard({
               }}
             >
               <Icon name="Folder" size={10} color={colors.foregroundMuted} />
-              <Text numberOfLines={1} style={{ fontSize: 10.5, color: colors.foregroundMuted }}>
+              <Text numberOfLines={1} style={{ fontSize: typo.xs, color: colors.foregroundMuted }}>
                 {task.folderName}
               </Text>
             </Pressable>
@@ -1028,7 +1264,7 @@ const TaskCard = memo(function TaskCard({
             >
               <Text
                 style={{
-                  fontSize: 10,
+                  fontSize: typo.xs,
                   fontWeight: "600",
                   color: ctxColor,
                   fontVariant: ["tabular-nums"],
@@ -1048,13 +1284,13 @@ const TaskCard = memo(function TaskCard({
                 backgroundColor: colors.surface2,
               }}
             >
-              <Text style={{ fontSize: 10, fontWeight: "600", color: colors.accent }}>
+              <Text style={{ fontSize: typo.xs, fontWeight: "600", color: colors.accent }}>
                 ↳ {task.childIds.length}
               </Text>
             </View>
           ) : null}
 
-          {task.backgroundWorkCount > 0 ? (
+          {!isWaitingBg && task.backgroundWorkCount > 0 ? (
             <View
               style={{
                 paddingHorizontal: 5,
@@ -1063,7 +1299,7 @@ const TaskCard = memo(function TaskCard({
                 backgroundColor: colors.surface2,
               }}
             >
-              <Text style={{ fontSize: 10, fontWeight: "500", color: colors.statusSuccess }}>
+              <Text style={{ fontSize: typo.xs, fontWeight: "500", color: colors.statusSuccess }}>
                 {strings.badgeBgWork(task.backgroundWorkCount)}
               </Text>
             </View>
@@ -1080,7 +1316,7 @@ const TaskCard = memo(function TaskCard({
                   backgroundColor: colors.surface2,
                 }}
               >
-                <Text numberOfLines={1} style={{ fontSize: 10, color: colors.foregroundMuted }}>
+                <Text numberOfLines={1} style={{ fontSize: typo.xs, color: colors.foregroundMuted }}>
                   {lbl}
                 </Text>
               </View>
@@ -1111,6 +1347,8 @@ interface BoardLanesAreaProps {
   isZh: boolean;
   strings: BoardStrings;
   colors: PluginScreenProps["theme"]["colors"];
+  typo: BoardTypography;
+  isDark: boolean;
   onToggleLaneCollapsed: (lane: TaskLane) => void;
   onLoadMoreLane: (lane: TaskLane) => void;
   onSelect: (taskId: string) => void;
@@ -1149,6 +1387,8 @@ const BoardLanesArea = memo(function BoardLanesArea({
   isZh,
   strings,
   colors: c,
+  typo,
+  isDark,
   onToggleLaneCollapsed,
   onLoadMoreLane,
   onSelect,
@@ -1211,7 +1451,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
               />
               <Text
                 style={{
-                  fontSize: 11,
+                  fontSize: typo.meta,
                   fontWeight: "700",
                   color: c.foreground,
                   fontVariant: ["tabular-nums"],
@@ -1222,7 +1462,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
               <Icon name="ChevronRight" size={13} color={c.foregroundMuted} />
               <Text
                 style={{
-                  fontSize: 11.5,
+                  fontSize: typo.sm,
                   fontWeight: "600",
                   color: c.foregroundMuted,
                   textAlign: "center",
@@ -1272,7 +1512,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
                     backgroundColor: dotColor,
                   }}
                 />
-                <Text style={{ fontSize: 12.5, fontWeight: "700", color: c.foreground }}>
+                <Text style={{ fontSize: typo.laneHeader, fontWeight: "700", color: c.foreground }}>
                   {strings.lanes[lane]}
                 </Text>
                 <View
@@ -1285,7 +1525,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
                 >
                   <Text
                     style={{
-                      fontSize: 11,
+                      fontSize: typo.meta,
                       fontWeight: "600",
                       color: c.foregroundMuted,
                       fontVariant: ["tabular-nums"],
@@ -1311,7 +1551,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
             >
               {shown.length === 0 ? (
                 <View style={{ paddingVertical: 28, alignItems: "center" }}>
-                  <Text style={{ fontSize: 12, color: c.foregroundMuted }}>
+                  <Text style={{ fontSize: typo.sm, color: c.foregroundMuted }}>
                     {strings.laneEmpty}
                   </Text>
                 </View>
@@ -1334,6 +1574,8 @@ const BoardLanesArea = memo(function BoardLanesArea({
                     showContextUsage={showContextUsage}
                     strings={strings}
                     colors={c}
+                    typo={typo}
+                    isDark={isDark}
                     onSelect={onSelect}
                     onOpen={onOpen}
                     onStop={onStop}
@@ -1361,7 +1603,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
                     alignItems: "center",
                   }}
                 >
-                  <Text style={{ fontSize: 12, fontWeight: "500", color: c.foregroundMuted }}>
+                  <Text style={{ fontSize: typo.sm, fontWeight: "500", color: c.foregroundMuted }}>
                     {strings.loadMore(remaining)}
                   </Text>
                 </Pressable>
@@ -1379,11 +1621,13 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
   data,
   strings,
   colors: c,
+  typo,
 }: {
   loading: boolean;
   data: AgentDetailOutput | null;
   strings: BoardStrings;
   colors: PluginScreenProps["theme"]["colors"];
+  typo: BoardTypography;
 }) {
   return (
     <View
@@ -1397,15 +1641,15 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
       }}
     >
       {loading ? (
-        <Text style={{ fontSize: 12, color: c.foregroundMuted }}>{strings.detailsLoading}</Text>
+        <Text style={{ fontSize: typo.sm, color: c.foregroundMuted }}>{strings.detailsLoading}</Text>
       ) : data ? (
         <>
           {data.firstPrompt ? (
             <View style={{ gap: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: "700", color: c.foregroundMuted }}>
+              <Text style={{ fontSize: typo.meta, fontWeight: "700", color: c.foregroundMuted }}>
                 {strings.detailsFirstPrompt}
               </Text>
-              <Text style={{ fontSize: 12.5, lineHeight: 18, color: c.foreground }}>
+              <Text style={{ fontSize: typo.body, lineHeight: typo.lineHeightBody, color: c.foreground }}>
                 {data.firstPrompt}
               </Text>
             </View>
@@ -1420,10 +1664,10 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
                 borderTopColor: c.border,
               }}
             >
-              <Text style={{ fontSize: 11, fontWeight: "700", color: c.foregroundMuted }}>
+              <Text style={{ fontSize: typo.meta, fontWeight: "700", color: c.foregroundMuted }}>
                 {strings.detailsLastPrompt}
               </Text>
-              <Text style={{ fontSize: 12.5, lineHeight: 18, color: c.foreground }}>
+              <Text style={{ fontSize: typo.body, lineHeight: typo.lineHeightBody, color: c.foreground }}>
                 {data.lastPrompt}
               </Text>
             </View>
@@ -1438,7 +1682,7 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
                 borderTopColor: c.border,
               }}
             >
-              <Text style={{ fontSize: 11, fontWeight: "700", color: c.foregroundMuted }}>
+              <Text style={{ fontSize: typo.meta, fontWeight: "700", color: c.foregroundMuted }}>
                 {strings.detailsLastReply}
               </Text>
               <Markdown>{data.lastReply}</Markdown>
@@ -1454,7 +1698,7 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
                 borderTopColor: c.border,
               }}
             >
-              <Text style={{ fontSize: 11, fontWeight: "700", color: c.foregroundMuted }}>
+              <Text style={{ fontSize: typo.meta, fontWeight: "700", color: c.foregroundMuted }}>
                 {strings.detailsRecentTools}
               </Text>
               {data.recentTools.map((tool, i) => (
@@ -1470,13 +1714,13 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
                     backgroundColor: c.surface1,
                   }}
                 >
-                  <Text style={{ fontSize: 11, fontWeight: "600", color: c.foreground }}>
+                  <Text style={{ fontSize: typo.meta, fontWeight: "600", color: c.foreground }}>
                     {tool.name}
                   </Text>
                   {tool.summary ? (
                     <Text
                       numberOfLines={1}
-                      style={{ flex: 1, fontSize: 11, color: c.foregroundMuted }}
+                      style={{ flex: 1, fontSize: typo.meta, color: c.foregroundMuted }}
                     >
                       {tool.summary}
                     </Text>
@@ -1487,13 +1731,13 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
           ) : null}
 
           {!data.firstPrompt && !data.lastReply ? (
-            <Text style={{ fontSize: 12, color: c.foregroundMuted }}>
+            <Text style={{ fontSize: typo.sm, color: c.foregroundMuted }}>
               {strings.detailsNoMessages}
             </Text>
           ) : null}
         </>
       ) : (
-        <Text style={{ fontSize: 12, color: c.foregroundMuted }}>{strings.detailsNoMessages}</Text>
+        <Text style={{ fontSize: typo.sm, color: c.foregroundMuted }}>{strings.detailsNoMessages}</Text>
       )}
     </View>
   );
@@ -1510,12 +1754,14 @@ interface DetailsPanelBodyProps {
   taskById: ReadonlyMap<string, BoardTaskItem>;
   visibleLanes: readonly TaskLane[];
   counts: LaneCounts;
-  projects: readonly { id: string; name: string }[];
+  projects: readonly { id: string; name: string; ref: ProjectRef | null }[];
   providers: readonly { id: string; label: string }[];
   filters: TasksBoardFilters;
   isZh: boolean;
   strings: BoardStrings;
   colors: PluginScreenProps["theme"]["colors"];
+  typo: BoardTypography;
+  isDark: boolean;
   onCloseDetails: () => void;
   onOpen: (task: BoardTaskItem) => void;
   onStop: (task: BoardTaskItem) => void;
@@ -1551,6 +1797,8 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
   isZh,
   strings,
   colors: c,
+  typo,
+  isDark,
   onCloseDetails,
   onOpen,
   onStop,
@@ -1568,10 +1816,10 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
     return (
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
         <View style={{ gap: 3 }}>
-          <Text style={{ fontSize: 14, fontWeight: "700", color: c.foreground }}>
+          <Text style={{ fontSize: typo.overviewTitle, fontWeight: "700", color: c.foreground }}>
             {strings.detailsOverviewTitle}
           </Text>
-          <Text style={{ fontSize: 12, color: c.foregroundMuted, lineHeight: 17 }}>
+          <Text style={{ fontSize: typo.sm, color: c.foregroundMuted, lineHeight: Math.round(typo.sm * 1.45) }}>
             {strings.detailsOverviewHint}
           </Text>
         </View>
@@ -1601,13 +1849,13 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                     backgroundColor: laneAccentColor(lane, c),
                   }}
                 />
-                <Text style={{ fontSize: 11, color: c.foregroundMuted }}>
+                <Text style={{ fontSize: typo.meta, color: c.foregroundMuted }}>
                   {strings.lanes[lane]}
                 </Text>
               </View>
               <Text
                 style={{
-                  fontSize: 18,
+                  fontSize: typo.statNum,
                   fontWeight: "700",
                   color: c.foreground,
                   fontVariant: ["tabular-nums"],
@@ -1622,7 +1870,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
         {/* Quick Filter by Project */}
         {projects.length > 0 ? (
           <View style={{ gap: 7 }}>
-            <Text style={{ fontSize: 11.5, fontWeight: "700", color: c.foregroundMuted }}>
+            <Text style={{ fontSize: typo.sm, fontWeight: "700", color: c.foregroundMuted }}>
               {strings.detailsByProject}
             </Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -1635,6 +1883,8 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                     active={active}
                     onPress={() => onToggleProjectFilter(p.id, active)}
                     colors={c}
+                    leading={renderProjectIcon(p.ref, p.name, 13)}
+                    typo={typo}
                   />
                 );
               })}
@@ -1645,7 +1895,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
         {/* Quick Filter by Provider */}
         {providers.length > 0 ? (
           <View style={{ gap: 7 }}>
-            <Text style={{ fontSize: 11.5, fontWeight: "700", color: c.foregroundMuted }}>
+            <Text style={{ fontSize: typo.sm, fontWeight: "700", color: c.foregroundMuted }}>
               {strings.detailsByProvider}
             </Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -1658,6 +1908,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                     active={active}
                     onPress={() => onToggleProviderFilter(p.id, active)}
                     colors={c}
+                    typo={typo}
                   />
                 );
               })}
@@ -1676,7 +1927,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
             gap: 6,
           }}
         >
-          <Text style={{ fontSize: 11.5, fontWeight: "700", color: c.foregroundMuted }}>
+          <Text style={{ fontSize: typo.sm, fontWeight: "700", color: c.foregroundMuted }}>
             {strings.detailsShortcutsTitle}
           </Text>
           {strings.detailsShortcutList.map(([kbd, desc]) => (
@@ -1689,7 +1940,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                 gap: 8,
               }}
             >
-              <Text style={{ fontSize: 11.5, color: c.foregroundMuted }}>{desc}</Text>
+              <Text style={{ fontSize: typo.sm, color: c.foregroundMuted }}>{desc}</Text>
               <View
                 style={{
                   paddingHorizontal: 6,
@@ -1700,7 +1951,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                   borderColor: c.border,
                 }}
               >
-                <Text style={{ fontSize: 10.5, fontWeight: "600", color: c.foreground }}>
+                <Text style={{ fontSize: typo.xs, fontWeight: "600", color: c.foreground }}>
                   {kbd}
                 </Text>
               </View>
@@ -1710,6 +1961,12 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
       </ScrollView>
     );
   }
+
+  const selectedIsWaitingBg =
+    selectedTask.isWaitingBackground &&
+    selectedTask.status !== "running" &&
+    selectedTask.status !== "initializing";
+  const selectedWaitTint = getWaitingBgTint(isDark);
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
@@ -1723,42 +1980,70 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
             gap: 8,
           }}
         >
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              paddingHorizontal: 8,
-              paddingVertical: 3,
-              borderRadius: 999,
-              backgroundColor: c.surface2,
-            }}
-          >
+          {selectedIsWaitingBg ? (
             <View
               style={{
-                width: 7,
-                height: 7,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 8,
+                paddingVertical: 3,
                 borderRadius: 999,
-                backgroundColor: laneAccentColor(selectedTask.lane, c),
+                backgroundColor: selectedWaitTint.bg,
+                borderWidth: 1,
+                borderColor: selectedWaitTint.border,
               }}
-            />
-            <Text style={{ fontSize: 11.5, fontWeight: "600", color: c.foreground }}>
-              {strings.lanes[selectedTask.lane]}
-            </Text>
-            {selectedTask.lane === "running" ? (
-              <ElapsedBadge
-                isRunning
-                startedAt={selectedTask.activeTurnStartedAt}
-                lastActivityAt={selectedTask.lastActivityAt}
-                isZh={isZh}
+            >
+              <Icon name="Clock" size={11.5} color={selectedWaitTint.fg} />
+              <Text
                 style={{
-                  fontSize: 11,
-                  color: c.accent,
+                  fontSize: typo.sm,
+                  fontWeight: "600",
+                  color: selectedWaitTint.fg,
                   fontVariant: ["tabular-nums"],
                 }}
+              >
+                {strings.badgeWaitingBg(selectedTask.waitingCount)}
+              </Text>
+            </View>
+          ) : (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 8,
+                paddingVertical: 3,
+                borderRadius: 999,
+                backgroundColor: c.surface2,
+              }}
+            >
+              <View
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: 999,
+                  backgroundColor: laneAccentColor(selectedTask.lane, c),
+                }}
               />
-            ) : null}
-          </View>
+              <Text style={{ fontSize: typo.sm, fontWeight: "600", color: c.foreground }}>
+                {strings.lanes[selectedTask.lane]}
+              </Text>
+              {selectedTask.lane === "running" ? (
+                <ElapsedBadge
+                  isRunning
+                  startedAt={selectedTask.activeTurnStartedAt}
+                  lastActivityAt={selectedTask.lastActivityAt}
+                  isZh={isZh}
+                  style={{
+                    fontSize: typo.meta,
+                    color: c.accent,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                />
+              ) : null}
+            </View>
+          )}
 
           <Pressable accessibilityRole="button" onPress={onCloseDetails} style={{ padding: 4 }}>
             <Icon name="X" size={14} color={c.foregroundMuted} />
@@ -1767,9 +2052,9 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
 
         <Text
           style={{
-            fontSize: 15,
+            fontSize: typo.detailsTitle,
             fontWeight: "700",
-            lineHeight: 21,
+            lineHeight: typo.lineHeightDetailsTitle,
             color: c.foreground,
           }}
         >
@@ -1792,7 +2077,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
             }}
           >
             <Icon name="ExternalLink" size={12.5} color={c.accentForeground} />
-            <Text style={{ fontSize: 12, fontWeight: "600", color: c.accentForeground }}>
+            <Text style={{ fontSize: typo.sm, fontWeight: "600", color: c.accentForeground }}>
               {strings.actionOpen}
             </Text>
           </Pressable>
@@ -1803,6 +2088,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               onPress={() => onStop(selectedTask)}
               colors={c}
               icon="Square"
+              typo={typo}
             />
           ) : null}
           {selectedTask.lane === "review" ? (
@@ -1811,6 +2097,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               onPress={() => onMarkRead(selectedTask)}
               colors={c}
               icon="Check"
+              typo={typo}
             />
           ) : null}
           {selectedTask.lane === "done" ? (
@@ -1819,6 +2106,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               onPress={() => onMarkUnread(selectedTask)}
               colors={c}
               icon="Eye"
+              typo={typo}
             />
           ) : null}
           {selectedTask.lane === "archived" ? (
@@ -1827,6 +2115,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               onPress={() => onUnarchive(selectedTask)}
               colors={c}
               icon="ArchiveRestore"
+              typo={typo}
             />
           ) : selectedTask.lane !== "running" ? (
             <PillToggle
@@ -1834,6 +2123,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               onPress={() => onArchive(selectedTask)}
               colors={c}
               icon="Archive"
+              typo={typo}
             />
           ) : null}
         </View>
@@ -2010,7 +2300,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
       >
         <Text
           style={{
-            fontSize: 11,
+            fontSize: typo.meta,
             fontWeight: "700",
             color: c.foregroundMuted,
             textTransform: "uppercase",
@@ -2018,9 +2308,45 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
         >
           {strings.detailsProperties}
         </Text>
+        {/* Project Row with official ProjectIcon */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <Text style={{ fontSize: typo.sm, color: c.foregroundMuted, width: 70 }}>
+            {strings.detailsProject}
+          </Text>
+          <View
+            style={{
+              flex: 1,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              gap: 5,
+              minWidth: 0,
+            }}
+          >
+            {renderProjectIcon(selectedTask.projectRef, selectedTask.projectName, 13)}
+            <Text
+              numberOfLines={2}
+              style={{
+                flexShrink: 1,
+                fontSize: typo.sm,
+                fontWeight: "500",
+                color: c.foreground,
+                textAlign: "right",
+              }}
+            >
+              {selectedTask.projectName}
+            </Text>
+          </View>
+        </View>
         {(
           [
-            [strings.detailsProject, selectedTask.projectName, null],
             [strings.detailsWorkspace, selectedTask.workspaceTitle, null],
             [strings.detailsProvider, selectedTask.providerLabel, null],
             [strings.detailsModel, selectedTask.modelLabel ?? "—", selectedTask.model],
@@ -2039,7 +2365,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               gap: 10,
             }}
           >
-            <Text style={{ fontSize: 11.5, color: c.foregroundMuted, width: 70 }}>{k}</Text>
+            <Text style={{ fontSize: typo.sm, color: c.foregroundMuted, width: 70 }}>{k}</Text>
             <Pressable
               disabled={!copyVal}
               onPress={() => copyVal && onCopyText(copyVal, v)}
@@ -2048,7 +2374,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               <Text
                 numberOfLines={2}
                 style={{
-                  fontSize: 11.5,
+                  fontSize: typo.sm,
                   fontWeight: "500",
                   color: c.foreground,
                   textAlign: "right",
@@ -2069,7 +2395,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
             gap: 10,
           }}
         >
-          <Text style={{ fontSize: 11.5, color: c.foregroundMuted, width: 70 }}>
+          <Text style={{ fontSize: typo.sm, color: c.foregroundMuted, width: 70 }}>
             {strings.detailsUpdated}
           </Text>
           <View style={{ flex: 1 }}>
@@ -2080,7 +2406,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               isZh={isZh}
               fallback="—"
               style={{
-                fontSize: 11.5,
+                fontSize: typo.sm,
                 fontWeight: "500",
                 color: c.foreground,
                 textAlign: "right",
@@ -2210,6 +2536,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
         data={detailData}
         strings={strings}
         colors={c}
+        typo={typo}
       />
     </ScrollView>
   );
@@ -2219,13 +2546,24 @@ export function createTasksBoardScreen(
   client: PluginClientContext,
   store: TasksBoardStore,
 ) {
-  return function TasksBoardScreen({ theme, navigation, layout }: PluginScreenProps) {
+  return function TasksBoardScreen({ theme, host, navigation, layout }: PluginScreenProps) {
     const snap = useTasksBoardSnapshot(store);
     const toast = useToast();
     const strings = store.getStrings();
     const isZh = store.getLocale() === "zh";
     const c = theme.colors;
     const s = snap.settings;
+    const typo = useMemo(
+      () => resolveBoardTypography(theme.fontSize),
+      [theme.fontSize?.sm, theme.fontSize?.base, theme.fontSize?.lg],
+    );
+    const isDark = useMemo(() => isDarkSurface(c.surface0), [c.surface0]);
+
+    const hostProjectsQuery = useMemo(() => ({ hosts: [host.id] }), [host.id]);
+    const hostProjectRefs = useProjects(hostProjectsQuery);
+    useEffect(() => {
+      store.syncHostProjects(host.id, hostProjectRefs);
+    }, [host.id, hostProjectRefs]);
 
     const searchInputRef = useRef<RNTextInput | null>(null);
     const resizeCleanupRef = useRef<(() => void) | null>(null);
@@ -2691,6 +3029,14 @@ export function createTasksBoardScreen(
       [snap.projects, strings.allProjects],
     );
 
+    const activeFilterProject = useMemo(
+      () =>
+        snap.filters.projectId
+          ? snap.projects.find((p) => p.id === snap.filters.projectId) ?? null
+          : null,
+      [snap.filters.projectId, snap.projects],
+    );
+
     return (
       <View
         {...(Platform.OS === "web" ? ({ dataSet: { ptbRoot: "1" } } as Record<string, unknown>) : {})}
@@ -2719,7 +3065,7 @@ export function createTasksBoardScreen(
               minWidth: 210,
               flex: 1,
               maxWidth: 320,
-              height: 30,
+              height: typo.controlHeight + 2,
               paddingHorizontal: 9,
               borderRadius: 8,
               borderWidth: 1,
@@ -2736,7 +3082,7 @@ export function createTasksBoardScreen(
               placeholderTextColor={c.foregroundMuted}
               style={{
                 flex: 1,
-                fontSize: 12.5,
+                fontSize: typo.body,
                 color: c.foreground,
                 paddingVertical: 0,
               }}
@@ -2757,6 +3103,7 @@ export function createTasksBoardScreen(
                 onChange={(provider) => store.setFilters({ provider })}
                 colors={c}
                 prefixIcon="Cpu"
+                typo={typo}
               />
             ) : null}
             {snap.projects.length > 1 ? (
@@ -2766,6 +3113,12 @@ export function createTasksBoardScreen(
                 onChange={(projectId) => store.setFilters({ projectId })}
                 colors={c}
                 prefixIcon="Folder"
+                leading={
+                  activeFilterProject
+                    ? renderProjectIcon(activeFilterProject.ref, activeFilterProject.name, 13)
+                    : undefined
+                }
+                typo={typo}
               />
             ) : null}
             <CycleButton<SortBy>
@@ -2778,6 +3131,7 @@ export function createTasksBoardScreen(
               onChange={(sortBy) => store.patchSettings({ sortBy })}
               colors={c}
               prefixIcon="ArrowUpDown"
+              typo={typo}
             />
             <CycleButton<DoneWindow>
               value={s.doneWindow}
@@ -2789,6 +3143,7 @@ export function createTasksBoardScreen(
               onChange={(doneWindow) => store.patchSettings({ doneWindow })}
               colors={c}
               prefixIcon="Clock"
+              typo={typo}
             />
             <CycleButton<CardDensity>
               value={s.density}
@@ -2799,6 +3154,7 @@ export function createTasksBoardScreen(
               ]}
               onChange={(density) => store.patchSettings({ density })}
               colors={c}
+              typo={typo}
             />
             <CycleButton<LaneWidth>
               value={s.laneWidth}
@@ -2809,18 +3165,21 @@ export function createTasksBoardScreen(
               ]}
               onChange={(laneWidth) => store.patchSettings({ laneWidth })}
               colors={c}
+              typo={typo}
             />
             <PillToggle
               label={strings.subtasksToggle}
               active={s.showSubtasks}
               onPress={() => store.patchSettings({ showSubtasks: !s.showSubtasks })}
               colors={c}
+              typo={typo}
             />
             <PillToggle
               label={strings.archivedToggle}
               active={s.showArchived}
               onPress={() => store.patchSettings({ showArchived: !s.showArchived })}
               colors={c}
+              typo={typo}
             />
             {hasActiveFilters ? (
               <PillToggle
@@ -2828,6 +3187,7 @@ export function createTasksBoardScreen(
                 onPress={() => store.clearFilters()}
                 colors={c}
                 icon="X"
+                typo={typo}
               />
             ) : null}
             {!layout.compact ? (
@@ -2837,6 +3197,7 @@ export function createTasksBoardScreen(
                 onPress={() => store.patchSettings({ showDetailsPanel: !s.showDetailsPanel })}
                 colors={c}
                 icon="PanelRight"
+                typo={typo}
               />
             ) : null}
             {showKeycaps && quickApproveTarget ? (
@@ -2845,7 +3206,7 @@ export function createTasksBoardScreen(
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 5,
-                  height: 28,
+                  height: typo.controlHeight,
                   paddingHorizontal: 8,
                   borderRadius: 7,
                   backgroundColor: c.surface1,
@@ -2856,7 +3217,7 @@ export function createTasksBoardScreen(
                 <Icon name="Keyboard" size={12} color={c.statusWarning} />
                 <Text
                   numberOfLines={1}
-                  style={{ fontSize: 11, fontWeight: "600", color: c.foreground }}
+                  style={{ fontSize: typo.meta, fontWeight: "600", color: c.foreground }}
                 >
                   {strings.quickApproveHint}
                 </Text>
@@ -2867,8 +3228,8 @@ export function createTasksBoardScreen(
               accessibilityLabel={strings.refresh}
               onPress={() => void store.refreshAll()}
               style={{
-                width: 28,
-                height: 28,
+                width: typo.controlHeight,
+                height: typo.controlHeight,
                 borderRadius: 7,
                 borderWidth: 1,
                 borderColor: c.border,
@@ -2884,8 +3245,8 @@ export function createTasksBoardScreen(
               accessibilityLabel={strings.settings}
               onPress={() => client.openSettings(TASKS_SETTINGS_ID)}
               style={{
-                width: 28,
-                height: 28,
+                width: typo.controlHeight,
+                height: typo.controlHeight,
                 borderRadius: 7,
                 borderWidth: 1,
                 borderColor: c.border,
@@ -2927,6 +3288,8 @@ export function createTasksBoardScreen(
               isZh={isZh}
               strings={strings}
               colors={c}
+              typo={typo}
+              isDark={isDark}
               onToggleLaneCollapsed={handleToggleLaneCollapsed}
               onLoadMoreLane={handleLoadMoreLane}
               onSelect={handleSelectTask}
@@ -3043,6 +3406,8 @@ export function createTasksBoardScreen(
                     isZh={isZh}
                     strings={strings}
                     colors={c}
+                    typo={typo}
+                    isDark={isDark}
                     onCloseDetails={handleCloseDetails}
                     onOpen={openTaskInPaseo}
                     onStop={handleStop}

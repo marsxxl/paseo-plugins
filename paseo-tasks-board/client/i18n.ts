@@ -59,6 +59,7 @@ export interface BoardStrings {
   badgeSubtask: string;
   badgeSubtasksCount: (n: number) => string;
   badgeBgWork: (n: number) => string;
+  badgeWaitingBg: (n: number) => string;
   badgeError: string;
   badgePermission: string;
   detailsOverviewTitle: string;
@@ -202,6 +203,7 @@ const ZH: BoardStrings = {
   badgeSubtask: "子任务",
   badgeSubtasksCount: (n) => `${n} 个子任务`,
   badgeBgWork: (n) => `后台 ${n}`,
+  badgeWaitingBg: (n) => `等待后台 · ${n}`,
   badgeError: "出错",
   badgePermission: "等待确认",
   detailsOverviewTitle: "看板概览",
@@ -355,6 +357,7 @@ const EN: BoardStrings = {
   badgeSubtask: "Subtask",
   badgeSubtasksCount: (n) => `${n} subtask${n > 1 ? "s" : ""}`,
   badgeBgWork: (n) => `BG ${n}`,
+  badgeWaitingBg: (n) => `Waiting · ${n}`,
   badgeError: "Error",
   badgePermission: "Needs Input",
   detailsOverviewTitle: "Board Overview",

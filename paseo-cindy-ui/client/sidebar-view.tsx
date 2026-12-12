@@ -19,7 +19,14 @@ import {
   useWorkspace,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import {
+  Icon,
+  ProjectIcon,
+  ScrollView,
+  TextInput,
+  copyText,
+  useToast,
+} from "@getpaseo/plugin/client/ui";
 import {
   type MutableRefObject,
   type ReactElement,
@@ -57,18 +64,17 @@ import {
   formatElapsedMmSs,
   formatShortEffortLabel,
   getEngineBrandColor,
+  withAlpha,
 } from "./palette";
 import type { CindyRuntimeStore, ProviderCatalogEntry } from "./runtime-store";
 import { useQueuedSettingsPatch } from "./use-queued-settings";
 import {
   type CindyFloatingMenuSpec,
   attachCindyDelegatedContextMenu,
-  attachCindyNativeHistoryContextMenu,
   copyTextOnWeb,
   disposeCindyContextMenu,
   isDocumentVisible,
   isWebFloatingMenuSupported,
-  markNativeHistoryRowDeleted,
   navigateToNewWorkspaceFallback,
   openCindyFloatingMenuAtElement,
   subscribeVisibilityChange,
@@ -299,6 +305,7 @@ interface WorkspaceRowSlice {
   readonly directory: string;
   readonly kind: PluginWorkspaceSnapshot["kind"];
   readonly indicator: PluginWorkspaceSnapshot["indicator"];
+  readonly indicatorLabel: string | null;
   readonly pinnedAt: string | null;
   readonly branch: string | null;
   readonly background: boolean;
@@ -319,6 +326,7 @@ function selectWorkspaceRow(ws: PluginWorkspaceSnapshot): WorkspaceRowSlice {
     directory: ws.directory,
     kind: ws.kind,
     indicator: ws.indicator,
+    indicatorLabel: ws.indicatorLabel ?? null,
     pinnedAt: ws.pinnedAt,
     branch: ws.branch,
     background: ws.background,
@@ -345,6 +353,7 @@ function selectWorkspaceRowEqual(
     a.directory === b.directory &&
     a.kind === b.kind &&
     a.indicator === b.indicator &&
+    a.indicatorLabel === b.indicatorLabel &&
     a.pinnedAt === b.pinnedAt &&
     a.branch === b.branch &&
     a.background === b.background &&
@@ -361,6 +370,7 @@ interface PrimaryAgentRowSlice {
   readonly model: string | null;
   readonly thinkingOptionId: string | null;
   readonly status: PluginAgentSnapshot["status"];
+  readonly backgroundWorkCount: number;
   /** Stable fallback start timestamp while running (ignores per-chunk lastActivityAt ticks). */
   readonly runningFallbackStartMs: number;
   /** Idle activity timestamp (zeroed while running so streaming chunks never re-render rows). */
@@ -375,6 +385,7 @@ function selectPrimaryAgent(a: PluginAgentSnapshot): PrimaryAgentRowSlice {
     model: a.model,
     thinkingOptionId: a.thinkingOptionId,
     status: a.status,
+    backgroundWorkCount: typeof a.backgroundWork?.count === "number" ? a.backgroundWork.count : 0,
     runningFallbackStartMs: isStreaming ? parseMs(a.createdAt) : 0,
     idleActivityMs: isStreaming ? 0 : agentActivityMs(a),
   };
@@ -392,6 +403,7 @@ function selectPrimaryAgentEqual(
     a.model === b.model &&
     a.thinkingOptionId === b.thinkingOptionId &&
     a.status === b.status &&
+    a.backgroundWorkCount === b.backgroundWorkCount &&
     a.runningFallbackStartMs === b.runningFallbackStartMs &&
     a.idleActivityMs === b.idleActivityMs
   );
@@ -429,7 +441,7 @@ function rankPrimaryAgent(agent: PluginAgentSnapshot): number {
     case "initializing":
       return 5;
     case "idle":
-      return 4;
+      return (agent.backgroundWork?.count ?? 0) > 0 ? 4.5 : 4;
     case "error":
       return 3;
     case "closed":
@@ -439,8 +451,31 @@ function rankPrimaryAgent(agent: PluginAgentSnapshot): number {
   }
 }
 
+function isWorkspaceInProgress(w: PluginWorkspaceSnapshot): boolean {
+  return w.indicator === "running" || w.indicator === "waiting";
+}
+
+function rankActiveWorkspace(w: PluginWorkspaceSnapshot): number {
+  if (w.indicator === "running") return 2;
+  if (w.indicator === "waiting") return 1;
+  return 0;
+}
+
 function selectProjectTitle(p: PluginProjectSnapshot): string {
   return p.displayName;
+}
+
+function selectWorkspaceProjectRef(ws: PluginWorkspaceSnapshot): ProjectRef {
+  return ws.project;
+}
+
+function selectWorkspaceProjectRefEqual(
+  a: ProjectRef | null,
+  b: ProjectRef | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.key === b.key;
 }
 
 function sanitizeDomId(raw: string): string {
@@ -536,9 +571,42 @@ const ProjectTitleText = memo(function ProjectTitleText({
   );
 });
 
+const FallbackWorkspaceProjectIcon = memo(function FallbackWorkspaceProjectIcon({
+  workspaceRef,
+  folderName,
+  collapsed,
+  tokens,
+}: {
+  workspaceRef: WorkspaceRef;
+  folderName: string;
+  collapsed: boolean;
+  tokens: CindySurfaceTokens;
+}) {
+  const projectRef = useWorkspace(
+    workspaceRef,
+    selectWorkspaceProjectRef,
+    selectWorkspaceProjectRefEqual,
+  );
+  if (typeof ProjectIcon === "function" && projectRef) {
+    return (
+      <View style={styles.folderIconSlot} {...TS_IGNORE}>
+        <ProjectIcon project={projectRef} size={14} displayName={folderName} />
+      </View>
+    );
+  }
+  return (
+    <Icon
+      name={collapsed ? "Folder" : "FolderOpen"}
+      size={13}
+      color={collapsed ? tokens.textTertiary : tokens.textSecondary}
+    />
+  );
+});
+
 const CindyProjectFolderHeader = memo(function CindyProjectFolderHeader({
   groupKey,
   projectRef,
+  firstWorkspaceRef,
   fallbackTitle,
   count,
   collapsed,
@@ -548,6 +616,7 @@ const CindyProjectFolderHeader = memo(function CindyProjectFolderHeader({
 }: {
   groupKey: string;
   projectRef: ProjectRef | null;
+  firstWorkspaceRef: WorkspaceRef | null;
   fallbackTitle: string;
   count: number;
   collapsed: boolean;
@@ -576,11 +645,28 @@ const CindyProjectFolderHeader = memo(function CindyProjectFolderHeader({
           size={12.5}
           color={tokens.textTertiary}
         />
-        <Icon
-          name={collapsed ? "Folder" : "FolderOpen"}
-          size={13}
-          color={collapsed ? tokens.textTertiary : tokens.textSecondary}
-        />
+        {typeof ProjectIcon === "function" && projectRef ? (
+          <View style={styles.folderIconSlot} {...TS_IGNORE}>
+            <ProjectIcon
+              project={projectRef}
+              size={14}
+              displayName={fallbackTitle}
+            />
+          </View>
+        ) : typeof ProjectIcon === "function" && firstWorkspaceRef ? (
+          <FallbackWorkspaceProjectIcon
+            workspaceRef={firstWorkspaceRef}
+            folderName={fallbackTitle}
+            collapsed={collapsed}
+            tokens={tokens}
+          />
+        ) : (
+          <Icon
+            name={collapsed ? "Folder" : "FolderOpen"}
+            size={13}
+            color={collapsed ? tokens.textTertiary : tokens.textSecondary}
+          />
+        )}
         {projectRef ? (
           <ProjectTitleText
             projectRef={projectRef}
@@ -775,9 +861,39 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
     ws.indicator === "running" ||
     primaryAgent?.status === "running" ||
     primaryAgent?.status === "initializing";
+  const backgroundWorkCount = primaryAgent?.backgroundWorkCount ?? 0;
   const isNeedsInput = !isRunning && ws.indicator === "needs_input";
-  const isFailed = !isRunning && (ws.indicator === "failed" || primaryAgent?.status === "error");
-  const isAttention = !isRunning && ws.indicator === "attention";
+  const isFailed =
+    !isRunning && !isNeedsInput && (ws.indicator === "failed" || primaryAgent?.status === "error");
+  const isWaiting =
+    !isRunning &&
+    !isNeedsInput &&
+    !isFailed &&
+    (ws.indicator === "waiting" || backgroundWorkCount > 0);
+  const isAttention =
+    !isRunning && !isNeedsInput && !isFailed && !isWaiting && ws.indicator === "attention";
+
+  const waitingColor = tokens.dark
+    ? CINDY_COLORS.statusWaitingDark
+    : CINDY_COLORS.statusWaiting;
+  const trimmedIndicatorLabel = ws.indicatorLabel?.trim() ?? "";
+  const waitingCountSuffix =
+    backgroundWorkCount > 0
+      ? ` ${backgroundWorkCount}`
+      : trimmedIndicatorLabel &&
+          trimmedIndicatorLabel.toLowerCase() !== "waiting" &&
+          trimmedIndicatorLabel !== strings.statusWaiting &&
+          trimmedIndicatorLabel.length <= 8
+        ? ` · ${trimmedIndicatorLabel}`
+        : "";
+  const waitingBadgeLabel = `${strings.statusWaiting}${waitingCountSuffix}`;
+  const waitingA11yLabel =
+    trimmedIndicatorLabel &&
+    trimmedIndicatorLabel.toLowerCase() !== strings.statusWaiting.toLowerCase()
+      ? `${strings.statusWaiting} (${trimmedIndicatorLabel})`
+      : backgroundWorkCount > 0
+        ? `${strings.statusWaiting} (${backgroundWorkCount})`
+        : strings.statusWaiting;
 
   const showRemoteArc = isRemoteHost && displayConfig.sidebarShowRemoteSignal;
   const showBrandColor = !isRunning && (isActive || hovered);
@@ -789,7 +905,9 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
           tokens.dark,
           isActive ? tokens.textEmphasis : tokens.textSecondary,
         )
-      : tokens.textSecondary;
+      : isWaiting
+        ? waitingColor
+        : tokens.textSecondary;
   const engineIcon = getEngineSvgIcon(provider, modelId, {
     color: iconColor,
     remote: showRemoteArc,
@@ -798,7 +916,7 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
   });
 
   const subtitleParts: string[] = [];
-  if (displayConfig.sidebarShowModelSubtitle && (isRunning || isActive)) {
+  if (displayConfig.sidebarShowModelSubtitle && (isRunning || isWaiting || isActive)) {
     if (isRemoteHost && hostLabel) subtitleParts.push(hostLabel);
     if (compactModel) subtitleParts.push(compactModel);
     if (effortShort) subtitleParts.push(effortShort);
@@ -951,6 +1069,27 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
             accessibilityLabel={strings.statusFailed}
             style={[styles.statusDot, { backgroundColor: CINDY_COLORS.statusError }]}
           />
+        ) : isWaiting ? (
+          <View
+            accessibilityLabel={waitingA11yLabel}
+            style={[
+              styles.waitingBadge,
+              {
+                backgroundColor: withAlpha(waitingColor, tokens.dark ? 0.14 : 0.1),
+                borderColor: withAlpha(waitingColor, tokens.dark ? 0.34 : 0.28),
+              },
+            ]}
+            {...TS_IGNORE}
+          >
+            <View style={[styles.waitingRing, { borderColor: waitingColor }]} />
+            <Text
+              numberOfLines={1}
+              style={[styles.waitingBadgeText, { color: waitingColor }]}
+              {...TS_IGNORE}
+            >
+              {waitingBadgeLabel}
+            </Text>
+          </View>
         ) : isAttention ? (
           <View
             accessibilityLabel={strings.statusAttention}
@@ -1106,9 +1245,13 @@ const CindyProjectGroupedBody = memo(function CindyProjectGroupedBody({
           pinRunningTop &&
           !w.background &&
           !w.archivingAt &&
-          w.indicator === "running" &&
+          isWorkspaceInProgress(w) &&
           matchesSearch(w),
-        orderBy: sortByRecency,
+        orderBy: (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => {
+          const rankDiff = rankActiveWorkspace(b) - rankActiveWorkspace(a);
+          if (rankDiff !== 0) return rankDiff;
+          return sortByRecency(a, b);
+        },
       }),
       [pinRunningTop, matchesSearch, sortByRecency],
     ),
@@ -1120,12 +1263,12 @@ const CindyProjectGroupedBody = memo(function CindyProjectGroupedBody({
         where: (w: PluginWorkspaceSnapshot) =>
           !w.background &&
           !w.archivingAt &&
-          w.indicator !== "running" &&
+          (!pinRunningTop || !isWorkspaceInProgress(w)) &&
           w.pinnedAt !== null &&
           matchesSearch(w),
         orderBy: sortByRecency,
       }),
-      [matchesSearch, sortByRecency],
+      [pinRunningTop, matchesSearch, sortByRecency],
     ),
   );
 
@@ -1135,12 +1278,12 @@ const CindyProjectGroupedBody = memo(function CindyProjectGroupedBody({
         where: (w: PluginWorkspaceSnapshot) =>
           !w.background &&
           !w.archivingAt &&
-          (!pinRunningTop || w.indicator !== "running") &&
+          (!pinRunningTop || !isWorkspaceInProgress(w)) &&
           w.pinnedAt === null &&
           matchesSearch(w),
         orderBy: (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => {
-          if (a.indicator === "running" && b.indicator !== "running") return -1;
-          if (b.indicator === "running" && a.indicator !== "running") return 1;
+          const rankDiff = rankActiveWorkspace(b) - rankActiveWorkspace(a);
+          if (rankDiff !== 0) return rankDiff;
           return pickWorkspaceActivityMs(b) - pickWorkspaceActivityMs(a);
         },
         groupBy: (w: PluginWorkspaceSnapshot) => ({
@@ -1212,11 +1355,13 @@ const CindyProjectGroupedBody = memo(function CindyProjectGroupedBody({
       {projectGroups.map((group) => {
         const isCollapsed = !hasActiveSearch && collapsedSet.has(group.key);
         const projectRef = projectRefByKey.get(group.key) ?? null;
+        const firstWorkspaceRef = group.items[0] ?? null;
         return (
           <View key={group.key} style={styles.folderSection}>
             <CindyProjectFolderHeader
               groupKey={group.key}
               projectRef={projectRef}
+              firstWorkspaceRef={firstWorkspaceRef}
               fallbackTitle={group.title || group.key}
               count={group.items.length}
               collapsed={isCollapsed}
@@ -1254,9 +1399,13 @@ const CindyStatusGroupedBody = memo(function CindyStatusGroupedBody({
         where: (w: PluginWorkspaceSnapshot) =>
           !w.background &&
           !w.archivingAt &&
-          w.indicator === "running" &&
+          isWorkspaceInProgress(w) &&
           matchesSearch(w),
-        orderBy: sortByRecency,
+        orderBy: (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => {
+          const rankDiff = rankActiveWorkspace(b) - rankActiveWorkspace(a);
+          if (rankDiff !== 0) return rankDiff;
+          return sortByRecency(a, b);
+        },
       }),
       [matchesSearch, sortByRecency],
     ),
@@ -1268,7 +1417,7 @@ const CindyStatusGroupedBody = memo(function CindyStatusGroupedBody({
         where: (w: PluginWorkspaceSnapshot) =>
           !w.background &&
           !w.archivingAt &&
-          w.indicator !== "running" &&
+          !isWorkspaceInProgress(w) &&
           w.pinnedAt !== null &&
           matchesSearch(w),
         orderBy: sortByRecency,
@@ -1283,7 +1432,7 @@ const CindyStatusGroupedBody = memo(function CindyStatusGroupedBody({
         where: (w: PluginWorkspaceSnapshot) =>
           !w.background &&
           !w.archivingAt &&
-          w.indicator !== "running" &&
+          !isWorkspaceInProgress(w) &&
           w.pinnedAt === null &&
           matchesSearch(w),
         orderBy: (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => {
@@ -2446,7 +2595,6 @@ export function createCindySidebarView(options: {
               return false;
             }
             setArchivedItems((prev) => prev.filter((item) => item.id !== target.agentId));
-            markNativeHistoryRowDeleted(resolvedHostId, target.agentId);
             leaveAgentIfActive(target.agentId, resolvedHostId);
             toast.show(strings.toastDeleted, { variant: "success", durationMs: 1800 });
             return true;
@@ -2538,169 +2686,13 @@ export function createCindySidebarView(options: {
       ],
     );
 
-    const archivedItemIdSet = useMemo(
-      () => new Set(archivedItems.map((item) => item.id)),
-      [archivedItems],
-    );
-
-    // Attach one lightweight delegated right-click listener for Paseo Desktop's native History screen.
-    // Reads exact `data-testid="agent-row-${serverId}-${agentId}"` — zero MutationObserver, zero timers.
-    const nativeHistoryCtxRef = useRef({
-      hosts,
-      tokens,
-      strings,
-      menuCallbacks,
-      archivedItemIdSet,
-    });
-    nativeHistoryCtxRef.current = {
-      hosts,
-      tokens,
-      strings,
-      menuCallbacks,
-      archivedItemIdSet,
-    };
-
-    useEffect(() => {
-      if (Platform.OS !== "web") return;
-      let cancelled = false;
-      if (!localHostIdRef.current) {
-        void paseo.hosts
-          .list()
-          .then((dir) => {
-            if (!cancelled && dir.self.serverId) {
-              localHostIdRef.current = dir.self.serverId;
-            }
-          })
-          .catch(() => {
-            // Keep null; shouldIntercept fails closed on multi-host setups until resolved.
-          });
-      }
-      const detach = attachCindyNativeHistoryContextMenu({
-        getSidebarRoot: () => rootRef.current,
-        sidebarFallbackId: rootDomId,
-        getKnownHostIds: () => {
-          const ids = nativeHistoryCtxRef.current.hosts.map((h) => h.serverId);
-          if (localHostIdRef.current) ids.push(localHostIdRef.current);
-          return ids;
-        },
-        shouldIntercept: (hit) => {
-          const localServerId = localHostIdRef.current;
-          if (localServerId) {
-            if (hit.hostId !== localServerId) return false;
-          } else {
-            const knownHosts = nativeHistoryCtxRef.current.hosts;
-            if (knownHosts.length !== 1 || knownHosts[0]?.serverId !== hit.hostId) {
-              return false;
-            }
-          }
-          return (
-            hit.hasArchivedBadgeHint ||
-            nativeHistoryCtxRef.current.archivedItemIdSet.has(hit.agentId)
-          );
-        },
-        resolveSpec: async (hit) => {
-          let localServerId = localHostIdRef.current;
-          if (!localServerId) {
-            try {
-              const dir = await paseo.hosts.list();
-              if (dir.self.serverId) {
-                localServerId = dir.self.serverId;
-                localHostIdRef.current = localServerId;
-              }
-            } catch {
-              // Server RPC still enforces host ownership on delete.
-            }
-          }
-          const isLocal = Boolean(localServerId) && hit.hostId === localServerId;
-          if (!isLocal) return null;
-
-          let isArchived =
-            hit.hasArchivedBadgeHint ||
-            nativeHistoryCtxRef.current.archivedItemIdSet.has(hit.agentId);
-          let directory: string | null = null;
-          let workspaceId = "";
-          let indicator = "idle";
-          let modelLabel: string | null = null;
-          let snapTitle = "";
-
-          try {
-            const snap = await paseo.agents.ref(hit.agentId).refresh();
-            if (snap?.agent) {
-              isArchived = Boolean(snap.agent.archivedAt);
-              directory = snap.agent.cwd || null;
-              workspaceId = snap.agent.workspaceId ?? "";
-              snapTitle = (snap.agent.title ?? "").trim();
-              indicator =
-                snap.agent.status === "running" || snap.agent.status === "initializing"
-                  ? "running"
-                  : (snap.agent.pendingPermissions?.length ?? 0) > 0
-                    ? "needs_input"
-                    : "idle";
-              const modelMeta = store.findModelInfo(snap.agent.provider, snap.agent.model);
-              modelLabel = compactModelDisplayName(snap.agent.model, modelMeta?.label) || null;
-            }
-          } catch {
-            // Keep DOM badge hint; server RPC verifies archivedAt authoritatively before deleting.
-          }
-
-          if (!isArchived) return null;
-
-          const latest = nativeHistoryCtxRef.current;
-          const title =
-            hit.workspaceTitle || hit.agentTitle || snapTitle || hit.projectName || hit.agentId;
-          const projectDisplayName =
-            hit.projectName || extractFolderName(directory) || title;
-
-          const target: CindyWorkspaceActionTarget = {
-            ref: null,
-            workspaceId,
-            agentId: hit.agentId,
-            hostId: hit.hostId,
-            projectKey: "",
-            title,
-            defaultName: title,
-            hasCustomTitle: false,
-            projectDisplayName,
-            directory,
-            kind: "local",
-            indicator,
-            pinned: false,
-            isArchived,
-            modelLabel,
-            allowArchive: isLocal && !isArchived,
-            allowRestore: isLocal && isArchived,
-            allowDelete: isLocal && isArchived,
-          };
-
-          const callbacks: CindyWorkspaceMenuCallbacks = {
-            ...latest.menuCallbacks,
-            onDelete: async (deleteTarget) => {
-              const ok = await latest.menuCallbacks.onDelete(deleteTarget);
-              if (ok) {
-                hit.markDeleted();
-              }
-              return ok;
-            },
-          };
-
-          return {
-            target,
-            tokens: latest.tokens,
-            strings: latest.strings,
-            callbacks,
-            initialMode: "menu",
-          };
-        },
-      });
-      return () => {
-        cancelled = true;
-        detach();
-      };
-    }, [paseo, rootDomId, store]);
-
     const handleQuickArchive = useCallback(
       (target: CindyWorkspaceActionTarget, anchorEl: unknown, anchorDomId: string) => {
-        if (target.indicator === "running" || target.indicator === "needs_input") {
+        if (
+          target.indicator === "running" ||
+          target.indicator === "waiting" ||
+          target.indicator === "needs_input"
+        ) {
           const spec: CindyFloatingMenuSpec = {
             target,
             tokens,
@@ -3090,6 +3082,13 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 8,
   },
+  folderIconSlot: {
+    width: 14,
+    height: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
   folderTitle: {
     flex: 1,
     minWidth: 0,
@@ -3173,6 +3172,30 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 9999,
+  },
+  waitingBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 9999,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 86,
+  },
+  waitingRing: {
+    width: 6,
+    height: 6,
+    borderRadius: 9999,
+    borderWidth: 1.5,
+    flexShrink: 0,
+  },
+  waitingBadgeText: {
+    fontSize: 10,
+    lineHeight: 13,
+    fontWeight: "500",
+    fontVariant: ["tabular-nums"],
+    flexShrink: 1,
   },
   emptyWrap: {
     paddingVertical: 28,

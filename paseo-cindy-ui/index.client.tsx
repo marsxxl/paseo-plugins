@@ -23,6 +23,7 @@ import { cindyUiSettings } from "./shared/settings";
 
 const SIDEBAR_VIEW_ID = "cindy-sidebar";
 const SETTINGS_ID = "cindy-ui";
+const TOGGLE_SIDEBAR_ACTION_ID = "toggle-cindy-sidebar";
 
 const AGENT_COMPOSER_MARKER = (
   Platform.OS === "web" ? { dataSet: { cindyAgentComposer: "1", tsIgnore: "1" } } : {}
@@ -135,6 +136,9 @@ export default function contribute(client: PluginClientContext) {
   const CindySettingsScreen = createCindySettingsScreen({
     store,
     hostLocale: client.i18n.locale,
+    sidebarView: client.sidebarView,
+    sidebarViewId: SIDEBAR_VIEW_ID,
+    toggleSidebarActionId: TOGGLE_SIDEBAR_ACTION_ID,
   });
   const removeSettingsScreen = client.addSettingsScreen({
     id: SETTINGS_ID,
@@ -143,7 +147,30 @@ export default function contribute(client: PluginClientContext) {
     Component: CindySettingsScreen,
   });
 
-  // 7. Register Command Center entries (open settings + instant restore/hide native model buttons).
+  // 7. Register official sidebarView toggle action + Mod+Shift+S keybinding + Command Center entries.
+  const removeToggleSidebarAction = client.addAction({
+    id: TOGGLE_SIDEBAR_ACTION_ID,
+    title: strings.cmdToggleSidebar,
+    icon: "PanelLeft",
+    context: "global",
+    async run() {
+      if (client.sidebarView) {
+        await client.sidebarView.toggle(SIDEBAR_VIEW_ID);
+      }
+    },
+  });
+
+  const removeToggleSidebarKeybinding = client.addKeybinding({
+    action: TOGGLE_SIDEBAR_ACTION_ID,
+    combo: "Mod+Shift+S",
+  });
+
+  const removeToggleSidebarCmd = client.addCommandCenterItem({
+    id: TOGGLE_SIDEBAR_ACTION_ID,
+    action: TOGGLE_SIDEBAR_ACTION_ID,
+    keywords: ["cindy", "sidebar", "toggle", "minimal", "侧边栏", "切换", "极简"],
+  });
+
   const removeOpenSettingsCmd = client.addCommandCenterItem({
     id: "cindy-open-settings",
     title: strings.cmdOpenSettings,
@@ -166,14 +193,20 @@ export default function contribute(client: PluginClientContext) {
     },
   });
 
-  // 8. Register `/cindy` slash command (`/cindy restore`, `/cindy hide`, or `/cindy` for settings).
+  // 8. Register `/cindy` slash command (`/cindy sidebar`, `/cindy restore`, `/cindy hide`, or `/cindy` for settings).
   const removeSlash = client.addSlashCommand({
     name: "cindy",
     description: strings.slashDescription,
     argumentHint: strings.slashArgHint,
     context: "workspace",
-    onSubmit({ args, openSettings: open }) {
+    async onSubmit({ args, openSettings: open }) {
       const cmd = args.trim().toLowerCase();
+      if (cmd === "sidebar" || cmd === "侧边栏") {
+        if (client.sidebarView) {
+          await client.sidebarView.toggle(SIDEBAR_VIEW_ID);
+        }
+        return;
+      }
       if (cmd === "restore" || cmd === "show" || cmd === "恢复") {
         store.patchSettings({ hideNativeModelControls: false });
         return;
@@ -194,6 +227,9 @@ export default function contribute(client: PluginClientContext) {
     removeSlash();
     removeToggleNativeCmd();
     removeOpenSettingsCmd();
+    removeToggleSidebarCmd();
+    removeToggleSidebarKeybinding();
+    removeToggleSidebarAction();
     removeSettingsScreen();
     removeSidebarView();
     removeSettingsBridge();

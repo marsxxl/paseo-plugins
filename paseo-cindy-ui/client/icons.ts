@@ -29,6 +29,14 @@ const GEMINI_STAR_PATH =
 const ANTIGRAVITY_ARCH_PATH =
   "M19.94 20.59c1.09.82 2.73.27 1.23-1.23C16.67 15 17.62 3 12.03 3S7.39 15 2.89 19.36c-1.64 1.64.14 2.05 1.23 1.23c4.23-2.86 3.95-7.91 7.91-7.91s3.68 5.05 7.91 7.91";
 
+/**
+ * Official OpenCode geometric 4x5 blocky "O" mark (opencode.ai/brand) scaled to
+ * an integer 4px grid inside 24x24: outer 16x20 frame with 8x12 inner counter
+ * and signature 8x8 lower inner shade block.
+ */
+const OPENCODE_FRAME_PATH = "M4 2h16v20H4V2zm4 4v12h8V6H8z";
+const OPENCODE_INNER_SHADE_PATH = "M8 10h8v8H8z";
+
 const REMOTE_SIGNAL_SVG_INNER =
   '<path d="M19 1.6A3.8 3.8 0 0 1 22.8 5.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="19.6" cy="4.8" r="1.2" fill="currentColor"/>';
 
@@ -71,6 +79,15 @@ function buildAntigravityArchBody(
   );
 }
 
+function buildOpenCodeBody(scaleTransform: string): string {
+  return (
+    `<g${scaleTransform}>` +
+    `<path fill="currentColor" fill-opacity="0.35" d="${OPENCODE_INNER_SHADE_PATH}"/>` +
+    `<path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="${OPENCODE_FRAME_PATH}"/>` +
+    "</g>"
+  );
+}
+
 export interface CindySvgIconOptions {
   color?: string;
   remote?: boolean;
@@ -90,6 +107,7 @@ function wrapSvg(inner: string, color?: string): PluginSvgIcon {
 export type EngineGlyphKind =
   | "claude"
   | "codex"
+  | "opencode"
   | "pi"
   | "antigravity"
   | "gemini"
@@ -129,6 +147,7 @@ export function resolveEngineGlyphKind(
   const p = (provider ?? "").toLowerCase();
   if (p.includes("claude")) return "claude";
   if (p.includes("codex")) return "codex";
+  if (p.includes("opencode") || p === "open-code" || p === "open_code") return "opencode";
   if (p === "pi" || p.startsWith("pi-") || p.endsWith("-pi")) return "pi";
   if (p.includes("antigravity") || p === "agy") return "antigravity";
   if (p.includes("gemini") || p.includes("google")) return "gemini";
@@ -141,7 +160,7 @@ export function resolveEngineGlyphKind(
 
 /**
  * Returns the provider/brand mark for model rows, rail, and composer pill
- * (e.g. Anthropic A\, OpenAI blossom, Pi π, Antigravity floating arch, Gemini 4-point star).
+ * (e.g. Anthropic A\, OpenAI blossom, OpenCode block O, Pi π, Antigravity floating arch, Gemini 4-point star).
  */
 export function getBrandSvgIcon(
   provider: string | null | undefined,
@@ -162,6 +181,9 @@ export function getBrandSvgIcon(
     case "openai":
       body = `<g${scaleTransform}><path fill="currentColor" d="${OPENAI_PATH}"/></g>`;
       break;
+    case "opencode":
+      body = buildOpenCodeBody(scaleTransform);
+      break;
     case "pi":
       body = `<g${scaleTransform} fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 6.6h16.8"/><path d="M8.4 6.6v11.8"/><path d="M15.6 6.6v9.6c0 1.5.9 2.2 2.4 2.2"/></g>`;
       break;
@@ -181,7 +203,7 @@ export function getBrandSvgIcon(
 
 /**
  * Returns the agent harness / CLI mark for sidebar task rows and model row right-hand badges
- * (Claude Code pixel face, Codex flower + `>_`, Pi `π`, Antigravity floating arch, Gemini).
+ * (Claude Code pixel face, Codex flower + `>_`, OpenCode block O, Pi `π`, Antigravity floating arch, Gemini).
  */
 export function getEngineSvgIcon(
   provider: string | null | undefined,
@@ -203,6 +225,9 @@ export function getEngineSvgIcon(
       break;
     case "openai":
       body = `<g${scaleTransform}><path fill="currentColor" d="${OPENAI_PATH}"/></g>`;
+      break;
+    case "opencode":
+      body = buildOpenCodeBody(scaleTransform);
       break;
     case "pi":
       body = `<g${scaleTransform} fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 6.6h16.8"/><path d="M8.4 6.6v11.8"/><path d="M15.6 6.6v9.6c0 1.5.9 2.2 2.4 2.2"/></g>`;

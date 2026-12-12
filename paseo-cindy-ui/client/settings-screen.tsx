@@ -1,14 +1,20 @@
-import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
+import {
+  type PluginSidebarViewController,
+  type PluginSurfaceProps,
+  useSettings,
+} from "@getpaseo/plugin/client";
 import {
   ScrollView,
   SettingsAction,
   SettingsCard,
+  SettingsRow,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
+  Shortcut,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import {
   type CindyUiSettings,
@@ -25,12 +31,38 @@ import { useQueuedSettingsPatch } from "./use-queued-settings";
 export function createCindySettingsScreen(options: {
   store: CindyRuntimeStore;
   hostLocale: string;
+  sidebarView?: PluginSidebarViewController;
+  sidebarViewId: string;
+  toggleSidebarActionId: string;
 }) {
-  const { store, hostLocale } = options;
+  const { store, hostLocale, sidebarView, sidebarViewId, toggleSidebarActionId } = options;
 
   return function CindySettingsScreen({ theme, layout }: PluginSurfaceProps) {
     const settingsState = useSettings(cindyUiSettings);
     const toast = useToast();
+    const [sidebarBusy, setSidebarBusy] = useState(false);
+
+    const subscribeSidebarView = useCallback(
+      (onStoreChange: () => void) => {
+        if (!sidebarView) return () => {};
+        const cleanup = sidebarView.subscribe(onStoreChange);
+        return () => {
+          void cleanup();
+        };
+      },
+      [sidebarView],
+    );
+
+    const getSidebarActive = useCallback(
+      () => (sidebarView ? sidebarView.isActive(sidebarViewId) : false),
+      [sidebarView, sidebarViewId],
+    );
+
+    const isSidebarActive = useSyncExternalStore(
+      subscribeSidebarView,
+      getSidebarActive,
+      getSidebarActive,
+    );
     const patchSettings = useQueuedSettingsPatch(
       settingsState,
       (err) => toast.error(err),
@@ -65,6 +97,23 @@ export function createCindySettingsScreen(options: {
         variant: "info",
       });
     };
+
+    const handleToggleSidebar = useCallback(
+      async (nextEnabled: boolean) => {
+        if (!sidebarView || sidebarBusy) return;
+        if (nextEnabled === sidebarView.isActive(sidebarViewId)) return;
+        setSidebarBusy(true);
+        try {
+          await sidebarView.toggle(sidebarViewId);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "";
+          toast.error(msg || strings.toastSidebarToggleFailed);
+        } finally {
+          setSidebarBusy(false);
+        }
+      },
+      [sidebarView, sidebarViewId, sidebarBusy, toast, strings.toastSidebarToggleFailed],
+    );
 
     const handleReset = async () => {
       const ok = await patchSettings.reset();
@@ -147,18 +196,47 @@ export function createCindySettingsScreen(options: {
         </SettingsSection>
 
         {/* Section 2: Cindy Minimal Sidebar */}
-        <SettingsSection title={strings.settingsSectionSidebar}>
-          <View
-            style={[
-              styles.tipBanner,
-              { backgroundColor: tokens.chipBg, borderColor: tokens.border },
-            ]}
-          >
-            <Text style={[styles.tipText, { color: tokens.textSecondary }]}>
-              {strings.settingsSidebarHowToEnable}
-            </Text>
-          </View>
+        <SettingsSection
+          title={strings.settingsSectionSidebar}
+          trailing={
+            sidebarView && Platform.OS !== "web" && typeof Shortcut === "function" ? (
+              <Shortcut action={toggleSidebarActionId} />
+            ) : undefined
+          }
+        >
+          {!sidebarView ? (
+            <View
+              style={[
+                styles.tipBanner,
+                { backgroundColor: tokens.chipBg, borderColor: tokens.border },
+              ]}
+            >
+              <Text style={[styles.tipText, { color: tokens.textSecondary }]}>
+                {strings.settingsSidebarHowToEnable}
+              </Text>
+            </View>
+          ) : null}
           <SettingsCard>
+            {sidebarView ? (
+              <>
+                <SettingsSwitch
+                  label={strings.settingsEnableSidebar}
+                  hint={strings.settingsEnableSidebarHint}
+                  value={isSidebarActive}
+                  disabled={sidebarBusy}
+                  onValueChange={(v) => void handleToggleSidebar(v)}
+                />
+                {Platform.OS === "web" && typeof Shortcut === "function" ? (
+                  <SettingsRow
+                    label={strings.settingsSidebarShortcut}
+                    hint={strings.settingsSidebarShortcutHint}
+                  >
+                    <Shortcut action={toggleSidebarActionId} />
+                  </SettingsRow>
+                ) : null}
+              </>
+            ) : null}
+
             <SettingsSelect<SidebarGrouping>
               label={strings.settingsSidebarGrouping}
               hint={strings.settingsSidebarGroupingHint}

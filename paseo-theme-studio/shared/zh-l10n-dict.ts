@@ -1,7 +1,7 @@
 /**
  * Offline, zero-DOM dictionary and safe parameterized templates for completing
  * untranslated English and half-translated mixed zh+en chrome strings in
- * Paseo 0.20.x's zh-CN desktop/web UI.
+ * Paseo 0.20.x–0.21.x's zh-CN desktop/web UI.
  *
  * Strictly intended for UI chrome containers only (sidebars, settings, menus,
  * dialogs, toolbars, tooltips) — never applied to chat prose, code blocks,
@@ -327,6 +327,7 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   "Command is required": "命令为必填项",
   "Space-separated arguments passed to the command": "传递给命令的参数（以空格分隔）",
   "Saving...": "正在保存…",
+  "Saving…": "正在保存…",
   "Remove profile?": "移除此终端配置？",
   "Move up": "上移",
   "Move down": "下移",
@@ -455,6 +456,25 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
  */
 export const ZH_SETTINGS_EXACT_MAP: Readonly<Record<string, string>> = {
   diagnostic: "诊断信息",
+
+  // Paseo 0.21.x Settings: Plugin client-execution trust prompt & required-plugin controls (missing in zh-CN)
+  Plugin: "插件",
+  Allow: "允许",
+  "Don't allow": "不允许",
+  "Allow plugin in this app?": "允许在此应用中运行插件？",
+  "This plugin runs unsandboxed code in Paseo and can reach your connected hosts. Only allow plugins you trust.":
+    "此插件会在 Paseo 中运行无沙箱代码并可访问已连接的主机，请仅允许你信任的插件。",
+  blocked: "已拦截",
+  "Blocked on this device": "已在此设备上拦截",
+  "This plugin runs on the host, but its app code is blocked here.":
+    "此插件运行在主机上，但其客户端代码已在此设备上被拦截。",
+  "App code for this plugin is blocked on this device.":
+    "此插件的客户端代码已在此设备上被拦截。",
+  "Allow on this device": "在此设备上允许",
+  "Block on this device": "在此设备上拦截",
+  required: "必需",
+  Required: "必需",
+  "Stop daemon if this plugin fails": "此插件失败时停止后台服务",
 
   // Local registry-compliant plugin manifests (Settings -> Plugins displays root English fields locally)
   "Chat Navigator & Search": "对话导航与检索",
@@ -605,6 +625,23 @@ const ZH_SETTINGS_ENTITY_PATTERNS: readonly UiPattern[] = [
   { re: new RegExp(`^Uninstalled (${PLUGIN_NAME_SRC})$`), replace: (_, name) => `已卸载 ${name}` },
   { re: new RegExp(`^Kept (${PLUGIN_NAME_SRC})$`), replace: (_, name) => `已保留 ${name}` },
   { re: new RegExp(`^(${PLUGIN_SLUG_SRC}) updated$`), replace: (_, name) => `${name} 已更新` },
+  { re: /^(\d+) of (\d+)$/, replace: (_, step, total) => `第 ${step} / ${total} 项` },
+  {
+    re: new RegExp(`^Allowed (${PLUGIN_NAME_SRC}) on this device$`),
+    replace: (_, name) => `已在此设备上允许 ${name}`,
+  },
+  {
+    re: new RegExp(`^Blocked (${PLUGIN_NAME_SRC}) on this device$`),
+    replace: (_, name) => `已在此设备上拦截 ${name}`,
+  },
+  {
+    re: new RegExp(`^Marked (${PLUGIN_NAME_SRC}) as required$`),
+    replace: (_, name) => `已将 ${name} 设为必需`,
+  },
+  {
+    re: new RegExp(`^(${PLUGIN_NAME_SRC}) is no longer required$`),
+    replace: (_, name) => `${name} 已取消必需标记`,
+  },
 ];
 
 export const ZH_PLACEHOLDER_MAP: Readonly<Record<string, string>> = {
@@ -647,6 +684,7 @@ export const ZH_MIXED_EXACT_MAP: Readonly<Record<string, string>> = {
   "正在打开 project...": "正在打开项目…",
   "正在加载 workspace": "正在加载工作区",
   "更新你的 Host 以恢复此 workspace": "更新你的主机以恢复此工作区",
+  "更新你的 Host 以取消归档此 workspace": "更新你的主机以取消归档此工作区",
   "管理 Host": "管理主机",
   "Workspace 不可用": "工作区不可用",
   "Workspace 已归档": "工作区已归档",
@@ -797,7 +835,16 @@ export const ZH_MIXED_EXACT_MAP: Readonly<Record<string, string>> = {
   "没有待处理的 workspace setup": "没有待处理的工作区初始化",
   "此 workspace 没有运行 setup 命令。": "此工作区没有运行初始化命令。",
   "此 workspace 没有运行 setup 命令": "此工作区没有运行初始化命令",
+  "打开 Agent features": "打开智能体功能",
   "Workspace setup 日志": "工作区初始化日志",
+  "Setup 已完成": "初始化已完成",
+  "Setup 失败": "初始化失败",
+  "正在等待 setup 输出": "正在等待初始化输出",
+  "显示 setup": "显示初始化",
+  "最近 workspace": "最近工作区",
+  "暂无最近 workspace": "暂无最近工作区",
+  "切换最近 workspace": "切换最近工作区",
+  "反向切换最近 workspace": "反向切换最近工作区",
   "在 Electron 中打开此 workspace 以使用内置浏览器。":
     "在桌面端中打开此工作区以使用内置浏览器。",
   "正在准备 workspace，Terminal 准备好后会打开...": "正在准备工作区，终端就绪后将自动打开…",
@@ -826,6 +873,7 @@ export const ZH_MIXED_EXACT_MAP: Readonly<Record<string, string>> = {
   "打开 project 设置": "打开项目设置",
   "移除 project": "移除项目",
   "移除 project？": "移除项目？",
+  "从 Paseo 移除此 project，不会删除磁盘上的文件": "从 Paseo 移除此项目，不会删除磁盘上的文件",
   "打开 project 失败": "打开项目失败",
   "更新 host 以移除 projects。": "更新主机以移除项目。",
   "还没有 projects": "还没有项目",

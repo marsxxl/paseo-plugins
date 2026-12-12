@@ -34,9 +34,9 @@ export const SURFACE_SELECTOR =
   `:is([data-testid="combobox-desktop-container"], [data-menu-surface="true"], [data-ts-part="menu"], [data-ts-part="host-menu"], [role="menu"], [role="listbox"], [data-testid="command-center-panel"])${SURFACE_EXCLUDE_SEL}`;
 const IN_SURFACE = `[${TS_SURFACE_ATTR}]`;
 const TRACK_PANEL =
-  ':is([data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"])';
+  ':is([data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="agent-heartbeats-panel"])';
 const TRACK_PLUGIN_PILL =
-  '[data-testid="composer-track-scroll"] :is(button, [role="button"]):not([data-testid="subagents-track-header"]):not([data-testid="agent-task-list-header"]):not([data-testid="background-work"]):not([data-testid="composer-diff-stat-pill"]):not([data-testid="composer-parent-agent-pill"])';
+  '[data-testid="composer-track-scroll"] :is(button, [role="button"]):not([data-testid="subagents-track-header"]):not([data-testid="agent-task-list-header"]):not([data-testid="background-work"]):not([data-testid="agent-heartbeats"]):not([data-testid="composer-diff-stat-pill"]):not([data-testid="composer-parent-agent-pill"])';
 const SLASH = '[data-testid="composer-autocomplete-popover"]';
 const CHIP =
   ':is([data-testid="combined-model-selector"], [data-testid="agent-thinking-selector"], [data-testid="mode-control"])';
@@ -61,8 +61,6 @@ const POPOVER_ENTER =
 
 const PRESSABLE_ACTIONS =
   ':is([data-ts-part="primary"], [data-ts-part="secondary"], [data-ts-part="gate-primary"], [data-ts-part="gate-secondary"], [data-ts-part="composer-pill"], [data-ts-set="primary"], [data-ts-set="control"], [data-ts-set="danger"], [data-ts-set="icon-btn"], [data-testid="scroll-to-bottom-button"], [data-testid="parent-agent-callout-open"])';
-const OPEN_PROJECT_TILE =
-  ':is([data-testid="open-project-submit"], [data-testid="open-project-import-session"], [data-testid="open-project-setup-providers"], [data-testid="open-project-pair-device"])';
 const COMMUNITY_LINK =
   ':is([data-testid="community-links-github-star"], [data-testid="community-links-sponsor"], [data-testid="community-links-discord"])';
 
@@ -206,7 +204,7 @@ ${IN_SURFACE}:not([${TS_PICKER_ATTR}]) :is(button, [role="button"], [role="menui
   background-color: var(--ts-rule) !important;
 }
 
-/* Track panels (Subagents / Tasks / Background work). */
+/* Track panels (Subagents / Tasks / Background work / Heartbeats). */
 :root ${TRACK_PANEL} [role="menuitem"]:not(:disabled):not([aria-disabled="true"]):is(:hover, :focus-visible) {
   background-color: transparent !important;
 }
@@ -559,7 +557,7 @@ ${STOP_BUTTON} > div:empty,
 ${STOP_BUTTON} > div > div:empty {
   background-color: var(--ts-fg) !important;
 }
-:is([data-testid="subagents-track-header"], [data-testid="background-work"], [data-testid="composer-diff-stat-pill"], [data-testid="composer-parent-agent-pill"]) {
+:is([data-testid="subagents-track-header"], [data-testid="background-work"], [data-testid="agent-heartbeats"], [data-testid="composer-diff-stat-pill"], [data-testid="composer-parent-agent-pill"]) {
   height: 24px !important;
   min-height: 24px !important;
   padding: 0 10px !important;
@@ -1246,43 +1244,7 @@ nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"][data-ts-set-nav-act
 [data-ts-set-input] { outline: none !important; }
 [data-ts-set-input]:not([data-ts-set]) { background-color: transparent !important; }
 
-/* Startup / Open Project screen tiles & community links: match Theme Studio card elevation & typography. */
-${OPEN_PROJECT_TILE} {
-  background-color: var(--ts-raised) !important;
-  border-color: var(--ts-rule) !important;
-  border-radius: 12px !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22) !important;
-  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 140ms ease, transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-:root:is(.light, .pluginLight) ${OPEN_PROJECT_TILE} {
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
-}
-${OPEN_PROJECT_TILE}:is(:hover, :focus-visible) {
-  background-color: var(--ts-control) !important;
-  border-color: color-mix(in srgb, var(--ts-muted) 42%, transparent) !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24) !important;
-}
-:root:is(.light, .pluginLight) ${OPEN_PROJECT_TILE}:is(:hover, :focus-visible) {
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.07) !important;
-}
-${OPEN_PROJECT_TILE}:active {
-  transform: scale(0.985);
-}
-@media (prefers-reduced-motion: reduce) {
-  ${OPEN_PROJECT_TILE} { transition: none; }
-  ${OPEN_PROJECT_TILE}:active { transform: none; }
-}
-${OPEN_PROJECT_TILE} > div > [dir]:first-child {
-  font-size: 14px !important;
-  line-height: 20px !important;
-  font-weight: 600 !important;
-  color: var(--ts-fg) !important;
-}
-${OPEN_PROJECT_TILE} > div > [dir]:nth-child(2) {
-  font-size: 12.5px !important;
-  line-height: 18px !important;
-  color: var(--ts-muted) !important;
-}
+/* Community links: match Theme Studio subtle hover & typography. */
 ${COMMUNITY_LINK} {
   border-radius: 8px !important;
   min-height: 30px !important;
@@ -1368,7 +1330,7 @@ ${COMMUNITY_LINK} [dir] {
     border-radius: 18px !important;
     corner-shape: squircle;
   }
-  [data-ts-set="card"], ${OPEN_PROJECT_TILE} {
+  [data-ts-set="card"] {
     border-radius: 16px !important;
     corner-shape: squircle;
   }
@@ -1603,6 +1565,14 @@ ${W} [${TS_WIN_ATTR}="nav-plugins"] {
   background-position: center top;
 }
 ${W} [data-testid="sidebar-footer"] { background-position: center top; }
+${W} [data-testid="sidebar-archived-group"] {
+  background-color: transparent !important;
+}
+${W} [data-testid="sidebar-archived-group"] > div:first-child,
+${W} [data-testid="sidebar-archived-rows"] {
+  background-color: var(--colors-surface-sidebar) !important;
+  border-top-color: var(--ts-w-hair) !important;
+}
 ${W} [data-testid="sidebar-project-workspace-list-scroll"],
 ${W} [data-testid="sidebar-status-list-scroll"] {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
@@ -1611,6 +1581,7 @@ ${W} [data-testid="sidebar-status-list-scroll"] {
 }
 ${W} [${TS_WIN_ATTR}="ws-label"],
 ${W} [data-testid="sidebar-pinned-section-header"] [dir],
+${W} [data-testid="sidebar-archived-section-header"] [dir],
 ${W} [data-testid^="sidebar-status-group-"]:not([data-testid^="sidebar-status-group-rows-"]):not([data-testid^="sidebar-status-group-show-more-"]) [dir] {
   font-size: 12px !important;
   letter-spacing: 0.02em;
@@ -1777,8 +1748,8 @@ const MINIMAL_SIDEBAR_FOOTER_CSS = `
 `;
 
 const HIDE_SCHEDULES_NAV_CSS = `
-/* Hide Paseo native Schedules entry (and any single-child wrapper) in the left sidebar navigation. */
-:root[data-ts-hide-schedules="true"] [data-testid="sidebar-schedules"],
+/* Hide Paseo native Schedules entry (sidebar footer or legacy nav, plus any single-child wrapper). */
+:root[data-ts-hide-schedules="true"] [data-testid="sidebar-schedules"]:not([data-menu-item="true"]),
 :root[data-ts-hide-schedules="true"] [${TS_SCHEDULES_WRAP_ATTR}] {
   display: none !important;
 }

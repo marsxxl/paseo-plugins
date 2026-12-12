@@ -183,7 +183,7 @@ export default function contribute(server: PluginServerContext) {
         { rejectIfNotNewer: true, replaceClearedFields: true },
       );
     }
-    subscribeAgentTelemetry(agentId, context);
+    return subscribeAgentTelemetry(agentId, context);
   });
 
   server.handle(refreshTelemetryRpc, async ({ agentId, allowQuotaFetch }, { paseo }) => {

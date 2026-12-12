@@ -38,17 +38,21 @@ export interface StudioStrings {
   actionReset: string;
   actionDuplicate: string;
   actionDelete: string;
+  actionRestore: string;
+  actionRestorePresets: (count: number) => string;
+  actionRestoreAllPresets: (count: number) => string;
   actionAutoDerive: string;
   actionAutoDeriveHint: string;
   actionCopyJson: string;
   actionImportJson: string;
   actionClose: string;
-  sectionCurated: string;
+  sectionCurated: (count: number) => string;
   sectionCuratedHint: string;
   sectionCustom: string;
   sectionCustomHint: string;
   sectionBuiltin: string;
   sectionBuiltinHint: string;
+  emptyCuratedHint: string;
   emptyCustomHint: string;
   mobileSwitchHint: string;
   editorEmptyTitle: string;
@@ -157,6 +161,8 @@ export interface StudioStrings {
   modalImportLabel: string;
   modalImportPlaceholder: string;
   modalImportBtn: string;
+  restoreModalTitle: string;
+  restoreModalSubtitle: (count: number) => string;
   toastSaved: string;
   toastSaveFailed: string;
   toastCopied: string;
@@ -165,6 +171,9 @@ export interface StudioStrings {
   toastImportNoneAdded: (max: number) => string;
   toastMaxThemesReached: (max: number) => string;
   toastDeleted: string;
+  toastPresetDeleted: string;
+  toastPresetRestored: string;
+  toastPresetsRestoredAll: string;
   toastMobileThemeNote: (name: string) => string;
   toastSlashNotFound: (query: string) => string;
   cmdOpenStudio: string;
@@ -203,17 +212,21 @@ const ZH_STRINGS: StudioStrings = {
   actionReset: "还原更改",
   actionDuplicate: "复制副本",
   actionDelete: "删除",
+  actionRestore: "恢复",
+  actionRestorePresets: (count) => `恢复预设 (${count})`,
+  actionRestoreAllPresets: (count) => `恢复全部预设 (${count})`,
   actionAutoDerive: "根据三基色一键推导全套配色",
   actionAutoDeriveHint: "基于当前背景、文字、强调色与明暗模式，自动补齐其余 11 个表面/边框/侧边栏层级色",
   actionCopyJson: "复制 JSON",
   actionImportJson: "导入 JSON",
   actionClose: "关闭",
-  sectionCurated: `精选预设主题（${CURATED_PRESETS.length} 套）`,
+  sectionCurated: (count) => `精选预设主题（${count} 套）`,
   sectionCuratedHint: "全部通过 Paseo 原生 addTheme 注册，桌面端点击即可切换，移动端可在 设置 → 外观 中选用",
   sectionCustom: "我的自定义主题",
   sectionCustomHint: "支持保存多套个人主题并同步至当前 Daemon 下的全部客户端",
   sectionBuiltin: "Paseo 原生内置主题",
   sectionBuiltinHint: "一键切回 Paseo 官方预设，或派生为自定义主题继续微调",
+  emptyCuratedHint: "当前视图下已没有精选预设主题，可随时点击下方按钮恢复已删除的预设。",
   emptyCustomHint: "还没有自定义主题。点击任意预设卡片的「派生定制」或上方「新建主题」即可开始调色。",
   mobileSwitchHint: "移动端暂不支持插件自动刷新切主题，请在「设置 → 外观 → 主题」中选择已注册的主题名。",
   editorEmptyTitle: "选择或新建一套自定义主题",
@@ -322,6 +335,9 @@ const ZH_STRINGS: StudioStrings = {
   modalImportLabel: "粘贴单套主题或主题包 JSON",
   modalImportPlaceholder: '{\n  "name": "My Theme",\n  "appearance": "light",\n  "colors": { "background": "#efeee9", ... }\n}',
   modalImportBtn: "解析并导入",
+  restoreModalTitle: "恢复已删除的预设主题",
+  restoreModalSubtitle: (count) =>
+    `已移除 ${count} 套预设主题，恢复后将重新注册并显示在主题库与外观设置中。`,
   toastSaved: "主题设置已保存",
   toastSaveFailed: "主题设置保存失败，请重试",
   toastCopied: "主题 JSON 已复制到剪贴板",
@@ -330,6 +346,9 @@ const ZH_STRINGS: StudioStrings = {
   toastImportNoneAdded: (max) => `已达到 ${max} 套自定义主题上限，未导入新主题`,
   toastMaxThemesReached: (max) => `最多支持 ${max} 套自定义主题，请先删除旧主题`,
   toastDeleted: "已删除自定义主题",
+  toastPresetDeleted: "已删除预设主题，可随时点击「恢复预设」找回",
+  toastPresetRestored: "已恢复预设主题",
+  toastPresetsRestoredAll: "已恢复全部精选预设主题",
   toastMobileThemeNote: (name) => `已保存「${name}」，请在 设置 → 外观 → 主题 中选用`,
   toastSlashNotFound: (q) => `未找到匹配「${q}」的主题，已为你打开主题工坊`,
   cmdOpenStudio: "打开主题工坊 (Theme Studio)",
@@ -383,17 +402,21 @@ const EN_STRINGS: StudioStrings = {
   actionReset: "Revert",
   actionDuplicate: "Duplicate",
   actionDelete: "Delete",
+  actionRestore: "Restore",
+  actionRestorePresets: (count) => `Restore Presets (${count})`,
+  actionRestoreAllPresets: (count) => `Restore All (${count})`,
   actionAutoDerive: "Auto-derive full palette from 3 seed colors",
   actionAutoDeriveHint: "Computes all 11 secondary surface, border, muted, and sidebar tokens from background, foreground & accent",
   actionCopyJson: "Copy JSON",
   actionImportJson: "Import JSON",
   actionClose: "Close",
-  sectionCurated: `Curated Presets (${CURATED_PRESETS.length})`,
+  sectionCurated: (count) => `Curated Presets (${count})`,
   sectionCuratedHint: "Registered natively via Paseo addTheme. One-click apply on Desktop/Web; also selectable in Settings → Appearance on mobile.",
   sectionCustom: "My Custom Themes",
   sectionCustomHint: "Synced through your Paseo daemon settings across every connected client.",
   sectionBuiltin: "Paseo Built-in Themes",
   sectionBuiltinHint: "Switch back to native Paseo themes or fork any of them into the editor.",
+  emptyCuratedHint: "No curated presets left in this view. Restore any removed preset anytime.",
   emptyCustomHint: "No custom themes yet. Fork any preset below or click New Theme to start crafting your own palette.",
   mobileSwitchHint: "Select any registered theme under Settings → Appearance → Theme on iOS/Android.",
   editorEmptyTitle: "Pick or create a custom theme",
@@ -502,6 +525,9 @@ const EN_STRINGS: StudioStrings = {
   modalImportLabel: "Paste a single theme or theme pack JSON",
   modalImportPlaceholder: '{\n  "name": "My Theme",\n  "appearance": "light",\n  "colors": { "background": "#efeee9", ... }\n}',
   modalImportBtn: "Parse & Import",
+  restoreModalTitle: "Restore Removed Presets",
+  restoreModalSubtitle: (count) =>
+    `${count} curated preset${count > 1 ? "s" : ""} removed. Restoring re-registers them in Theme Studio and Appearance settings.`,
   toastSaved: "Theme settings saved",
   toastSaveFailed: "Failed to save theme settings",
   toastCopied: "Theme JSON copied to clipboard",
@@ -510,6 +536,9 @@ const EN_STRINGS: StudioStrings = {
   toastImportNoneAdded: (max) => `Custom theme limit (${max}) reached; no new themes imported`,
   toastMaxThemesReached: (max) => `Maximum of ${max} custom themes reached. Delete one first.`,
   toastDeleted: "Custom theme deleted",
+  toastPresetDeleted: "Preset theme removed. Use Restore Presets to bring it back anytime.",
+  toastPresetRestored: "Preset theme restored",
+  toastPresetsRestoredAll: "All curated presets restored",
   toastMobileThemeNote: (name) => `Saved "${name}". Select it in Settings → Appearance → Theme.`,
   toastSlashNotFound: (q) => `No theme matched "${q}". Opened Theme Studio.`,
   cmdOpenStudio: "Open Theme Studio",

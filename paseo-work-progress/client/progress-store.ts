@@ -66,6 +66,8 @@ export interface AgentProgressSnapshot {
   provider: string;
   agentStatus: PaseoAgent["status"];
   isRunning: boolean;
+  waitingCount: number;
+  isWaitingBackground: boolean;
   lastTurnOutcome: TurnOutcome;
   source: ProgressSource | null;
   steps: readonly TrackedStep[];
@@ -111,6 +113,7 @@ interface InternalAgentState {
   workspaceId: string | null;
   provider: string;
   agentStatus: PaseoAgent["status"];
+  waitingCount: number;
   lastTurnOutcome: TurnOutcome;
   source: ProgressSource | null;
   steps: TrackedStep[];
@@ -190,6 +193,23 @@ function parseIsoMs(iso: string | null | undefined, fallback: number): number {
 
 function isAgentActiveStatus(status: PaseoAgent["status"]): boolean {
   return status === "running" || status === "initializing";
+}
+
+function extractWaitingCount(agent: PaseoAgent): number {
+  const rawWaitingOn = (agent as { waitingOn?: unknown }).waitingOn;
+  const waitingOn =
+    typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn > 0
+      ? Math.floor(rawWaitingOn)
+      : 0;
+  const bg = agent.backgroundWork as
+    | { count?: unknown; runningCount?: unknown }
+    | undefined;
+  const rawBg = bg?.runningCount ?? bg?.count;
+  const bgCount =
+    typeof rawBg === "number" && Number.isFinite(rawBg) && rawBg > 0
+      ? Math.floor(rawBg)
+      : 0;
+  return Math.max(waitingOn, bgCount);
 }
 
 function isAntigravityProvider(provider: string | null | undefined): boolean {
@@ -482,11 +502,16 @@ export class WorkProgressStore {
     return result;
   }
 
+  getWorkspaceAgentCount(workspaceId: string): number {
+    return this.workspaceAgents.get(workspaceId)?.size ?? 0;
+  }
+
   getWorkspaceBestSnapshot(workspaceId: string): AgentProgressSnapshot | null {
     const agentIds = this.workspaceAgents.get(workspaceId);
     if (!agentIds || agentIds.size === 0) return null;
 
     let bestRunning: AgentProgressSnapshot | null = null;
+    let bestWaiting: AgentProgressSnapshot | null = null;
     let bestRecentWithWork: AgentProgressSnapshot | null = null;
 
     for (const agentId of agentIds) {
@@ -496,6 +521,10 @@ export class WorkProgressStore {
       if (snap.isRunning) {
         if (!bestRunning || snap.lastUpdatedAtMs > bestRunning.lastUpdatedAtMs) {
           bestRunning = snap;
+        }
+      } else if (snap.isWaitingBackground) {
+        if (!bestWaiting || snap.lastUpdatedAtMs > bestWaiting.lastUpdatedAtMs) {
+          bestWaiting = snap;
         }
       } else if (snap.steps.length > 0 || snap.recentActions.length > 0) {
         if (
@@ -507,7 +536,7 @@ export class WorkProgressStore {
       }
     }
 
-    return bestRunning ?? bestRecentWithWork;
+    return bestRunning ?? bestWaiting ?? bestRecentWithWork;
   }
 
   async start(): Promise<void> {
@@ -953,7 +982,10 @@ export class WorkProgressStore {
       if (this.disposed || !refreshed?.agent) return;
       const existing = this.states.get(agentId);
       if (!existing) return;
-      if (existing.agentStatus !== refreshed.agent.status) {
+      if (
+        existing.agentStatus !== refreshed.agent.status ||
+        existing.waitingCount !== extractWaitingCount(refreshed.agent)
+      ) {
         this.handleAgentUpdate({ kind: "upsert", agent: refreshed.agent });
       }
     } catch {
@@ -1278,6 +1310,7 @@ export class WorkProgressStore {
         workspaceId: agent.workspaceId ?? null,
         provider: agent.provider,
         agentStatus: agent.status,
+        waitingCount: extractWaitingCount(agent),
         lastTurnOutcome: agent.status === "error" ? "failed" : null,
         source: null,
         steps: [],
@@ -1372,6 +1405,11 @@ export class WorkProgressStore {
     if (state.agentStatus !== agent.status) {
       state.agentStatus = agent.status;
       state.lifecycleSeq += 1;
+      changed = true;
+    }
+    const nextWaitingCount = extractWaitingCount(agent);
+    if (state.waitingCount !== nextWaitingCount) {
+      state.waitingCount = nextWaitingCount;
       changed = true;
     }
 
@@ -1693,6 +1731,7 @@ export class WorkProgressStore {
           this.indexWorkspaceAgent(nextWorkspaceId, state.agentId);
         }
         state.provider = payload.agent.provider;
+        state.waitingCount = extractWaitingCount(payload.agent);
         if (payload.agent.updatedAt) {
           const agentUpdatedMs = parseIsoMs(payload.agent.updatedAt, 0);
           if (agentUpdatedMs > state.lastUpdatedAtMs) {
@@ -2876,12 +2915,17 @@ export class WorkProgressStore {
       state.cachedEffectiveStats = effectiveStats;
     }
 
+    const waitingCount = state.waitingCount;
+    const isWaitingBackground = !isRunning && waitingCount > 0;
+
     state.snapshot = {
       agentId: state.agentId,
       workspaceId: state.workspaceId,
       provider: state.provider,
       agentStatus: state.agentStatus,
       isRunning,
+      waitingCount,
+      isWaitingBackground,
       lastTurnOutcome: state.lastTurnOutcome,
       source: effectiveSource,
       steps: state.steps,

@@ -27,7 +27,7 @@ type Listener = () => void;
 export class ThemeStudioStore {
   private readonly client: PluginClientContext;
   private readonly listeners = new Set<Listener>();
-  private readonly presetCleanups: PluginCleanup[] = [];
+  private readonly presetCleanups = new Map<string, PluginCleanup>();
   private readonly customCleanups = new Map<string, { sig: string; remove: PluginCleanup }>();
   private settings: ThemeStudioSettings;
   private pendingDeviceMigration: ThemeStudioSettings | null;
@@ -48,14 +48,8 @@ export class ThemeStudioStore {
   }
 
   start(): void {
-    // 1. Register all built-in curated themes synchronously at startup.
-    for (const preset of CURATED_PRESETS) {
-      try {
-        this.presetCleanups.push(this.client.addTheme(toPluginThemeContribution(preset)));
-      } catch {
-        // Isolate theme registration errors so remaining presets and store startup still proceed.
-      }
-    }
+    // 1. Register visible built-in curated themes synchronously at startup.
+    this.reconcilePresetThemes();
     // 2. Immediately register any cached custom themes (prevents startup flash) and apply polish CSS.
     this.reconcileCustomThemes();
     this.syncPolishCss();
@@ -66,7 +60,11 @@ export class ThemeStudioStore {
   }
 
   getAllThemes(): ThemeLike[] {
-    return [...CURATED_PRESETS, ...this.settings.customThemes];
+    const hiddenSet = new Set(this.settings.hiddenPresetIds);
+    return [
+      ...CURATED_PRESETS.filter((p) => !hiddenSet.has(p.id)),
+      ...this.settings.customThemes,
+    ];
   }
 
   private applySettings(next: ThemeStudioSettings): void {
@@ -75,12 +73,20 @@ export class ThemeStudioStore {
     const prev = this.settings;
     this.settings = next;
     writeCachedStudioSettings(next);
-    if (JSON.stringify(prev.customThemes) !== JSON.stringify(next.customThemes)) {
+    const presetsChanged =
+      JSON.stringify(prev.hiddenPresetIds) !== JSON.stringify(next.hiddenPresetIds);
+    const customChanged =
+      JSON.stringify(prev.customThemes) !== JSON.stringify(next.customThemes);
+    if (presetsChanged) {
+      this.reconcilePresetThemes();
+    }
+    if (customChanged) {
       this.reconcileCustomThemes();
     }
     if (
       JSON.stringify(prev.polish) !== JSON.stringify(next.polish) ||
-      JSON.stringify(prev.customThemes) !== JSON.stringify(next.customThemes)
+      presetsChanged ||
+      customChanged
     ) {
       this.syncPolishCss();
     }
@@ -166,6 +172,32 @@ export class ThemeStudioStore {
     applyStudioPolishStyles(slices);
   }
 
+  private reconcilePresetThemes(): void {
+    const hiddenSet = new Set(this.settings.hiddenPresetIds);
+    for (const preset of CURATED_PRESETS) {
+      const existing = this.presetCleanups.get(preset.id);
+      if (hiddenSet.has(preset.id)) {
+        if (existing) {
+          try {
+            void existing();
+          } catch {
+            // ignore cleanup failure
+          }
+          this.presetCleanups.delete(preset.id);
+          invalidateCachedThemeVars(themeCatalogId(preset.id));
+        }
+        continue;
+      }
+      if (existing) continue;
+      try {
+        const remove = this.client.addTheme(toPluginThemeContribution(preset));
+        this.presetCleanups.set(preset.id, remove);
+      } catch {
+        // Isolate theme registration errors so remaining presets and store startup still proceed.
+      }
+    }
+  }
+
   private reconcileCustomThemes(): void {
     const nextIds = new Set<string>();
     for (const custom of this.settings.customThemes) {
@@ -205,13 +237,14 @@ export class ThemeStudioStore {
 
   dispose(): void {
     this.disposed = true;
-    for (const remove of this.presetCleanups.splice(0)) {
+    for (const remove of this.presetCleanups.values()) {
       try {
         void remove();
       } catch {
         // Isolate cleanup failure so remaining theme registrations still tear down cleanly.
       }
     }
+    this.presetCleanups.clear();
     for (const entry of this.customCleanups.values()) {
       try {
         void entry.remove();

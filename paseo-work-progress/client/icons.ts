@@ -81,3 +81,17 @@ export function makeFailedRingSvg(strokeHex: string): PluginSvgIcon {
   };
   return setCachedRing(key, icon);
 }
+
+/**
+ * Calm static circular clock badge for background-work waiting state (zero GPU animation).
+ */
+export function makeWaitingRingSvg(strokeHex: string): PluginSvgIcon {
+  const key = `wait:${strokeHex}`;
+  const cached = getCachedRing(key);
+  if (cached) return cached;
+
+  const icon: PluginSvgIcon = {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9.2" fill="${strokeHex}" fill-opacity="0.14" stroke="${strokeHex}" stroke-width="2"/><path d="M12 7.6v4.6l3.1 1.9" stroke="${strokeHex}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  };
+  return setCachedRing(key, icon);
+}

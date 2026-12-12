@@ -26,6 +26,7 @@ export interface CindyStrings {
   minsAgo: (n: number) => string;
   statusNeedsInput: string;
   statusFailed: string;
+  statusWaiting: string;
   statusAttention: string;
   statusRunning: string;
   statusIdle: string;
@@ -158,6 +159,11 @@ export interface CindyStrings {
   settingsShowEffortInPill: string;
   settingsShowEffortInPillHint: string;
   settingsSectionSidebar: string;
+  settingsEnableSidebar: string;
+  settingsEnableSidebarHint: string;
+  settingsSidebarShortcut: string;
+  settingsSidebarShortcutHint: string;
+  toastSidebarToggleFailed: string;
   settingsSidebarHowToEnable: string;
   settingsSidebarGrouping: string;
   settingsSidebarGroupingHint: string;
@@ -186,6 +192,7 @@ export interface CindyStrings {
   // Commands
   cmdOpenSettings: string;
   cmdToggleNativeButtons: string;
+  cmdToggleSidebar: string;
   slashDescription: string;
   slashArgHint: string;
 }
@@ -209,6 +216,7 @@ const ZH: CindyStrings = {
   minsAgo: (n) => `${n}m`,
   statusNeedsInput: "等待确认",
   statusFailed: "执行出错",
+  statusWaiting: "等待后台",
   statusAttention: "已完成",
   statusRunning: "进行中",
   statusIdle: "空闲",
@@ -232,7 +240,7 @@ const ZH: CindyStrings = {
   actionCancel: "取消",
   actionSave: "保存",
   confirmArchiveTitle: "确认归档运行中的对话？",
-  confirmArchiveDesc: "该对话正在运行或等待确认。归档会移出侧边栏，历史记录仍会保留。",
+  confirmArchiveDesc: "该对话正在运行、等待后台任务或等待确认。归档会移出侧边栏，历史记录仍会保留。",
   confirmArchiveBtn: "确认归档",
   confirmArchivingBtn: "归档中…",
   confirmDeleteTitle: "确认永久删除此对话？",
@@ -343,6 +351,12 @@ const ZH: CindyStrings = {
   settingsShowEffortInPill: "在胶囊标签中显示推理强度",
   settingsShowEffortInPillHint: "如「Claude Opus 4.6 · 高」，一眼看清当前思考深度。",
   settingsSectionSidebar: "Cindy 极简侧边栏",
+  settingsEnableSidebar: "启用 Cindy 极简侧边栏",
+  settingsEnableSidebarHint:
+    "一键切换 Cindy 极简侧边栏与 Paseo 原生侧边栏，随时可切回。",
+  settingsSidebarShortcut: "切换侧边栏快捷键",
+  settingsSidebarShortcutHint: "可在 Paseo「设置 → 快捷键」中自定义。",
+  toastSidebarToggleFailed: "切换侧边栏失败",
   settingsSidebarHowToEnable:
     "提示：启用侧边栏请前往「设置 → 侧边栏」选择「Cindy 极简侧边栏」，可随时切回原生或其他侧边栏。",
   settingsSidebarGrouping: "任务分组方式",
@@ -371,8 +385,9 @@ const ZH: CindyStrings = {
 
   cmdOpenSettings: "打开 Cindy 风格界面设置",
   cmdToggleNativeButtons: "Cindy：显示 / 隐藏重复的原生模型按钮",
-  slashDescription: "打开 Cindy 界面设置，或用 /cindy restore 恢复原生模型按钮",
-  slashArgHint: "[restore | hide | settings]",
+  cmdToggleSidebar: "切换 Cindy 极简侧边栏",
+  slashDescription: "打开 Cindy 设置，或用 /cindy sidebar 切换侧边栏、/cindy restore 恢复原生按钮",
+  slashArgHint: "[sidebar | restore | hide | settings]",
 };
 
 const EN: CindyStrings = {
@@ -394,6 +409,7 @@ const EN: CindyStrings = {
   minsAgo: (n) => `${n}m`,
   statusNeedsInput: "Needs input",
   statusFailed: "Failed",
+  statusWaiting: "Waiting",
   statusAttention: "Done",
   statusRunning: "Running",
   statusIdle: "Idle",
@@ -417,7 +433,7 @@ const EN: CindyStrings = {
   actionCancel: "Cancel",
   actionSave: "Save",
   confirmArchiveTitle: "Archive active conversation?",
-  confirmArchiveDesc: "This conversation is running or awaiting input. Archiving hides it from the sidebar while preserving history.",
+  confirmArchiveDesc: "This conversation is running, waiting on background work, or awaiting input. Archiving hides it from the sidebar while preserving history.",
   confirmArchiveBtn: "Archive",
   confirmArchivingBtn: "Archiving…",
   confirmDeleteTitle: "Delete permanently?",
@@ -530,6 +546,12 @@ const EN: CindyStrings = {
   settingsShowEffortInPill: "Show reasoning effort in pill label",
   settingsShowEffortInPillHint: "e.g. Claude Opus 4.6 · High",
   settingsSectionSidebar: "Cindy Minimal Sidebar",
+  settingsEnableSidebar: "Enable Cindy Minimal Sidebar",
+  settingsEnableSidebarHint:
+    "Switch between Cindy Minimal Sidebar and Paseo's default sidebar in one click.",
+  settingsSidebarShortcut: "Sidebar toggle shortcut",
+  settingsSidebarShortcutHint: "Customize anytime under Paseo Settings > Shortcuts.",
+  toastSidebarToggleFailed: "Failed to toggle sidebar",
   settingsSidebarHowToEnable:
     "Tip: Enable this view under Settings > Sidebar > Cindy Minimal Sidebar. Switch back anytime.",
   settingsSidebarGrouping: "Task grouping",
@@ -559,8 +581,9 @@ const EN: CindyStrings = {
 
   cmdOpenSettings: "Open Cindy UI Settings",
   cmdToggleNativeButtons: "Cindy: Toggle Paseo native model buttons",
-  slashDescription: "Open Cindy UI settings, or /cindy restore to bring back native model buttons",
-  slashArgHint: "[restore | hide | settings]",
+  cmdToggleSidebar: "Toggle Cindy Minimal Sidebar",
+  slashDescription: "Open Cindy settings, /cindy sidebar to toggle sidebar, or /cindy restore for native buttons",
+  slashArgHint: "[sidebar | restore | hide | settings]",
 };
 
 export function getStrings(locale: ResolvedLocale): CindyStrings {

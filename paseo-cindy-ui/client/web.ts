@@ -22,7 +22,6 @@ import type {
  */
 
 const STYLE_ELEMENT_ID = "paseo-cindy-ui-web-style";
-const DELETED_HISTORY_STYLE_ID = "paseo-cindy-ui-deleted-history-style";
 const MENU_ELEMENT_ID = "paseo-cindy-ui-context-menu";
 const HIDE_NATIVE_ATTR = "data-cindy-hide-native-model";
 const AGENT_INPUT_ATTR = "data-cindy-agent-input";
@@ -30,22 +29,11 @@ const PILL_PRESENT_ATTR = "data-cindy-pill-present";
 const NATIVE_REVEAL_ATTR = "data-cindy-native-reveal";
 const HIDDEN_DOC_ATTR = "data-cindy-doc-hidden";
 const ROW_MENU_KEY_ATTR = "data-cindy-row-key";
-const DELETED_ROW_ATTR = "data-cindy-deleted-row";
 const MODEL_POPOVER_ATTR = "data-cindy-model-popover";
 const CINDY_MODEL_PILL_SELECTOR =
   '[data-cindy-model-pill="1"], [data-testid="plugin-composer-pill-cindy-ui-model"], [data-testid="plugin-composer-pill-paseo-cindy-ui-model"]';
 const CACHE_KEY_HIDE_NATIVE = "paseo-cindy-ui.hideNativeModelControls";
 const WEB_SINGLETON_KEY = Symbol.for("paseo.cindy-ui.web");
-const MAX_HIDDEN_HISTORY_ROWS = 64;
-const SAFE_ROW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const SAFE_TESTID_RE = /^[A-Za-z0-9._:-]{1,300}$/;
-const NATIVE_AGENT_ROW_PREFIX = "agent-row-";
-const NATIVE_AGENT_ROW_CHILD_PREFIXES = [
-  "agent-row-title-",
-  "agent-row-workspace-",
-  "agent-row-project-",
-  "agent-row-branch-",
-] as const;
 
 interface WebStyleLike {
   position: string;
@@ -202,16 +190,6 @@ export interface CindyFloatingMenuSpec {
   readonly strings: CindyStrings;
   readonly callbacks: CindyWorkspaceMenuCallbacks;
   readonly initialMode?: CindyWorkspaceMenuMode;
-}
-
-export interface NativeHistoryRowHit {
-  readonly hostId: string;
-  readonly agentId: string;
-  readonly workspaceTitle: string;
-  readonly agentTitle: string;
-  readonly projectName: string;
-  readonly hasArchivedBadgeHint: boolean;
-  readonly markDeleted: () => void;
 }
 
 function getWebWindow(): WebWindowLike | null {
@@ -377,9 +355,6 @@ const CINDY_WEB_CSS = `
 [data-cindy-hover-row="1"] {
   transition: background-color 110ms ease-out;
 }
-[${DELETED_ROW_ATTR}="1"] {
-  display: none !important;
-}
 [data-cindy-effort-thumb="1"] {
   transition: width 130ms cubic-bezier(0.16, 1, 0.3, 1), height 130ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -422,7 +397,6 @@ let visibilityHandler: ((ev: WebEventLike) => void) | null = null;
 const visibilitySubscribers = new Set<(visible: boolean) => void>();
 let activeCloseMenu: (() => void) | null = null;
 let activeNativeRevealCleanup: (() => void) | null = null;
-const hiddenHistoryRowTestIds = new Set<string>();
 
 function syncDocumentHiddenAttr(): void {
   const doc = getWebDocument();
@@ -831,7 +805,11 @@ function openCindyFloatingMenuAt(
       if (showArchive) {
         menu.appendChild(
           makeActionRow(strings.actionArchive, CONTEXT_MENU_ICONS.archive, () => {
-            if (target.indicator === "running" || target.indicator === "needs_input") {
+            if (
+              target.indicator === "running" ||
+              target.indicator === "waiting" ||
+              target.indicator === "needs_input"
+            ) {
               mode = "confirm-archive";
               render();
               return;
@@ -1215,257 +1193,6 @@ export function attachCindyDelegatedContextMenu(
   };
 }
 
-function isSafeRowId(value: string): boolean {
-  return SAFE_ROW_ID_RE.test(value) && !value.includes("..");
-}
-
-function isNativeAgentRowContainerTestId(testId: string): boolean {
-  if (!testId.startsWith(NATIVE_AGENT_ROW_PREFIX)) return false;
-  for (const childPrefix of NATIVE_AGENT_ROW_CHILD_PREFIXES) {
-    if (testId.startsWith(childPrefix)) return false;
-  }
-  return true;
-}
-
-function findNativeAgentRowElement(target: unknown): { el: WebElementLike; testId: string } | null {
-  let cursor = resolveElementFromNode(target);
-  let depth = 0;
-  while (cursor && depth < 24) {
-    depth += 1;
-    const testId = cursor.getAttribute("data-testid");
-    if (testId && isNativeAgentRowContainerTestId(testId)) {
-      return { el: cursor, testId };
-    }
-    cursor = cursor.parentElement ?? null;
-  }
-  return null;
-}
-
-/**
- * Unambiguously split `agent-row-${serverId}-${agentId}` using known host IDs
- * (longest-prefix match). Never blindly splits on `-`, so hyphenated server IDs
- * and UUID agent IDs cannot collide or truncate.
- */
-function parseNativeAgentRowTestId(
-  testId: string,
-  knownHostIds: readonly string[],
-): { hostId: string; agentId: string } | null {
-  if (!isNativeAgentRowContainerTestId(testId)) return null;
-  const suffix = testId.slice(NATIVE_AGENT_ROW_PREFIX.length);
-  if (!suffix) return null;
-
-  const uniqueHosts = Array.from(
-    new Set(knownHostIds.map((id) => id.trim()).filter((id) => id.length > 0 && isSafeRowId(id))),
-  ).sort((a, b) => b.length - a.length);
-
-  for (const hostId of uniqueHosts) {
-    const prefix = `${hostId}-`;
-    if (!suffix.startsWith(prefix)) continue;
-    const agentId = suffix.slice(prefix.length);
-    if (agentId && isSafeRowId(agentId)) {
-      return { hostId, agentId };
-    }
-  }
-  return null;
-}
-
-function readRowChildTextByTestId(rowEl: WebElementLike, exactTestId: string): string {
-  if (!SAFE_TESTID_RE.test(exactTestId) || typeof rowEl.querySelector !== "function") {
-    return "";
-  }
-  const matched = rowEl.querySelector(`[data-testid="${exactTestId}"]`);
-  return (matched?.textContent ?? "").trim();
-}
-
-function detectArchivedBadgeHint(rowEl: WebElementLike): boolean {
-  if (typeof rowEl.querySelectorAll !== "function") return false;
-  const nodes = rowEl.querySelectorAll("div, span");
-  const limit = Math.min(nodes.length, 80);
-  for (let i = 0; i < limit; i += 1) {
-    const node = nodes[i];
-    if (!node) continue;
-    if (node.querySelector && node.querySelector("div, span")) continue;
-    const text = (node.textContent ?? "").trim().toLowerCase();
-    if (text === "已归档" || text === "archived") {
-      return true;
-    }
-  }
-  return false;
-}
-
-function syncDeletedHistoryRowStyle(doc: WebDocumentLike): void {
-  const existing = doc.getElementById(DELETED_HISTORY_STYLE_ID);
-  if (hiddenHistoryRowTestIds.size === 0) {
-    existing?.remove();
-    return;
-  }
-  const selectors: string[] = [];
-  for (const testId of hiddenHistoryRowTestIds) {
-    if (SAFE_TESTID_RE.test(testId)) {
-      selectors.push(`[data-testid="${testId}"]`);
-    }
-  }
-  if (selectors.length === 0) {
-    existing?.remove();
-    return;
-  }
-  const cssText = `${selectors.join(",")} { display: none !important; }`;
-  if (existing) {
-    existing.textContent = cssText;
-    return;
-  }
-  if (!doc.head) return;
-  const styleEl = doc.createElement("style");
-  styleEl.id = DELETED_HISTORY_STYLE_ID;
-  styleEl.textContent = cssText;
-  doc.head.appendChild(styleEl);
-}
-
-/**
- * React-safe 0ms visual hiding of a deleted native History row (`agent-row-${hostId}-${agentId}`),
- * preventing ghost rows while Paseo's 30s history query cache refetches.
- * Never removes React-owned DOM nodes directly.
- */
-export function markNativeHistoryRowDeleted(
-  hostId: string,
-  agentId: string,
-  rowEl?: WebElementLike | null,
-): void {
-  const doc = getWebDocument();
-  if (!doc) return;
-  if (rowEl) {
-    rowEl.setAttribute(DELETED_ROW_ATTR, "1");
-  }
-  const testId = `${NATIVE_AGENT_ROW_PREFIX}${hostId}-${agentId}`;
-  if (!SAFE_TESTID_RE.test(testId)) return;
-  if (hiddenHistoryRowTestIds.has(testId)) {
-    hiddenHistoryRowTestIds.delete(testId);
-  }
-  hiddenHistoryRowTestIds.add(testId);
-  while (hiddenHistoryRowTestIds.size > MAX_HIDDEN_HISTORY_ROWS) {
-    const oldest = hiddenHistoryRowTestIds.values().next().value;
-    if (!oldest) break;
-    hiddenHistoryRowTestIds.delete(oldest);
-  }
-  syncDeletedHistoryRowStyle(doc);
-}
-
-/**
- * Attach ONE lightweight delegated `contextmenu` listener on `document` for Paseo Desktop's
- * native History screen (`AgentList`), whose rows expose `data-testid="agent-row-${serverId}-${agentId}"`.
- *
- * Zero MutationObserver, zero timers, zero polling, and returns immediately for any non-matching click.
- * Falls back cleanly to a no-op if a future Paseo release changes that `data-testid`.
- */
-export function attachCindyNativeHistoryContextMenu(options: {
-  getSidebarRoot: () => unknown;
-  sidebarFallbackId: string;
-  getKnownHostIds: () => readonly string[];
-  shouldIntercept?: (hit: NativeHistoryRowHit) => boolean;
-  resolveSpec: (hit: NativeHistoryRowHit) => Promise<CindyFloatingMenuSpec | null>;
-}): () => void {
-  const win = getWebWindow();
-  const doc = win?.document;
-  if (!win || !doc) return () => {};
-
-  let disposed = false;
-  let pendingSeq = 0;
-  let activeDetachAbort: (() => void) | null = null;
-
-  const cancelPending = () => {
-    pendingSeq += 1;
-    if (activeDetachAbort) {
-      activeDetachAbort();
-      activeDetachAbort = null;
-    }
-  };
-
-  const onContextMenu = (ev: WebEventLike) => {
-    if (disposed) return;
-
-    const existingMenu = doc.getElementById(MENU_ELEMENT_ID);
-    if (existingMenu && existingMenu.contains(ev.target)) return;
-
-    const rootCandidate = options.getSidebarRoot();
-    const sidebarRoot = isWebElement(rootCandidate)
-      ? rootCandidate
-      : options.sidebarFallbackId
-        ? doc.getElementById(options.sidebarFallbackId)
-        : null;
-    if (sidebarRoot && sidebarRoot.contains(ev.target)) return;
-
-    const rowMatch = findNativeAgentRowElement(ev.target);
-    if (!rowMatch) return;
-
-    const parsed = parseNativeAgentRowTestId(rowMatch.testId, options.getKnownHostIds());
-    if (!parsed) return;
-
-    const anchorX = typeof ev.clientX === "number" ? ev.clientX : 24;
-    const anchorY = typeof ev.clientY === "number" ? ev.clientY : 24;
-    const { hostId, agentId } = parsed;
-    const rowEl = rowMatch.el;
-    const idPair = `${hostId}-${agentId}`;
-
-    const hit: NativeHistoryRowHit = {
-      hostId,
-      agentId,
-      workspaceTitle: readRowChildTextByTestId(rowEl, `agent-row-workspace-${idPair}`),
-      agentTitle: readRowChildTextByTestId(rowEl, `agent-row-title-${idPair}`),
-      projectName: readRowChildTextByTestId(rowEl, `agent-row-project-${idPair}`),
-      hasArchivedBadgeHint: detectArchivedBadgeHint(rowEl),
-      markDeleted: () => markNativeHistoryRowDeleted(hostId, agentId, rowEl),
-    };
-
-    const intercept = options.shouldIntercept
-      ? options.shouldIntercept(hit)
-      : hit.hasArchivedBadgeHint;
-    if (!intercept) return;
-
-    ev.preventDefault();
-    ev.stopPropagation();
-
-    cancelPending();
-    const seq = pendingSeq;
-
-    const detachAbort = () => {
-      doc.removeEventListener("mousedown", onAbort, true);
-      doc.removeEventListener("keydown", onAbort, true);
-      win.removeEventListener("blur", onAbort);
-      if (activeDetachAbort === detachAbort) {
-        activeDetachAbort = null;
-      }
-    };
-    const onAbort = () => {
-      if (pendingSeq === seq) {
-        pendingSeq += 1;
-      }
-      detachAbort();
-    };
-    activeDetachAbort = detachAbort;
-    doc.addEventListener("mousedown", onAbort, true);
-    doc.addEventListener("keydown", onAbort, true);
-    win.addEventListener("blur", onAbort);
-
-    void options
-      .resolveSpec(hit)
-      .then((spec) => {
-        detachAbort();
-        if (disposed || pendingSeq !== seq || !spec) return;
-        openCindyFloatingMenuAt(anchorX, anchorY, spec);
-      })
-      .catch(() => {
-        detachAbort();
-      });
-  };
-
-  doc.addEventListener("contextmenu", onContextMenu);
-  return () => {
-    disposed = true;
-    cancelPending();
-    doc.removeEventListener("contextmenu", onContextMenu);
-  };
-}
-
 /**
  * Subscribe to window-level pointermove / pointerup during an active EffortSlider drag on web
  * with requestAnimationFrame coalescing (at most 1 React state update per display frame).
@@ -1764,7 +1491,6 @@ function findScopedComposerInput(
       return isDraftOrCreateComposer(cur) ? null : cur;
     }
     if (
-      cur.getAttribute("data-history-row-id") !== null ||
       cur.getAttribute("role") === "dialog" ||
       cur.getAttribute("data-popover") === "true" ||
       cur.getAttribute("data-menu-surface") === "true"
@@ -2293,18 +2019,15 @@ export function disposeAllCindyWebResources(): void {
     el.removeAttribute(PILL_PRESENT_ATTR);
   }
   scopeDetectedPillInputs.clear();
-  hiddenHistoryRowTestIds.clear();
   const doc = getWebDocument();
   if (doc) {
     doc.getElementById(STYLE_ELEMENT_ID)?.remove();
-    doc.getElementById(DELETED_HISTORY_STYLE_ID)?.remove();
     doc.documentElement?.removeAttribute(HIDE_NATIVE_ATTR);
     doc.documentElement?.removeAttribute(HIDDEN_DOC_ATTR);
     for (const attr of [
       AGENT_INPUT_ATTR,
       PILL_PRESENT_ATTR,
       NATIVE_REVEAL_ATTR,
-      DELETED_ROW_ATTR,
     ]) {
       const taggedNodes = doc.querySelectorAll?.(`[${attr}]`);
       if (taggedNodes) {

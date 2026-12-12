@@ -26,6 +26,7 @@ interface GalleryTabProps {
   compact: boolean;
   hostAppearance: HostAppearanceSnapshot;
   customThemes: readonly CustomTheme[];
+  hiddenPresetIds: readonly string[];
   favoriteIds: readonly string[];
   onApplyPluginTheme(theme: ThemeLike): void;
   onApplyBuiltinTheme(spec: PaseoBuiltinThemeSpec): void;
@@ -33,6 +34,8 @@ interface GalleryTabProps {
   onForkBuiltinTheme(spec: PaseoBuiltinThemeSpec): void;
   onEditCustomTheme(id: string): void;
   onDeleteCustomTheme(id: string): void;
+  onDeletePresetTheme(id: string): void;
+  onOpenRestorePresets(): void;
   onToggleFavorite(id: string): void;
   onOpenImportExport(theme?: ThemeLike): void;
 }
@@ -332,34 +335,49 @@ function GhostIconButton({
   icon,
   label,
   color,
+  hoverColor,
   activeBg,
+  hoverBg,
   activeBorder,
   onPress,
 }: {
   icon: string;
   label: string;
   color: string;
+  hoverColor?: string;
   activeBg?: string;
+  hoverBg?: string;
   activeBorder?: string;
   onPress(): void;
 }) {
+  const [hovered, setHovered] = useState(false);
+
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
       onPress={onPress}
-      style={{
+      style={({ pressed }) => ({
         width: 28,
         height: 28,
         borderRadius: 7,
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: activeBg ?? "transparent",
+        backgroundColor:
+          pressed || hovered ? (hoverBg ?? activeBg ?? "transparent") : (activeBg ?? "transparent"),
         borderWidth: activeBorder ? 1 : 0,
         borderColor: activeBorder ?? "transparent",
-      }}
+      })}
     >
-      <Icon name={icon} size={13.5} color={color} />
+      {({ pressed }) => (
+        <Icon
+          name={icon}
+          size={13.5}
+          color={pressed || hovered ? (hoverColor ?? color) : color}
+        />
+      )}
     </Pressable>
   );
 }
@@ -472,7 +490,7 @@ function ThemeCard({
                 }}
               >
                 <Icon name="Check" size={12} color={c.accent} />
-                <Text style={{ fontSize: 12, fontWeight: "600", color: c.accent }}>
+                <Text style={{ fontSize: 12, fontWeight: "600", color: c.accent }} numberOfLines={1}>
                   {strings.actionApplied}
                 </Text>
               </View>
@@ -486,7 +504,7 @@ function ThemeCard({
                   alignItems: "center",
                   gap: 5,
                   height: 28,
-                  paddingHorizontal: 11,
+                  paddingHorizontal: 10,
                   borderRadius: 7,
                   backgroundColor: c.surface2,
                   borderWidth: 1,
@@ -495,7 +513,7 @@ function ThemeCard({
                 }}
               >
                 <Icon name="Paintbrush" size={12} color={c.foreground} />
-                <Text style={{ fontSize: 12, fontWeight: "500", color: c.foreground }}>
+                <Text style={{ fontSize: 12, fontWeight: "500", color: c.foreground }} numberOfLines={1}>
                   {strings.actionApply}
                 </Text>
               </Pressable>
@@ -509,7 +527,7 @@ function ThemeCard({
                 alignItems: "center",
                 gap: 4.5,
                 height: 28,
-                paddingHorizontal: 9,
+                paddingHorizontal: 8,
                 borderRadius: 7,
                 backgroundColor: "transparent",
               }}
@@ -519,7 +537,7 @@ function ThemeCard({
                 size={12}
                 color={c.foregroundMuted}
               />
-              <Text style={{ fontSize: 12, fontWeight: "500", color: c.foregroundMuted }}>
+              <Text style={{ fontSize: 12, fontWeight: "500", color: c.foregroundMuted }} numberOfLines={1}>
                 {isCustom ? strings.actionEdit : strings.actionCustomize}
               </Text>
             </Pressable>
@@ -530,21 +548,26 @@ function ThemeCard({
               icon="Sparkles"
               label={isFavorite ? strings.actionUnfavorite : strings.actionFavorite}
               color={isFavorite ? c.accent : c.foregroundMuted}
+              hoverColor={isFavorite ? c.accent : c.foreground}
               activeBg={isFavorite ? withAlpha(c.accent, 0.13) : undefined}
+              hoverBg={isFavorite ? withAlpha(c.accent, 0.18) : withAlpha(c.foreground, 0.06)}
               onPress={onToggleFavorite}
             />
             <GhostIconButton
               icon="Download"
               label={strings.actionCopyJson}
               color={c.foregroundMuted}
+              hoverColor={c.foreground}
+              hoverBg={withAlpha(c.foreground, 0.06)}
               onPress={onExport}
             />
             {onDelete ? (
               <GhostIconButton
                 icon="Trash2"
                 label={strings.actionDelete}
-                color={c.statusDanger}
-                activeBg={withAlpha(c.statusDanger, 0.1)}
+                color={c.foregroundMuted}
+                hoverColor={c.statusDanger}
+                hoverBg={withAlpha(c.statusDanger, 0.12)}
                 onPress={onDelete}
               />
             ) : null}
@@ -671,6 +694,8 @@ function BuiltinThemeTile({
         icon="Copy"
         label={strings.actionCustomize}
         color={c.foregroundMuted}
+        hoverColor={c.foreground}
+        hoverBg={withAlpha(c.foreground, 0.06)}
         onPress={onFork}
       />
     </View>
@@ -684,6 +709,7 @@ export function GalleryTab({
   compact,
   hostAppearance,
   customThemes,
+  hiddenPresetIds,
   favoriteIds,
   onApplyPluginTheme,
   onApplyBuiltinTheme,
@@ -691,6 +717,8 @@ export function GalleryTab({
   onForkBuiltinTheme,
   onEditCustomTheme,
   onDeleteCustomTheme,
+  onDeletePresetTheme,
+  onOpenRestorePresets,
   onToggleFavorite,
   onOpenImportExport,
 }: GalleryTabProps) {
@@ -698,6 +726,7 @@ export function GalleryTab({
   const [containerWidth, setContainerWidth] = useState<number>(compact ? 360 : 1040);
   const c = hostTheme.colors;
   const favSet = new Set(favoriteIds);
+  const hiddenPresetSet = new Set(hiddenPresetIds);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const w = Math.round(event.nativeEvent.layout.width);
@@ -706,7 +735,7 @@ export function GalleryTab({
     }
   };
 
-  const curatedCols = compact || containerWidth < 580 ? 1 : containerWidth < 860 ? 2 : 3;
+  const curatedCols = compact || containerWidth < 580 ? 1 : containerWidth < 900 ? 2 : 3;
   const builtinCols = compact || containerWidth < 520 ? 1 : containerWidth < 760 ? 2 : 4;
 
   const matchesFilter = (appearance: "light" | "dark", isCustom: boolean) => {
@@ -715,11 +744,13 @@ export function GalleryTab({
     return appearance === filter;
   };
 
+  const activePresets = CURATED_PRESETS.filter((p) => !hiddenPresetSet.has(p.id));
+  const hiddenPresetCount = CURATED_PRESETS.length - activePresets.length;
   const visibleCustom = customThemes.filter((t) => matchesFilter(t.appearance, true));
   const visiblePresets: readonly ThemePreset[] =
     filter === "custom"
       ? []
-      : CURATED_PRESETS.filter((p) => matchesFilter(p.appearance, false));
+      : activePresets.filter((p) => matchesFilter(p.appearance, false));
   const visibleBuiltins =
     filter === "custom"
       ? []
@@ -876,7 +907,7 @@ export function GalleryTab({
       ) : null}
 
       {/* Curated Presets Section (Responsive 3-Column Desktop Grid) */}
-      {visiblePresets.length > 0 ? (
+      {filter !== "custom" ? (
         <View style={{ gap: 12 }}>
           <View
             style={{
@@ -889,41 +920,108 @@ export function GalleryTab({
           >
             <View style={{ gap: 2 }}>
               <Text style={{ fontSize: 14, fontWeight: "700", color: c.foreground }}>
-                {strings.sectionCurated}
+                {strings.sectionCurated(activePresets.length)}
               </Text>
               <Text style={{ fontSize: 12, color: c.foregroundMuted }}>
                 {strings.sectionCuratedHint}
               </Text>
             </View>
-            {!showFilterOnCustom ? filterBar : null}
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              {hiddenPresetCount > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={onOpenRestorePresets}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 5,
+                    height: 30,
+                    paddingHorizontal: 10,
+                    borderRadius: 8,
+                    backgroundColor: c.surface1,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                  }}
+                >
+                  <Icon name="RotateCcw" size={12} color={c.foregroundMuted} />
+                  <Text style={{ fontSize: 11.5, fontWeight: "500", color: c.foreground }}>
+                    {strings.actionRestorePresets(hiddenPresetCount)}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {!showFilterOnCustom ? filterBar : null}
+            </View>
           </View>
 
-          <View style={{ gap: 14 }}>
-            {presetRows.map((row, rIdx) => (
-              <View key={`preset-row-${rIdx}`} style={{ flexDirection: "row", gap: 14 }}>
-                {row.map((preset) => (
-                  <ThemeCard
-                    key={preset.id}
-                    hostTheme={hostTheme}
-                    strings={strings}
-                    title={locale === "zh" ? preset.nameZh : preset.name}
-                    subtitle={locale === "zh" ? preset.taglineZh : preset.taglineEn}
-                    themeData={preset}
-                    isCustom={false}
-                    isActive={isPluginActive(preset.id)}
-                    isFavorite={favSet.has(preset.id)}
-                    onApply={() => onApplyPluginTheme(preset)}
-                    onPrimarySecondary={() => onForkTheme(preset)}
-                    onToggleFavorite={() => onToggleFavorite(preset.id)}
-                    onExport={() => onOpenImportExport(preset)}
-                  />
-                ))}
-                {Array.from({ length: curatedCols - row.length }).map((_, spIdx) => (
-                  <View key={`preset-sp-${rIdx}-${spIdx}`} style={{ flex: 1 }} />
-                ))}
-              </View>
-            ))}
-          </View>
+          {visiblePresets.length === 0 ? (
+            <View
+              style={{
+                padding: 18,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: c.border,
+                backgroundColor: c.surface1,
+                flexDirection: compact ? "column" : "row",
+                alignItems: compact ? "flex-start" : "center",
+                justifyContent: "space-between",
+                gap: 12,
+              }}
+            >
+              <Text style={{ fontSize: 12.5, lineHeight: 18, color: c.foregroundMuted, flex: 1 }}>
+                {strings.emptyCuratedHint}
+              </Text>
+              {hiddenPresetCount > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={onOpenRestorePresets}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 5,
+                    height: 30,
+                    paddingHorizontal: 11,
+                    borderRadius: 8,
+                    backgroundColor: c.surface2,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                  }}
+                >
+                  <Icon name="RotateCcw" size={12} color={c.foreground} />
+                  <Text style={{ fontSize: 12, fontWeight: "500", color: c.foreground }}>
+                    {strings.actionRestorePresets(hiddenPresetCount)}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : (
+            <View style={{ gap: 14 }}>
+              {presetRows.map((row, rIdx) => (
+                <View key={`preset-row-${rIdx}`} style={{ flexDirection: "row", gap: 14 }}>
+                  {row.map((preset) => (
+                    <ThemeCard
+                      key={preset.id}
+                      hostTheme={hostTheme}
+                      strings={strings}
+                      title={locale === "zh" ? preset.nameZh : preset.name}
+                      subtitle={locale === "zh" ? preset.taglineZh : preset.taglineEn}
+                      themeData={preset}
+                      isCustom={false}
+                      isActive={isPluginActive(preset.id)}
+                      isFavorite={favSet.has(preset.id)}
+                      onApply={() => onApplyPluginTheme(preset)}
+                      onPrimarySecondary={() => onForkTheme(preset)}
+                      onToggleFavorite={() => onToggleFavorite(preset.id)}
+                      onExport={() => onOpenImportExport(preset)}
+                      onDelete={() => onDeletePresetTheme(preset.id)}
+                    />
+                  ))}
+                  {Array.from({ length: curatedCols - row.length }).map((_, spIdx) => (
+                    <View key={`preset-sp-${rIdx}-${spIdx}`} style={{ flex: 1 }} />
+                  ))}
+                </View>
+              ))}
+            </View>
+          )}
         </View>
       ) : null}
 

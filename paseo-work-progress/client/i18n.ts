@@ -12,10 +12,15 @@ export interface CopyDict {
   popoverTitle: string;
   autoStageTitle: string;
   statusRunning: string;
+  statusWaitingBackground: (count: number) => string;
   statusCompleted: string;
   statusFailed: string;
   statusPaused: string;
   statusIdle: string;
+  waitingBackgroundPill: (count: number) => string;
+  waitingBackgroundShort: (count: number) => string;
+  waitingBackgroundSubtitle: (count: number) => string;
+  waitingBackgroundBadge: (count: number) => string;
   doneWord: string;
   elapsedPrefix: string;
   metricProgress: string;
@@ -137,10 +142,15 @@ const ZH: CopyDict = {
   popoverTitle: "工作进度清单",
   autoStageTitle: "执行进度",
   statusRunning: "进行中",
+  statusWaitingBackground: (count) => `等待后台 (${count})`,
   statusCompleted: "已完成",
   statusFailed: "出错",
   statusPaused: "已暂停",
   statusIdle: "空闲",
+  waitingBackgroundPill: (count) => `等待后台 · ${count}`,
+  waitingBackgroundShort: (count) => `等待 ${count}`,
+  waitingBackgroundSubtitle: (count) => `正在等待 ${count} 项后台任务或子智能体完成…`,
+  waitingBackgroundBadge: (count) => `等 ${count}`,
   doneWord: "已完成",
   elapsedPrefix: "已耗时",
   metricProgress: "完成进度",
@@ -281,10 +291,16 @@ const EN: CopyDict = {
   popoverTitle: "Work Progress",
   autoStageTitle: "Execution Progress",
   statusRunning: "Running",
+  statusWaitingBackground: (count) => `Waiting (${count})`,
   statusCompleted: "Completed",
   statusFailed: "Failed",
   statusPaused: "Paused",
   statusIdle: "Idle",
+  waitingBackgroundPill: (count) => `Waiting · ${count}`,
+  waitingBackgroundShort: (count) => `Wait ${count}`,
+  waitingBackgroundSubtitle: (count) =>
+    `Waiting on ${count} background ${count === 1 ? "task" : "tasks"} or subagents…`,
+  waitingBackgroundBadge: (count) => `W${count}`,
   doneWord: "done",
   elapsedPrefix: "Elapsed",
   metricProgress: "Progress",

@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 import { HEX_COLOR_RE, isValidHex, normalizeHexInput } from "./color-math";
 import { CURATED_PRESETS, type ThemePalette } from "./presets";
+import { MAX_BALANCED_TABLE_COLS, TS_TABLE_LAYOUT_ATTR } from "./table-balance";
 
 export const PLUGIN_ID = "paseo-theme-studio";
 export const MAX_CUSTOM_THEMES = 32;
@@ -113,6 +114,7 @@ export type PolishOptions = z.output<typeof PolishOptionsSchema>;
 
 export const ThemeStudioSettingsSchema = z.object({
   customThemes: z.array(CustomThemeSchema).max(MAX_CUSTOM_THEMES).default([]),
+  hiddenPresetIds: z.array(z.string()).max(64).default([]),
   favoriteThemeIds: z
     .array(z.string())
     .max(16)
@@ -584,7 +586,7 @@ export function buildStudioPolishCssSlices(
   --colors-foreground-sidebar-selected: #000000 !important;
 }
 @media (prefers-color-scheme: light) {
-  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.pluginDark) {
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkNikus):not(.darkPureBlack):not(.pluginDark) {
     --colors-foreground: #000000 !important;
     --colors-popover-foreground: #000000 !important;
     --colors-primary: #000000 !important;
@@ -607,6 +609,7 @@ export function buildStudioPolishCssSlices(
     ? `[data-ts-win="left"] [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
 [data-testid="sidebar-nav-scroll"] [dir],
 [data-testid="sidebar-pinned-section"] [dir],
+[data-testid="sidebar-archived-group"] [dir],
 [data-testid="sidebar-status-list-scroll"] [dir],
 [data-testid="sidebar-project-workspace-list-scroll"] [dir],
 [data-testid="sidebar-footer"] [dir],
@@ -649,13 +652,8 @@ export function buildStudioPolishCssSlices(
 [data-testid="schedules-list"] [dir],
 [data-testid="schedules-table"] [dir],
 [data-testid="schedules-status-filter"] [dir],
-[data-testid="sessions-empty"] [dir],
 [data-testid="schedules-empty"] [dir],
 [data-ts-panel-kind="static"] [dir],
-[data-testid="open-project-submit"] [dir],
-[data-testid="open-project-import-session"] [dir],
-[data-testid="open-project-setup-providers"] [dir],
-[data-testid="open-project-pair-device"] [dir],
 [data-testid^="community-links-"] [dir],
 [data-ts-part="route-gate"] [dir],
 [data-testid="workspace-loading"] [dir],
@@ -665,6 +663,7 @@ export function buildStudioPolishCssSlices(
 [data-ts-win="left"] [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
 [data-testid="sidebar-nav-scroll"] [dir],
 [data-testid="sidebar-pinned-section"] [dir],
+[data-testid="sidebar-archived-group"] [dir],
 [data-testid="sidebar-status-list-scroll"] [dir],
 [data-testid="sidebar-project-workspace-list-scroll"] [dir],
 [data-testid="sidebar-footer"] [dir],
@@ -678,6 +677,7 @@ export function buildStudioPolishCssSlices(
 }
 [data-testid^="sidebar-project-row-"] [dir],
 [data-testid="sidebar-pinned-section-header"] [dir],
+[data-testid="sidebar-archived-section-header"] [dir],
 [data-testid^="sidebar-status-group-"]:not([data-testid^="sidebar-status-group-rows-"]):not([data-testid^="sidebar-status-group-show-more-"]) [dir],
 [data-ts-win="ws-label"],
 [data-ts-win="ws-label"] [dir],
@@ -686,10 +686,6 @@ export function buildStudioPolishCssSlices(
 [data-ts-part="primary"] [dir],
 [data-ts-part="gate-primary"] [dir],
 [data-ts-part="route-gate-title"],
-[data-testid="open-project-submit"] > div > [dir]:first-child,
-[data-testid="open-project-import-session"] > div > [dir]:first-child,
-[data-testid="open-project-setup-providers"] > div > [dir]:first-child,
-[data-testid="open-project-pair-device"] > div > [dir]:first-child,
 [data-ts-set="primary"] [dir] {
   font-weight: 600 !important;
 }
@@ -731,13 +727,45 @@ export function buildStudioPolishCssSlices(
 
   const MD =
     ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="workspace-file-pane"]) .enrm-text';
+  const TABLE_MD =
+    ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="permission-plan-card"], [data-testid="workspace-file-pane"]) .enrm-text';
+  const balancedColRules = Array.from({ length: MAX_BALANCED_TABLE_COLS }, (_, idx) => {
+    const col = idx + 1;
+    return `${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] > thead > tr:first-child > :is(th, td):nth-child(${col}),
+${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] > tbody:first-child > tr:first-child > :is(th, td):nth-child(${col}),
+${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] > tr:first-child > :is(th, td):nth-child(${col}) { width: var(--ts-c${col}) !important; }`;
+  }).join("\n");
   // Prevent inherited `overflow-wrap: anywhere` / `word-break: break-word` from collapsing
-  // min-content of short words (e.g. "Paseo" -> "Pas/eo") in narrow auto-layout table columns.
-  const tableWrapGuard = `${MD} table :is(th, td),
-${MD} table :is(th, td) :is(a, strong, b, em, i, code, span, p):not([data-pfd-chip]):not([data-pfd-chip] *) {
+  // min-content of short words (e.g. "Paseo" -> "Pas/eo") in narrow auto-layout table columns,
+  // and enforce content-weighted fixed column widths when balanced by client/web.ts.
+  const tableWrapGuard = `${TABLE_MD} table :is(th, td),
+${TABLE_MD} table :is(th, td) :is(a, strong, b, em, i, code, span, p):not([data-pfd-chip]):not([data-pfd-chip] *) {
   word-break: normal !important;
   overflow-wrap: break-word !important;
-}`;
+}
+${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}="balanced"] {
+  table-layout: fixed !important;
+  width: 100% !important;
+}
+${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}="scroll"] {
+  table-layout: fixed !important;
+  width: var(--ts-table-w, max-content) !important;
+  min-width: 100% !important;
+}
+${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] :is(th, td) {
+  box-sizing: border-box !important;
+  vertical-align: top !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] thead th {
+  line-height: 1.45;
+}
+${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] :is(th, td) code:not(pre code):not([data-pfd-chip]):not([data-pfd-chip] *) {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+${balancedColRules}`;
 
   let markdown = tableWrapGuard;
   if (polish.markdownVariant !== "paseo") {
@@ -1069,15 +1097,17 @@ export function serializeThemeExport(themes: readonly ThemeLike[]): string {
 export function matchThemeByQuery(
   query: string,
   customThemes: readonly CustomTheme[],
+  hiddenPresetIds: readonly string[] = [],
 ): ThemeLike | undefined {
   const q = query.trim().toLowerCase();
   if (!q) return undefined;
+  const hiddenSet = new Set(hiddenPresetIds);
   const all: Array<{ item: ThemeLike; keys: string[] }> = [
     ...customThemes.map((t) => ({
       item: t,
       keys: [t.id.toLowerCase(), t.name.toLowerCase()],
     })),
-    ...CURATED_PRESETS.map((p) => ({
+    ...CURATED_PRESETS.filter((p) => !hiddenSet.has(p.id)).map((p) => ({
       item: p,
       keys: [
         p.id.toLowerCase(),
