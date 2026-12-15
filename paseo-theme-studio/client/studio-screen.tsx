@@ -34,6 +34,11 @@ import {
 import { EditorTab } from "./editor-tab";
 import { GalleryTab } from "./gallery-tab";
 import { getStrings, resolveLocale } from "./i18n";
+import {
+  FluidSegmentedControl,
+  getOpticalButtonShadow,
+  getStickyBarStyle,
+} from "./optical-ui";
 import { PolishTab } from "./polish-tab";
 import type { ThemeStudioStore } from "./theme-store";
 import {
@@ -100,6 +105,7 @@ function StudioScreenBody({
   const [importError, setImportError] = useState("");
   // Restore Removed Presets Modal state
   const [restoreOpen, setRestoreOpen] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
 
   useEffect(() => {
     if (params?.tab === "gallery" || params?.tab === "editor" || params?.tab === "polish") {
@@ -873,10 +879,91 @@ function StudioScreenBody({
     }
   };
 
+  const topNavRow = (
+    <View
+      testID="theme-studio-preserve"
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+      }}
+    >
+      <FluidSegmentedControl<StudioTab>
+        theme={theme}
+        compact={layout.compact}
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "gallery", icon: "Layers", label: strings.tabGallery },
+          { value: "editor", icon: "Paintbrush", label: strings.tabEditor },
+          { value: "polish", icon: "SlidersHorizontal", label: strings.tabPolish },
+        ]}
+      />
+
+      {tab === "gallery" ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setIoExportTarget(null);
+              setImportError("");
+              setIoOpen(true);
+            }}
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                height: 32,
+                paddingHorizontal: 11,
+                borderRadius: 8.5,
+                backgroundColor: c.surface1,
+                borderWidth: 1,
+                borderColor: c.border,
+              },
+              getOpticalButtonShadow(theme, false),
+            ]}
+          >
+            <Icon name="Upload" size={13} color={c.foregroundMuted} />
+            <Text style={{ fontSize: 12, fontWeight: "500", color: c.foreground }}>
+              {strings.actionImportExport}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => handleCreateStarter("ivory")}
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                height: 32,
+                paddingHorizontal: 12,
+                borderRadius: 8.5,
+                backgroundColor: c.accent,
+              },
+              getOpticalButtonShadow(theme, true),
+            ]}
+          >
+            <Icon name="Plus" size={13} color={c.accentForeground} />
+            <Text style={{ fontSize: 12, fontWeight: "600", color: c.accentForeground }}>
+              {strings.actionNewTheme}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+
   const content = (
     <View
       style={{
-        padding: layout.compact ? 14 : 24,
+        paddingHorizontal: layout.compact ? 14 : 24,
+        paddingTop: embeddedInSettings ? (layout.compact ? 14 : 24) : 16,
+        paddingBottom: layout.compact ? 14 : 24,
         gap: 20,
         maxWidth: 1120,
         width: "100%",
@@ -922,15 +1009,18 @@ function StudioScreenBody({
           <Pressable
             accessibilityRole="button"
             onPress={() => client.openScreen({ screenId: "studio", params: { tab } })}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              paddingHorizontal: 12,
-              paddingVertical: 7,
-              borderRadius: 8,
-              backgroundColor: c.accent,
-            }}
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 12,
+                paddingVertical: 7,
+                borderRadius: 8.5,
+                backgroundColor: c.accent,
+              },
+              getOpticalButtonShadow(theme, true),
+            ]}
           >
             <Icon name="Eye" size={13} color={c.accentForeground} />
             <Text style={{ fontSize: 12, fontWeight: "600", color: c.accentForeground }}>
@@ -940,115 +1030,8 @@ function StudioScreenBody({
         </View>
       ) : null}
 
-      {/* Unified Top Navigation Row: 3-Tab Switcher (left) + Quick Actions (right) */}
-      <View
-        testID="theme-studio-preserve"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-        }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            borderRadius: 10,
-            borderWidth: 1,
-            borderColor: c.border,
-            backgroundColor: c.surface1,
-            padding: 3,
-            gap: 3,
-          }}
-        >
-          {(
-            [
-              ["gallery", "Layers", strings.tabGallery],
-              ["editor", "Paintbrush", strings.tabEditor],
-              ["polish", "SlidersHorizontal", strings.tabPolish],
-            ] as const
-          ).map(([id, icon, label]) => {
-            const active = tab === id;
-            return (
-              <Pressable
-                key={id}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => setTab(id)}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                  paddingHorizontal: layout.compact ? 11 : 14,
-                  paddingVertical: 6,
-                  borderRadius: 7,
-                  backgroundColor: active ? c.surface2 : "transparent",
-                }}
-              >
-                <Icon name={icon} size={13} color={active ? c.accent : c.foregroundMuted} />
-                <Text
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: active ? "600" : "500",
-                    color: active ? c.foreground : c.foregroundMuted,
-                  }}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {tab === "gallery" ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                setIoExportTarget(null);
-                setImportError("");
-                setIoOpen(true);
-              }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 5,
-                height: 32,
-                paddingHorizontal: 11,
-                borderRadius: 8,
-                backgroundColor: c.surface1,
-                borderWidth: 1,
-                borderColor: c.border,
-              }}
-            >
-              <Icon name="Upload" size={13} color={c.foregroundMuted} />
-              <Text style={{ fontSize: 12, fontWeight: "500", color: c.foreground }}>
-                {strings.actionImportExport}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => handleCreateStarter("ivory")}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 5,
-                height: 32,
-                paddingHorizontal: 12,
-                borderRadius: 8,
-                backgroundColor: c.accent,
-              }}
-            >
-              <Icon name="Plus" size={13} color={c.accentForeground} />
-              <Text style={{ fontSize: 12, fontWeight: "600", color: c.accentForeground }}>
-                {strings.actionNewTheme}
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-      </View>
+      {/* Inline Top Navigation Row when embedded inside Settings */}
+      {embeddedInSettings ? topNavRow : null}
 
       {/* Error Recovery State */}
       {settingsState.status === "error" || settingsState.status === "invalid" ? (
@@ -1437,12 +1420,34 @@ function StudioScreenBody({
   }
 
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: c.surface0 }}
-      contentContainerStyle={{ paddingBottom: 40 }}
-    >
-      {content}
-    </ScrollView>
+    <View style={{ flex: 1, backgroundColor: c.surface0 }}>
+      <View
+        style={[
+          {
+            paddingHorizontal: layout.compact ? 14 : 24,
+            paddingVertical: 11,
+            zIndex: 10,
+            borderBottomWidth: isScrolled ? 0 : 1,
+            borderBottomColor: withAlpha(c.border, 0.55),
+          },
+          getStickyBarStyle(theme, isScrolled),
+        ]}
+      >
+        <View style={{ maxWidth: 1072, width: "100%", alignSelf: "center" }}>{topNavRow}</View>
+      </View>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: c.surface0 }}
+        contentContainerStyle={{ paddingBottom: 40 }}
+        scrollEventThrottle={32}
+        onScroll={(ev) => {
+          const y = ev.nativeEvent.contentOffset.y;
+          const next = y > 6;
+          if (next !== isScrolled) setIsScrolled(next);
+        }}
+      >
+        {content}
+      </ScrollView>
+    </View>
   );
 }
 

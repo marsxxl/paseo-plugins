@@ -17,6 +17,7 @@ export interface CindyStrings {
   sectionPinned: string;
   sectionDone: string;
   sectionOther: string;
+  sectionNoProject: string;
   noWorkspaces: string;
   noSearchMatches: string;
   justNow: string;
@@ -73,6 +74,9 @@ export interface CindyStrings {
   toastArchived: string;
   toastArchiveFailed: string;
   toastRestored: string;
+  toastRestoredWorkspaceArchived: string;
+  toastRestoreWorkspaceRequired: string;
+  toastRestoreHostOffline: string;
   toastRestoreFailed: string;
   toastDeletedWithCount: (count: number) => string;
   toastDeleted: string;
@@ -177,6 +181,8 @@ export interface CindyStrings {
   settingsSidebarBreathingHint: string;
   settingsSidebarRemoteSignal: string;
   settingsSidebarRemoteSignalHint: string;
+  settingsSidebarProjectIcon: string;
+  settingsSidebarProjectIconHint: string;
   settingsSidebarBranch: string;
   settingsSidebarBranchHint: string;
   settingsSidebarCompact: string;
@@ -207,6 +213,7 @@ const ZH: CindyStrings = {
   sectionPinned: "已置顶",
   sectionDone: "已完成 / 待确认",
   sectionOther: "全部任务",
+  sectionNoProject: "无项目",
   noWorkspaces: "暂无活跃任务",
   noSearchMatches: "没有匹配的任务",
   justNow: "刚刚",
@@ -240,7 +247,8 @@ const ZH: CindyStrings = {
   actionCancel: "取消",
   actionSave: "保存",
   confirmArchiveTitle: "确认归档运行中的对话？",
-  confirmArchiveDesc: "该对话正在运行、等待后台任务或等待确认。归档会移出侧边栏，历史记录仍会保留。",
+  confirmArchiveDesc:
+    "归档会立即停止正在运行的智能体（撤销或恢复归档无法续接已中断的轮次），历史记录仍会保留。",
   confirmArchiveBtn: "确认归档",
   confirmArchivingBtn: "归档中…",
   confirmDeleteTitle: "确认永久删除此对话？",
@@ -265,6 +273,11 @@ const ZH: CindyStrings = {
   toastArchived: "已归档该对话",
   toastArchiveFailed: "归档失败",
   toastRestored: "已恢复该对话",
+  toastRestoredWorkspaceArchived:
+    "已恢复会话；若侧边栏未显示，可按 Cmd/Ctrl+Y 在命令中心「已归档」标签页恢复所属工作区",
+  toastRestoreWorkspaceRequired:
+    "该对话所属工作区已归档，请按 Cmd/Ctrl+Y 打开命令中心「已归档」标签页恢复工作区",
+  toastRestoreHostOffline: "该对话所在主机当前离线，无法恢复",
   toastRestoreFailed: "恢复对话失败",
   toastDeletedWithCount: (count) => `已永久删除对话（清理 ${count} 条会话）`,
   toastDeleted: "已永久删除该对话",
@@ -371,6 +384,8 @@ const ZH: CindyStrings = {
   settingsSidebarBreathingHint: "纯 CSS 合成层透明度呼吸，窗口切后台自动暂停。",
   settingsSidebarRemoteSignal: "远程主机显示右上角无线波纹",
   settingsSidebarRemoteSignalHint: "在原引擎图标右上角外溢微波纹标识远程主机，不堆叠额外图标。",
+  settingsSidebarProjectIcon: "文件夹显示 Paseo 项目徽标",
+  settingsSidebarProjectIconHint: "默认关闭，保持极简线框文件夹图标；开启后显示项目自定义图标或首字彩块。",
   settingsSidebarBranch: "显示行内 Git 分支名",
   settingsSidebarBranchHint: "默认关闭以保持 Cindy 极简视觉；开启后在副标题展示分支名。",
   settingsSidebarCompact: "紧凑行距模式",
@@ -400,6 +415,7 @@ const EN: CindyStrings = {
   sectionPinned: "Pinned",
   sectionDone: "Done / Needs Attention",
   sectionOther: "All Tasks",
+  sectionNoProject: "No Project",
   noWorkspaces: "No active workspaces",
   noSearchMatches: "No matching tasks",
   justNow: "now",
@@ -433,7 +449,8 @@ const EN: CindyStrings = {
   actionCancel: "Cancel",
   actionSave: "Save",
   confirmArchiveTitle: "Archive active conversation?",
-  confirmArchiveDesc: "This conversation is running, waiting on background work, or awaiting input. Archiving hides it from the sidebar while preserving history.",
+  confirmArchiveDesc:
+    "Archiving will stop any running agent (Undo or Restore cannot resume a stopped turn). Conversation history is preserved.",
   confirmArchiveBtn: "Archive",
   confirmArchivingBtn: "Archiving…",
   confirmDeleteTitle: "Delete permanently?",
@@ -458,6 +475,11 @@ const EN: CindyStrings = {
   toastArchived: "Conversation archived",
   toastArchiveFailed: "Failed to archive conversation",
   toastRestored: "Conversation restored",
+  toastRestoredWorkspaceArchived:
+    "Session restored. If it stays hidden, press Cmd/Ctrl+Y to restore its workspace in Command Center → Archived.",
+  toastRestoreWorkspaceRequired:
+    "This conversation's workspace is archived. Press Cmd/Ctrl+Y to restore it from Command Center → Archived.",
+  toastRestoreHostOffline: "Cannot restore while this conversation's host is offline",
   toastRestoreFailed: "Failed to restore conversation",
   toastDeletedWithCount: (count) =>
     `Deleted conversation (${count} session${count > 1 ? "s" : ""})`,
@@ -567,6 +589,9 @@ const EN: CindyStrings = {
   settingsSidebarBreathingHint: "Compositor-only opacity pulse; pauses when window is hidden.",
   settingsSidebarRemoteSignal: "Show remote host signal arc",
   settingsSidebarRemoteSignalHint: "Subtle overflowing wave at top-right of remote host engine icons.",
+  settingsSidebarProjectIcon: "Show Paseo project badges on folders",
+  settingsSidebarProjectIconHint:
+    "Off by default to keep clean monochrome folder icons; enable to show Paseo ProjectIcon badges.",
   settingsSidebarBranch: "Show inline Git branch",
   settingsSidebarBranchHint: "Off by default for Cindy's clean look.",
   settingsSidebarCompact: "Compact row density",

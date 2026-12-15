@@ -2,8 +2,8 @@ import {
   type PluginComposerPillItemProps,
   useAgent,
 } from "@getpaseo/plugin/client";
-import { ComposerPill } from "@getpaseo/plugin/client/ui";
-import { type ComponentType, useCallback, useEffect, useSyncExternalStore } from "react";
+import { ComposerPill, useToast } from "@getpaseo/plugin/client/ui";
+import { type ComponentType, useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { ShareModalHost } from "./share-modal";
 import type { ShareModalStore } from "./share-store";
 
@@ -14,8 +14,10 @@ import type { ShareModalStore } from "./share-store";
  * - Always keeps `ShareModalStore` synced with the authoritative visible `{ agentId, workspaceId }`
  *   and live `useAgent(agentId)` metadata — even when `showComposerPill` is disabled — so turn
  *   footer actions never have to rely on fragile DOM tab scraping.
- * - Renders `<ComposerPill>` when `showComposerPill` is enabled and returns `null` when disabled.
- * - Pressing the pill opens the full `ShareModalHost` (or fallback screen) directly.
+ * - Hosts a lightweight `ShareModalHost` (`visible`) bound to this exact `{ agentId, workspaceId }`;
+ *   non-primary hosts return `null` (0 DOM nodes), while the active visible tab reliably hosts `<Modal>`
+ *   even on historical/inactive sessions whose composer is unfocused or collapsed into overflow.
+ * - Renders `<ComposerPill>` when `showComposerPill` is enabled.
  */
 export function createSharePillItem(
   store: ShareModalStore,
@@ -26,12 +28,21 @@ export function createSharePillItem(
     workspaceId,
     agentId,
   }: PluginComposerPillItemProps) {
+    const toast = useToast();
+    const toastKeyRef = useRef<symbol | null>(null);
+    if (toastKeyRef.current === null) {
+      toastKeyRef.current = Symbol("share-pill-toast");
+    }
+    const toastKey = toastKeyRef.current;
+
     const showComposerPill = useSyncExternalStore(
       store.subscribe,
       () => store.getSettings().showComposerPill,
       () => store.getSettings().showComposerPill,
     );
     const agent = useAgent(agentId);
+
+    useEffect(() => store.registerFallbackToast(toast, toastKey), [toast, toastKey]);
 
     // Keep theme synced even if composer controls collapse into an overflow sheet.
     useEffect(() => {
@@ -87,6 +98,20 @@ export function createSharePillItem(
 
     const effectiveWorkspaceId = agent?.workspaceId || workspaceId;
 
+    if (!showComposerPill) {
+      return (
+        <ShareModalHost
+          store={store}
+          theme={theme}
+          layout={layout}
+          hostAgentId={agentId || null}
+          hostWorkspaceId={effectiveWorkspaceId || null}
+          persistent={false}
+          visible
+        />
+      );
+    }
+
     return (
       <>
         <ShareModalHost
@@ -98,14 +123,12 @@ export function createSharePillItem(
           persistent={false}
           visible
         />
-        {showComposerPill ? (
-          <ComposerPill
-            icon="Image"
-            label="分享图片"
-            title="分享为图片"
-            onPress={handlePress}
-          />
-        ) : null}
+        <ComposerPill
+          icon="Image"
+          label="分享图片"
+          title="分享为图片"
+          onPress={handlePress}
+        />
       </>
     );
   };

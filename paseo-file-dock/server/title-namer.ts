@@ -121,11 +121,19 @@ const MEDIUM_TITLE_MODEL_RE = /(?:sonnet|4o(?!-mini)|gpt-5(?:\.\d+)?(?:-codex)?$
 const ANTIGRAVITY_RE = /antigravity|(?:^|[^a-z0-9])agy\d*(?:$|[^a-z0-9])/i;
 
 function pickFastestSafeModel(
-  models: ReadonlyArray<{ id: string; isDefault?: boolean; isSelectable?: boolean }>,
+  models: ReadonlyArray<{
+    id: string;
+    label?: string;
+    description?: string;
+    isDefault?: boolean;
+    isSelectable?: boolean;
+  }>,
   provider: string,
 ): { id: string } | null {
   const safe = models.filter(
-    (m) => m.id.trim().length > 0 && !isAntigravityProvider(provider, m.id),
+    (m) =>
+      m.id.trim().length > 0 &&
+      !isAntigravityProvider(provider, m.id, m.label, m.description),
   );
   const selectable = safe.filter((m) => m.isSelectable !== false);
   const pool = selectable.length > 0 ? selectable : safe;
@@ -156,6 +164,7 @@ async function resolveDefaultModelForProvider(
 function isAntigravityProvider(
   provider: string | null | undefined,
   model?: string | null,
+  ...extraFields: ReadonlyArray<string | null | undefined>
 ): boolean {
   const p = (provider ?? "").trim();
   const m = (model ?? "").trim();
@@ -165,12 +174,26 @@ function isAntigravityProvider(
   if (m && ANTIGRAVITY_RE.test(m)) {
     return true;
   }
+  for (const field of extraFields) {
+    const cleaned = (field ?? "").trim();
+    if (cleaned && ANTIGRAVITY_RE.test(cleaned)) {
+      return true;
+    }
+  }
   return false;
 }
 
 type ProviderSnapshotEntry = Awaited<
   ReturnType<PaseoApi["providers"]["snapshot"]>
 >["entries"][number];
+
+function isAntigravitySnapshotEntry(
+  entry: ProviderSnapshotEntry | null | undefined,
+  model?: string | null,
+): boolean {
+  if (!entry) return false;
+  return isAntigravityProvider(entry.provider, model, entry.label, entry.description);
+}
 
 function readWorkspaceTitle(
   ws: { title?: string | null; name?: string | null } | null | undefined,
@@ -210,7 +233,7 @@ async function completeModel(
       return null;
     }
     provider = snapshotEntry.provider;
-    if (isAntigravityProvider(provider, candidate?.model)) return null;
+    if (isAntigravitySnapshotEntry(snapshotEntry, candidate?.model)) return null;
   }
 
   const rawExplicitModel = candidate?.model?.trim();
@@ -221,7 +244,11 @@ async function completeModel(
     const matched =
       availableModels.find((m) => m.id.trim() === explicitModel) ??
       availableModels.find((m) => m.id.trim().toLowerCase() === explicitModel!.toLowerCase());
-    if (matched && matched.isSelectable !== false) {
+    if (
+      matched &&
+      matched.isSelectable !== false &&
+      !isAntigravityProvider(provider, matched.id, matched.label, matched.description)
+    ) {
       explicitModel = matched.id.trim();
     } else {
       console.warn(
@@ -237,7 +264,13 @@ async function completeModel(
     explicitModel ||
     pickFastestSafeModel(availableModels, provider)?.id.trim() ||
     (await resolveDefaultModelForProvider(paseo, provider));
-  if (!model || isAntigravityProvider(provider, model)) return null;
+  if (
+    !model ||
+    isAntigravityProvider(provider, model) ||
+    isAntigravitySnapshotEntry(snapshotEntry, model)
+  ) {
+    return null;
+  }
   return {
     provider,
     model,
@@ -259,13 +292,13 @@ async function resolveSafeNonAntigravityFallbacks(
       if (
         !entry.enabled ||
         entry.status !== "ready" ||
-        isAntigravityProvider(entry.provider) ||
+        isAntigravitySnapshotEntry(entry) ||
         (entry.models?.length ?? 0) === 0
       ) {
         continue;
       }
       const picked = pickFastestSafeModel(entry.models ?? [], entry.provider);
-      if (picked?.id && !isAntigravityProvider(entry.provider, picked.id)) {
+      if (picked?.id && !isAntigravitySnapshotEntry(entry, picked.id)) {
         results.push({ provider: entry.provider, model: picked.id });
       }
     }
@@ -455,6 +488,7 @@ async function findPrimaryAgentInWorkspace(
     const result = await paseo.agents.list({
       scope: "active",
       includeBackground: false,
+      filter: { workspaceId },
       page: { limit: 100 },
     });
     const candidates = result.entries
@@ -489,6 +523,7 @@ async function hasEarlierAgentInWorkspace(
     const result = await paseo.agents.list({
       scope: "active",
       includeBackground: false,
+      filter: { workspaceId },
       page: { limit: 100 },
     });
     const wsAgents = result.entries
@@ -781,10 +816,24 @@ export async function nameWorkspace(
         : null;
     if (isStale()) return;
 
-    const provisional = agent.title ?? refreshed?.agent.title ?? null;
+    let provisional = agent.title ?? refreshed?.agent.title ?? null;
     const fallbackModel = refreshed?.agent.model ?? refreshed?.agent.runtimeInfo?.model ?? null;
-    const firstMessage = await fetchFirstUserMessage(paseo, agent.id);
+    let firstMessage = await fetchFirstUserMessage(paseo, agent.id);
     if (isStale()) return;
+
+    // At `agent.create.after`, the initial prompt may still be flushing into the timeline.
+    // Wait briefly and retry once when both firstMessage and provisional title are empty.
+    if (!firstMessage && !provisional) {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      if (isStale()) return;
+      firstMessage = await fetchFirstUserMessage(paseo, agent.id);
+      if (isStale()) return;
+      if (!firstMessage) {
+        const retried = await paseo.agents.ref(agent.id).refresh().catch(() => null);
+        if (isStale()) return;
+        provisional = retried?.agent.title ?? null;
+      }
+    }
 
     const sourcePrompt = firstMessage ?? provisional;
     if (!sourcePrompt) {
@@ -792,6 +841,7 @@ export async function nameWorkspace(
       return;
     }
 
+    const initialWorkspaceName = wsSnapshot?.name?.trim() || null;
     const titleAtStart = readWorkspaceTitle(wsSnapshot);
     const candidates = await resolveModelCandidates(
       paseo,
@@ -826,18 +876,46 @@ export async function nameWorkspace(
       return;
     }
 
-    const current = readWorkspaceTitle(await ws.refresh());
+    const latestWs = await ws.refresh();
     if (isStale()) return;
+    const currentExplicitTitle = latestWs?.title?.trim() || null;
+    const current = readWorkspaceTitle(latestWs);
     if (current === generated) {
       markProcessed(workspaceId);
       return;
     }
     const unchanged =
+      currentExplicitTitle === null ||
       current === titleAtStart ||
+      current === initialWorkspaceName ||
       current === provisional ||
       current === ourTitles.get(workspaceId);
-    const builtInLanded = Date.now() - createdAt < BUILTIN_WINDOW_MS;
-    if (!unchanged && !builtInLanded) {
+    let builtInAutoLanded = false;
+    if (
+      !unchanged &&
+      existingExplicitTitle === null &&
+      Date.now() - createdAt < BUILTIN_WINDOW_MS
+    ) {
+      const normalizedCur = currentExplicitTitle.toLowerCase();
+      if (normalizedCur === "new workspace" || normalizedCur === "untitled") {
+        builtInAutoLanded = true;
+      } else {
+        // Distinguish Paseo's built-in title generator (which updates agent.title to the same
+        // generated title) from a user's manual workspace rename during the first 60s.
+        const latestAgent = await paseo.agents.ref(agent.id).refresh().catch(() => null);
+        if (isStale()) return;
+        const latestAgentTitle = latestAgent?.agent.title?.trim() || null;
+        if (
+          latestAgentTitle &&
+          latestAgentTitle === currentExplicitTitle &&
+          latestAgentTitle !== provisional
+        ) {
+          builtInAutoLanded = true;
+        }
+      }
+    }
+    if (!unchanged && !builtInAutoLanded) {
+      markProcessed(workspaceId);
       console.log(`[file-dock:title] workspace renamed by user ("${current}"), skipping`);
       return;
     }

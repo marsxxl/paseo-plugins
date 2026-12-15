@@ -7,7 +7,12 @@ import {
   type ShareMessage,
   type ShareMode,
 } from "../shared/contracts";
-import { maskLocalPaths, truncateCodePoints } from "../shared/text-utils";
+import {
+  formatLatexToUnicode,
+  looksLikeCurrencyProse,
+  maskLocalPaths,
+  truncateCodePoints,
+} from "../shared/text-utils";
 
 const MAX_PREVIEW_MESSAGES = 16;
 const MAX_PREVIEW_TOTAL_CHARS = 18_000;
@@ -32,11 +37,15 @@ interface CardPalette {
   quoteBg: string;
   quoteBorder: string;
   tableHeadBg: string;
+  tableStripeBg: string;
   tableBorder: string;
   userBlockBg: string;
   userBlockBorder: string;
   pillBg: string;
   pillFg: string;
+  mcpBadgeBg: string;
+  mcpBadgeBorder: string;
+  mcpBadgeFg: string;
 }
 
 function getCardPalette(theme: CardTheme, isTransparent: boolean): CardPalette {
@@ -57,11 +66,15 @@ function getCardPalette(theme: CardTheme, isTransparent: boolean): CardPalette {
       quoteBg: "rgba(255,255,255,0.035)",
       quoteBorder: "#3b82f6",
       tableHeadBg: "#1d2230",
+      tableStripeBg: "rgba(255,255,255,0.025)",
       tableBorder: "rgba(255,255,255,0.1)",
       userBlockBg: "#202736",
       userBlockBorder: "rgba(255,255,255,0.08)",
       pillBg: "rgba(255,255,255,0.07)",
       pillFg: "#cbd5e1",
+      mcpBadgeBg: "rgba(59,130,246,0.16)",
+      mcpBadgeBorder: "rgba(96,165,250,0.34)",
+      mcpBadgeFg: "#93c5fd",
     };
   }
   return {
@@ -80,11 +93,15 @@ function getCardPalette(theme: CardTheme, isTransparent: boolean): CardPalette {
     quoteBg: "#f8fafc",
     quoteBorder: "#3b82f6",
     tableHeadBg: "#f3f6fa",
+    tableStripeBg: "rgba(15,23,42,0.025)",
     tableBorder: "#e2e8f0",
     userBlockBg: "#f3f6fa",
     userBlockBorder: "#e5eaf2",
     pillBg: "#f3f4f6",
     pillFg: "#4b5563",
+    mcpBadgeBg: "#eff6ff",
+    mcpBadgeBorder: "#bfdbfe",
+    mcpBadgeFg: "#1d4ed8",
   };
 }
 
@@ -93,12 +110,23 @@ function formatDateToday(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
+type TableAlign = "left" | "center" | "right";
+
+interface MdListItem {
+  readonly indent: number;
+  readonly ordered: boolean;
+  readonly markerIndex: number;
+  readonly checked?: boolean;
+  readonly text: string;
+}
+
 type MdBlock =
   | { type: "heading"; level: number; text: string }
   | { type: "code"; lang: string; code: string }
+  | { type: "math"; text: string }
   | { type: "quote"; lines: string[] }
-  | { type: "list"; ordered: boolean; items: string[] }
-  | { type: "table"; headers: string[]; rows: string[][] }
+  | { type: "list"; items: MdListItem[] }
+  | { type: "table"; headers: string[]; alignments: TableAlign[]; rows: string[][] }
   | { type: "hr" }
   | { type: "paragraph"; text: string };
 
@@ -200,6 +228,38 @@ function isTableStart(lines: readonly string[], idx: number): boolean {
   return /^\|?[\s:-]+\|[\s|:-]*$/.test(sep) && sep.includes("-");
 }
 
+function parseTableAlignments(sepLine: string, colCount: number): TableAlign[] {
+  const rawCells = splitTableRow(sepLine);
+  const aligns: TableAlign[] = [];
+  for (let c = 0; c < colCount; c += 1) {
+    const cell = (rawCells[c] ?? "").trim();
+    const startsColon = cell.startsWith(":");
+    const endsColon = cell.endsWith(":");
+    if (startsColon && endsColon) aligns.push("center");
+    else if (endsColon) aligns.push("right");
+    else aligns.push("left");
+  }
+  return aligns;
+}
+
+function measureLeadingSpaces(line: string): number {
+  let spaces = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === " ") spaces += 1;
+    else if (ch === "\t") spaces += 2;
+    else break;
+  }
+  return spaces;
+}
+
+const LIST_ITEM_RE = /^([ \t]*)([-*+]|\d+\.)\s+(.*)$/;
+const TASK_CHECKBOX_RE = /^\[([ xX])\]\s+(.*)$/;
+
+function isDisplayMathStartLine(trimmed: string): boolean {
+  return trimmed.startsWith("$$") || trimmed.startsWith("\\[");
+}
+
 function parseMarkdownBlocks(raw: string): MdBlock[] {
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
   const blocks: MdBlock[] = [];
@@ -234,6 +294,78 @@ function parseMarkdownBlocks(raw: string): MdBlock[] {
       continue;
     }
 
+    // Display math block: $$...$$ or \[...\] (single-line or multi-line)
+    if (trimmed.startsWith("$$")) {
+      const firstClose = trimmed.indexOf("$$", 2);
+      if (firstClose !== -1 && firstClose === trimmed.length - 2 && trimmed.length > 4) {
+        const inner = trimmed.slice(2, firstClose).trim();
+        if (inner) {
+          blocks.push({ type: "math", text: inner });
+          i += 1;
+          continue;
+        }
+      } else if (trimmed === "$$" || firstClose === -1) {
+        const mathLines: string[] = [];
+        const firstRest = trimmed.slice(2).trim();
+        if (firstRest) mathLines.push(firstRest);
+        let j = i + 1;
+        let closed = false;
+        while (j < lines.length) {
+          const t = lines[j].trim();
+          const closePos = t.indexOf("$$");
+          if (closePos !== -1) {
+            const before = t.slice(0, closePos).trim();
+            if (before) mathLines.push(before);
+            closed = true;
+            j += 1;
+            break;
+          }
+          mathLines.push(lines[j]);
+          j += 1;
+        }
+        if (closed && mathLines.join("\n").trim()) {
+          blocks.push({ type: "math", text: mathLines.join("\n").trim() });
+          i = j;
+          continue;
+        }
+      }
+    }
+    if (trimmed.startsWith("\\[")) {
+      const firstClose = trimmed.indexOf("\\]", 2);
+      if (firstClose !== -1 && firstClose === trimmed.length - 2 && trimmed.length > 4) {
+        const inner = trimmed.slice(2, firstClose).trim();
+        if (inner) {
+          blocks.push({ type: "math", text: inner });
+          i += 1;
+          continue;
+        }
+      } else if (trimmed === "\\[" || firstClose === -1) {
+        const mathLines: string[] = [];
+        const firstRest = trimmed.slice(2).trim();
+        if (firstRest) mathLines.push(firstRest);
+        let j = i + 1;
+        let closed = false;
+        while (j < lines.length) {
+          const t = lines[j].trim();
+          const closePos = t.indexOf("\\]");
+          if (closePos !== -1) {
+            const before = t.slice(0, closePos).trim();
+            if (before) mathLines.push(before);
+            closed = true;
+            j += 1;
+            break;
+          }
+          mathLines.push(lines[j]);
+          j += 1;
+        }
+        if (closed && mathLines.join("\n").trim()) {
+          blocks.push({ type: "math", text: mathLines.join("\n").trim() });
+          i = j;
+          continue;
+        }
+      }
+    }
+
     // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       blocks.push({ type: "hr" });
@@ -249,20 +381,35 @@ function parseMarkdownBlocks(raw: string): MdBlock[] {
       continue;
     }
 
-    // Table
+    // Table (with alignments and uniform padded column counts)
     if (isTableStart(lines, i)) {
-      const headers = splitTableRow(line);
+      const rawHeaders = splitTableRow(line);
+      const sepLine = lines[i + 1];
       i += 2;
-      const rows: string[][] = [];
+      const rawRows: string[][] = [];
       while (
         i < lines.length &&
         lines[i].trim().includes("|") &&
         !/^\s*(#{1,6}\s|`{3,}|~{3,})/.test(lines[i])
       ) {
-        rows.push(splitTableRow(lines[i]));
+        rawRows.push(splitTableRow(lines[i]));
         i += 1;
       }
-      blocks.push({ type: "table", headers, rows });
+      let colCount = rawHeaders.length;
+      for (const r of rawRows) {
+        if (r.length > colCount) colCount = r.length;
+      }
+      colCount = Math.max(1, colCount);
+      const padRow = (cells: readonly string[]): string[] => {
+        if (cells.length === colCount) return cells.slice();
+        const padded = cells.slice(0, colCount);
+        while (padded.length < colCount) padded.push("");
+        return padded;
+      };
+      const headers = padRow(rawHeaders);
+      const alignments = parseTableAlignments(sepLine, colCount);
+      const rows = rawRows.map(padRow);
+      blocks.push({ type: "table", headers, alignments, rows });
       continue;
     }
 
@@ -277,19 +424,59 @@ function parseMarkdownBlocks(raw: string): MdBlock[] {
       continue;
     }
 
-    // List (separate contiguous ordered and unordered lists)
-    const listStart = line.match(/^\s*([-*+]|\d+\.)\s+(.+)$/);
-    if (listStart) {
-      const ordered = /\d+\./.test(listStart[1]);
-      const itemRe = ordered ? /^\s*\d+\.\s+(.+)$/ : /^\s*[-*+]\s+(.+)$/;
-      const items: string[] = [];
+    // List (supports nested indentation, mixed ordered/unordered sub-lists, and GFM task checkboxes)
+    if (LIST_ITEM_RE.test(line)) {
+      const items: MdListItem[] = [];
+      const levelCounters = new Map<number, number>();
+      let prevIndent = -1;
       while (i < lines.length) {
-        const m = lines[i].match(itemRe);
+        const m = lines[i].match(LIST_ITEM_RE);
         if (!m) break;
-        items.push(m[1]);
+        const spaces = measureLeadingSpaces(m[1]);
+        const indent = Math.min(4, Math.floor(spaces / 2));
+        const ordered = /\d+\./.test(m[2]);
+        let itemText = m[3];
+        let checked: boolean | undefined;
+
+        if (!ordered) {
+          const taskMatch = itemText.match(TASK_CHECKBOX_RE);
+          if (taskMatch) {
+            checked = taskMatch[1].toLowerCase() === "x";
+            itemText = taskMatch[2];
+          }
+        }
+
+        if (indent < prevIndent) {
+          for (const key of Array.from(levelCounters.keys())) {
+            if (key > indent) levelCounters.delete(key);
+          }
+        }
+        prevIndent = indent;
+
+        let markerIndex = 0;
+        if (ordered) {
+          const prevCount = levelCounters.get(indent);
+          if (prevCount === undefined) {
+            const explicitStart = Number.parseInt(m[2], 10);
+            markerIndex = Number.isFinite(explicitStart) && explicitStart > 0 ? explicitStart : 1;
+          } else {
+            markerIndex = prevCount + 1;
+          }
+          levelCounters.set(indent, markerIndex);
+        } else {
+          levelCounters.delete(indent);
+        }
+
+        items.push({
+          indent,
+          ordered,
+          markerIndex,
+          ...(checked !== undefined ? { checked } : {}),
+          text: itemText,
+        });
         i += 1;
       }
-      blocks.push({ type: "list", ordered, items });
+      blocks.push({ type: "list", items });
       continue;
     }
 
@@ -300,6 +487,7 @@ function parseMarkdownBlocks(raw: string): MdBlock[] {
       i < lines.length &&
       lines[i].trim() &&
       !isTableStart(lines, i) &&
+      !isDisplayMathStartLine(lines[i].trim()) &&
       !/^\s*(#{1,6}\s|`{3,}(?=[^`\n]*$)|~{3,}|>\s?|[-*+]\s|\d+\.\s|-{3,}$|\*{3,}$|_{3,}$)/.test(
         lines[i],
       )
@@ -317,55 +505,315 @@ type InlineToken =
   | { kind: "text"; value: string }
   | { kind: "code"; value: string }
   | { kind: "bold"; value: string }
+  | { kind: "italic"; value: string }
+  | { kind: "boldItalic"; value: string }
+  | { kind: "strike"; value: string }
+  | { kind: "math"; value: string }
   | { kind: "link"; value: string };
+
+interface ParsedListItem {
+  readonly indent: number;
+  readonly ordered: boolean;
+  readonly markerIndex: number;
+  readonly checked?: boolean;
+  readonly tokens: InlineToken[];
+}
 
 type ParsedMdBlock =
   | { type: "heading"; level: number; tokens: InlineToken[] }
   | { type: "code"; lang: string; code: string }
+  | { type: "math"; rendered: string }
   | { type: "quote"; tokens: InlineToken[] }
-  | { type: "list"; ordered: boolean; items: InlineToken[][] }
-  | { type: "table"; headers: InlineToken[][]; rows: InlineToken[][][] }
+  | { type: "list"; items: ParsedListItem[] }
+  | { type: "table"; headers: InlineToken[][]; alignments: TableAlign[]; rows: InlineToken[][][] }
   | { type: "hr" }
   | { type: "paragraph"; tokens: InlineToken[] };
 
-const INLINE_TOKEN_RE = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|(!?)\[([^\]]*)\]\(([^)]+)\))/g;
+function isWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+}
+
+function isEscaped(text: string, idx: number): boolean {
+  let backslashes = 0;
+  for (let j = idx - 1; j >= 0 && text[j] === "\\"; j -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
 
 function tokenizeInline(text: string): InlineToken[] {
-  const parts: InlineToken[] = [];
-  let last = 0;
-  for (const match of text.matchAll(INLINE_TOKEN_RE)) {
-    const idx = match.index ?? 0;
-    if (idx > last) {
-      parts.push({ kind: "text", value: text.slice(last, idx) });
+  const tokens: InlineToken[] = [];
+  let plainBuf = "";
+  const len = text.length;
+  let i = 0;
+
+  const flushPlain = () => {
+    if (plainBuf) {
+      tokens.push({ kind: "text", value: plainBuf });
+      plainBuf = "";
     }
-    const token = match[0];
-    if (token.startsWith("`")) {
-      parts.push({ kind: "code", value: token.slice(1, -1) });
-    } else if (token.startsWith("**")) {
-      parts.push({ kind: "bold", value: token.slice(2, -2) });
-    } else if (token.startsWith("__")) {
-      const prevChar = idx > 0 ? text[idx - 1] : "";
-      const nextChar = idx + token.length < text.length ? text[idx + token.length] : "";
-      const isIntraword = /[A-Za-z0-9_]/.test(prevChar) || /[A-Za-z0-9_]/.test(nextChar);
-      if (isIntraword) {
-        parts.push({ kind: "text", value: token });
-      } else {
-        parts.push({ kind: "bold", value: token.slice(2, -2) });
+  };
+
+  while (i < len) {
+    const ch = text[i];
+
+    // 1. Inline code span (`...` or ``...``)
+    if (ch === "`") {
+      let runEnd = i;
+      while (runEnd < len && text[runEnd] === "`") runEnd += 1;
+      const tickCount = runEnd - i;
+      let search = runEnd;
+      let closeIdx = -1;
+      while (search < len) {
+        const nextTick = text.indexOf("`", search);
+        if (nextTick === -1) break;
+        let end = nextTick;
+        while (end < len && text[end] === "`") end += 1;
+        if (end - nextTick === tickCount) {
+          closeIdx = nextTick;
+          break;
+        }
+        search = end;
       }
-    } else if (match[2] === "!") {
-      const alt = (match[3] ?? "").trim();
-      parts.push({ kind: "link", value: `[图片${alt ? `: ${alt}` : ""}]` });
-    } else if (match[3]) {
-      parts.push({ kind: "link", value: match[3] });
-    } else {
-      parts.push({ kind: "text", value: token });
+      if (closeIdx !== -1) {
+        flushPlain();
+        tokens.push({ kind: "code", value: text.slice(runEnd, closeIdx) });
+        i = closeIdx + tickCount;
+        continue;
+      }
     }
-    last = idx + token.length;
+
+    // 2. Inline math \( ... \)
+    if (ch === "\\" && text[i + 1] === "(" && !isEscaped(text, i)) {
+      let search = i + 2;
+      let closeIdx = -1;
+      while (search < len) {
+        if (text[search] === "\\" && text[search + 1] === ")" && !isEscaped(text, search)) {
+          closeIdx = search;
+          break;
+        }
+        search += 1;
+      }
+      if (closeIdx !== -1) {
+        const inner = text.slice(i + 2, closeIdx).trim();
+        if (inner) {
+          flushPlain();
+          tokens.push({ kind: "math", value: formatLatexToUnicode(inner, false) });
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // 3. Inline math $$...$$ or $...$ (with currency guard)
+    if (ch === "$" && !isEscaped(text, i)) {
+      if (text[i + 1] === "$") {
+        let search = i + 2;
+        let closeIdx = -1;
+        while (search < len) {
+          const idx = text.indexOf("$$", search);
+          if (idx === -1) break;
+          if (!isEscaped(text, idx)) {
+            closeIdx = idx;
+            break;
+          }
+          search = idx + 2;
+        }
+        if (closeIdx !== -1) {
+          const inner = text.slice(i + 2, closeIdx).trim();
+          if (inner) {
+            flushPlain();
+            tokens.push({ kind: "math", value: formatLatexToUnicode(inner, false) });
+            i = closeIdx + 2;
+            continue;
+          }
+        }
+      } else if (i + 1 < len && !/\s/.test(text[i + 1])) {
+        let search = i + 1;
+        let closeIdx = -1;
+        while (search < len) {
+          const c = text[search];
+          if (c === "\n" || c === "\r") break;
+          if (c === "$" && !isEscaped(text, search)) {
+            if (
+              text[search + 1] !== "$" &&
+              search > i + 1 &&
+              !/\s/.test(text[search - 1]) &&
+              !(search + 1 < len && /[0-9]/.test(text[search + 1]))
+            ) {
+              closeIdx = search;
+              break;
+            }
+            if (text[search + 1] === "$") {
+              search += 2;
+              continue;
+            }
+          }
+          search += 1;
+        }
+        if (closeIdx !== -1) {
+          const inner = text.slice(i + 1, closeIdx);
+          if (inner.trim() && !looksLikeCurrencyProse(inner)) {
+            flushPlain();
+            tokens.push({ kind: "math", value: formatLatexToUnicode(inner, false) });
+            i = closeIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 4. Image ![alt](url) or Link [label](url)
+    if ((ch === "!" && text[i + 1] === "[") || ch === "[") {
+      const isImg = ch === "!";
+      const openBracket = isImg ? i + 1 : i;
+      const closeBracket = text.indexOf("]", openBracket + 1);
+      if (closeBracket !== -1 && text[closeBracket + 1] === "(") {
+        const closeParen = text.indexOf(")", closeBracket + 2);
+        if (closeParen !== -1) {
+          const label = text.slice(openBracket + 1, closeBracket);
+          flushPlain();
+          if (isImg) {
+            const alt = label.trim();
+            tokens.push({ kind: "link", value: `[图片${alt ? `: ${alt}` : ""}]` });
+          } else if (label) {
+            tokens.push({ kind: "link", value: label });
+          } else {
+            tokens.push({ kind: "text", value: text.slice(i, closeParen + 1) });
+          }
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+
+    // 5. Double-tilde strikethrough ~~...~~ (single ~ like ~/path or 10~20 stays literal)
+    if (ch === "~" && text[i + 1] === "~" && text[i + 2] !== "~" && i + 2 < len && !/\s/.test(text[i + 2])) {
+      let search = i + 2;
+      let closeIdx = -1;
+      while (search < len) {
+        const idx = text.indexOf("~~", search);
+        if (idx === -1) break;
+        if (idx > i + 2 && !/\s/.test(text[idx - 1]) && text[idx + 2] !== "~") {
+          closeIdx = idx;
+          break;
+        }
+        search = idx + 2;
+      }
+      if (closeIdx !== -1) {
+        flushPlain();
+        tokens.push({ kind: "strike", value: text.slice(i + 2, closeIdx) });
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+
+    // 6. ***bold-italic***, **bold**, *italic*
+    if (ch === "*") {
+      if (text[i + 1] === "*" && text[i + 2] === "*" && i + 3 < len && !/\s/.test(text[i + 3])) {
+        const closeIdx = text.indexOf("***", i + 3);
+        if (closeIdx !== -1 && closeIdx > i + 3 && !/\s/.test(text[closeIdx - 1])) {
+          flushPlain();
+          tokens.push({ kind: "boldItalic", value: text.slice(i + 3, closeIdx) });
+          i = closeIdx + 3;
+          continue;
+        }
+      }
+      if (text[i + 1] === "*" && i + 2 < len && !/\s/.test(text[i + 2])) {
+        const closeIdx = text.indexOf("**", i + 2);
+        if (closeIdx !== -1 && closeIdx > i + 2 && !/\s/.test(text[closeIdx - 1])) {
+          flushPlain();
+          tokens.push({ kind: "bold", value: text.slice(i + 2, closeIdx) });
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+      if (text[i + 1] !== "*" && i + 1 < len && !/\s/.test(text[i + 1])) {
+        let search = i + 1;
+        let closeIdx = -1;
+        while (search < len) {
+          const idx = text.indexOf("*", search);
+          if (idx === -1) break;
+          if (text[idx + 1] === "*") {
+            search = idx + 2;
+            continue;
+          }
+          if (idx > i + 1 && !/\s/.test(text[idx - 1])) {
+            closeIdx = idx;
+            break;
+          }
+          search = idx + 1;
+        }
+        if (closeIdx !== -1) {
+          flushPlain();
+          tokens.push({ kind: "italic", value: text.slice(i + 1, closeIdx) });
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+    }
+
+    // 7. Word-bounded ___bold-italic___, __bold__, _italic_ (preserves snake_case / foo_bar)
+    if (ch === "_" && !isWordChar(text[i - 1])) {
+      if (text[i + 1] === "_" && text[i + 2] === "_" && i + 3 < len && !/\s/.test(text[i + 3])) {
+        const closeIdx = text.indexOf("___", i + 3);
+        if (
+          closeIdx !== -1 &&
+          closeIdx > i + 3 &&
+          !/\s/.test(text[closeIdx - 1]) &&
+          !isWordChar(text[closeIdx + 3])
+        ) {
+          flushPlain();
+          tokens.push({ kind: "boldItalic", value: text.slice(i + 3, closeIdx) });
+          i = closeIdx + 3;
+          continue;
+        }
+      }
+      if (text[i + 1] === "_" && i + 2 < len && !/\s/.test(text[i + 2])) {
+        const closeIdx = text.indexOf("__", i + 2);
+        if (
+          closeIdx !== -1 &&
+          closeIdx > i + 2 &&
+          !/\s/.test(text[closeIdx - 1]) &&
+          !isWordChar(text[closeIdx + 2])
+        ) {
+          flushPlain();
+          tokens.push({ kind: "bold", value: text.slice(i + 2, closeIdx) });
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+      if (text[i + 1] !== "_" && i + 1 < len && !/\s/.test(text[i + 1])) {
+        let search = i + 1;
+        let closeIdx = -1;
+        while (search < len) {
+          const idx = text.indexOf("_", search);
+          if (idx === -1) break;
+          if (text[idx + 1] === "_") {
+            search = idx + 2;
+            continue;
+          }
+          if (idx > i + 1 && !/\s/.test(text[idx - 1]) && !isWordChar(text[idx + 1])) {
+            closeIdx = idx;
+            break;
+          }
+          search = idx + 1;
+        }
+        if (closeIdx !== -1) {
+          flushPlain();
+          tokens.push({ kind: "italic", value: text.slice(i + 1, closeIdx) });
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+    }
+
+    plainBuf += ch;
+    i += 1;
   }
-  if (last < text.length) {
-    parts.push({ kind: "text", value: text.slice(last) });
-  }
-  return parts;
+
+  flushPlain();
+  return tokens;
 }
 
 function parseAndTokenizeMarkdown(raw: string): {
@@ -380,19 +828,27 @@ function parseAndTokenizeMarkdown(raw: string): {
     switch (block.type) {
       case "heading":
         return { type: "heading", level: block.level, tokens: tokenizeInline(block.text) };
+      case "math":
+        return { type: "math", rendered: formatLatexToUnicode(block.text, true) };
       case "quote":
         return { type: "quote", tokens: tokenizeInline(block.lines.join("\n")) };
       case "list":
         return {
           type: "list",
-          ordered: block.ordered,
-          items: block.items.map((item) => tokenizeInline(item)),
+          items: block.items.map((item) => ({
+            indent: item.indent,
+            ordered: item.ordered,
+            markerIndex: item.markerIndex,
+            ...(item.checked !== undefined ? { checked: item.checked } : {}),
+            tokens: tokenizeInline(item.text),
+          })),
         };
       case "table": {
         const cappedRows = block.rows.slice(0, MAX_PREVIEW_TABLE_ROWS);
         return {
           type: "table",
           headers: block.headers.map((h) => tokenizeInline(h)),
+          alignments: block.alignments,
           rows: cappedRows.map((r) => r.map((c) => tokenizeInline(c))),
         };
       }
@@ -438,6 +894,48 @@ function renderInlineTokens(tokens: readonly InlineToken[], palette: CardPalette
     if (p.kind === "bold") {
       return (
         <Text key={idx} style={{ fontWeight: "700", color: palette.textPrimary }}>
+          {p.value}
+        </Text>
+      );
+    }
+    if (p.kind === "italic") {
+      return (
+        <Text key={idx} style={{ fontStyle: "italic" }}>
+          {p.value}
+        </Text>
+      );
+    }
+    if (p.kind === "boldItalic") {
+      return (
+        <Text key={idx} style={{ fontWeight: "700", fontStyle: "italic", color: palette.textPrimary }}>
+          {p.value}
+        </Text>
+      );
+    }
+    if (p.kind === "strike") {
+      return (
+        <Text
+          key={idx}
+          style={{
+            textDecorationLine: "line-through",
+            color: palette.textMuted,
+          }}
+        >
+          {p.value}
+        </Text>
+      );
+    }
+    if (p.kind === "math") {
+      return (
+        <Text
+          key={idx}
+          style={{
+            fontFamily: "Georgia",
+            fontStyle: "italic",
+            fontSize: fontSize + 0.5,
+            color: palette.textPrimary,
+          }}
+        >
           {p.value}
         </Text>
       );
@@ -502,6 +1000,36 @@ const LiveMarkdownBody = memo(function LiveMarkdownBody({
               key={idx}
               style={{ height: 1, backgroundColor: palette.divider, marginVertical: 4 }}
             />
+          );
+        }
+
+        if (block.type === "math") {
+          return (
+            <View
+              key={idx}
+              style={{
+                backgroundColor: palette.quoteBg,
+                borderWidth: 1,
+                borderColor: palette.divider,
+                borderRadius: 9,
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+                alignItems: "center",
+              }}
+            >
+              <Text
+                style={{
+                  fontFamily: "Georgia",
+                  fontStyle: "italic",
+                  fontSize: fontSize + 1,
+                  lineHeight: Math.round((fontSize + 1) * 1.6),
+                  color: palette.textPrimary,
+                  textAlign: "center",
+                }}
+              >
+                {block.rendered}
+              </Text>
+            </View>
           );
         }
 
@@ -575,15 +1103,62 @@ const LiveMarkdownBody = memo(function LiveMarkdownBody({
         }
 
         if (block.type === "list") {
+          const bulletGlyphs = ["•", "◦", "▪"];
           return (
             <View key={idx} style={{ gap: 4, paddingLeft: 4 }}>
-              {block.items.map((itemTokens, j) => (
-                <View key={j} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
-                  <Text style={{ fontSize, lineHeight, color: palette.textMuted }}>
-                    {block.ordered ? `${j + 1}.` : "•"}
-                  </Text>
-                  <Text style={{ flex: 1, fontSize, lineHeight, color: palette.textBody }}>
-                    {renderInlineTokens(itemTokens, palette, fontSize)}
+              {block.items.map((item, j) => (
+                <View
+                  key={j}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: 6,
+                    paddingLeft: item.indent * 16,
+                  }}
+                >
+                  {item.checked !== undefined ? (
+                    <View
+                      style={{
+                        width: 14,
+                        height: 14,
+                        marginTop: Math.max(2, Math.round((lineHeight - 14) / 2)),
+                        borderRadius: 3.5,
+                        borderWidth: 1.5,
+                        borderColor: item.checked ? palette.quoteBorder : palette.textMuted,
+                        backgroundColor: item.checked ? palette.quoteBorder : "transparent",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {item.checked ? (
+                        <Text
+                          style={{
+                            fontSize: 9,
+                            fontWeight: "700",
+                            lineHeight: 11,
+                            color: "#ffffff",
+                          }}
+                        >
+                          ✓
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : (
+                    <Text style={{ fontSize, lineHeight, color: palette.textMuted }}>
+                      {item.ordered
+                        ? `${item.markerIndex}.`
+                        : bulletGlyphs[item.indent % bulletGlyphs.length]}
+                    </Text>
+                  )}
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize,
+                      lineHeight,
+                      color: item.checked ? palette.textMuted : palette.textBody,
+                    }}
+                  >
+                    {renderInlineTokens(item.tokens, palette, fontSize)}
                   </Text>
                 </View>
               ))}
@@ -620,6 +1195,7 @@ const LiveMarkdownBody = memo(function LiveMarkdownBody({
                       fontSize: Math.max(10, fontSize - 1.5),
                       fontWeight: "700",
                       color: palette.textPrimary,
+                      textAlign: block.alignments[ci] ?? "left",
                     }}
                   >
                     {renderInlineTokens(headerTokens, palette, Math.max(10, fontSize - 1.5))}
@@ -631,6 +1207,7 @@ const LiveMarkdownBody = memo(function LiveMarkdownBody({
                   key={ri}
                   style={{
                     flexDirection: "row",
+                    backgroundColor: ri % 2 === 1 ? palette.tableStripeBg : "transparent",
                     borderBottomWidth: ri === block.rows.length - 1 ? 0 : 1,
                     borderBottomColor: palette.tableBorder,
                   }}
@@ -645,6 +1222,7 @@ const LiveMarkdownBody = memo(function LiveMarkdownBody({
                         fontSize: Math.max(10, fontSize - 1.5),
                         lineHeight: Math.round(Math.max(10, fontSize - 1.5) * 1.45),
                         color: palette.textBody,
+                        textAlign: block.alignments[ci] ?? "left",
                       }}
                     >
                       {renderInlineTokens(cellTokens, palette, Math.max(10, fontSize - 1.5))}
@@ -805,15 +1383,99 @@ const PreviewMessageFlow = memo(function PreviewMessageFlow({
         }
 
         if (msg.role === "tool") {
+          const toolEntries = msg.toolCountsByName ? Object.entries(msg.toolCountsByName) : [];
+          if (toolEntries.length > 0) {
+            const shown = toolEntries.slice(0, 8);
+            const extraCount = toolEntries.length - shown.length;
+            return (
+              <View
+                key={msg.id}
+                style={{
+                  alignSelf: "flex-start",
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 5,
+                  backgroundColor: palette.pillBg,
+                  borderWidth: 1,
+                  borderColor: palette.divider,
+                  borderRadius: 8,
+                  paddingHorizontal: 9,
+                  paddingVertical: 5,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: "600",
+                    color: palette.textMuted,
+                    marginRight: 2,
+                  }}
+                >
+                  工具 ×{msg.toolCount ?? toolEntries.reduce((acc, [, c]) => acc + c, 0)}
+                </Text>
+                {shown.map(([rawName, count]) => {
+                  const displayName = maskPaths ? maskLocalPaths(rawName) : rawName;
+                  const isMcp = displayName.includes("/");
+                  return (
+                    <View
+                      key={rawName}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 3,
+                        backgroundColor: isMcp ? palette.mcpBadgeBg : palette.cardBg,
+                        borderWidth: 1,
+                        borderColor: isMcp ? palette.mcpBadgeBorder : palette.divider,
+                        borderRadius: 5,
+                        paddingHorizontal: 6,
+                        paddingVertical: 2,
+                      }}
+                    >
+                      {isMcp ? (
+                        <Text
+                          style={{
+                            fontSize: 9,
+                            fontWeight: "700",
+                            color: palette.mcpBadgeFg,
+                          }}
+                        >
+                          MCP
+                        </Text>
+                      ) : null}
+                      <Text
+                        style={{
+                          fontSize: 10.5,
+                          fontFamily: "monospace",
+                          color: isMcp ? palette.mcpBadgeFg : palette.pillFg,
+                        }}
+                      >
+                        {displayName}
+                        {count > 1 ? ` ×${count}` : ""}
+                      </Text>
+                    </View>
+                  );
+                })}
+                {extraCount > 0 ? (
+                  <Text style={{ fontSize: 10.5, color: palette.textMuted }}>
+                    +{extraCount}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          }
+
           return (
             <View
               key={msg.id}
               style={{
                 alignSelf: "flex-start",
                 backgroundColor: palette.pillBg,
-                borderRadius: 7,
+                borderWidth: 1,
+                borderColor: palette.divider,
+                borderRadius: 8,
                 paddingHorizontal: 9,
-                paddingVertical: 4,
+                paddingVertical: 5,
               }}
             >
               <Text style={{ fontSize: 11, fontFamily: "monospace", color: palette.pillFg }}>

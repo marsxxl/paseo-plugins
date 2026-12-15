@@ -24,31 +24,49 @@ import {
   type AgentProgressSnapshot,
   type WorkProgressStore,
 } from "./progress-store";
+import { useHydrateWorkProgressSettings } from "./settings-screen";
 import { SpinnerRing } from "./spinner";
 import { getProgressPalette } from "./theme-utils";
 
 const NOOP_UNSUBSCRIBE = () => {};
 const EMPTY_STEP_STATS = computeStepStats([]);
 
-function selectLiveAgentWaiting(a: PluginAgentSnapshot): {
+interface LiveAgentWaitingSelection {
   isActive: boolean;
-  waitingCount: number;
-} {
+  explicitWaitingCount: number | null;
+  needsInput: boolean;
+}
+
+function selectLiveAgentWaiting(a: PluginAgentSnapshot): LiveAgentWaitingSelection {
+  const isActive = a.status === "running" || a.status === "initializing";
+  const needsInput = a.attentionReason === "permission";
   const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
-  const waitingOn =
-    typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn > 0
-      ? Math.floor(rawWaitingOn)
-      : 0;
-  const bg = a.backgroundWork as { count?: unknown; runningCount?: unknown } | undefined;
-  const rawBg = bg?.runningCount ?? bg?.count;
-  const bgCount =
-    typeof rawBg === "number" && Number.isFinite(rawBg) && rawBg > 0
-      ? Math.floor(rawBg)
-      : 0;
-  return {
-    isActive: a.status === "running" || a.status === "initializing",
-    waitingCount: Math.max(waitingOn, bgCount),
-  };
+  if (typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn >= 0) {
+    return { isActive, explicitWaitingCount: Math.floor(rawWaitingOn), needsInput };
+  }
+  const bg = a.backgroundWork as { runningCount?: unknown } | undefined;
+  if (
+    typeof bg?.runningCount === "number" &&
+    Number.isFinite(bg.runningCount) &&
+    bg.runningCount >= 0
+  ) {
+    return { isActive, explicitWaitingCount: Math.floor(bg.runningCount), needsInput };
+  }
+  // Never fall back to raw backgroundWork.count on PluginAgentSnapshot (it includes heartbeats).
+  return { isActive, explicitWaitingCount: null, needsInput };
+}
+
+function sameLiveAgentWaiting(
+  a: LiveAgentWaitingSelection | null,
+  b: LiveAgentWaitingSelection | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.isActive === b.isActive &&
+    a.explicitWaitingCount === b.explicitWaitingCount &&
+    a.needsInput === b.needsInput
+  );
 }
 
 function selectWorkspaceIndicator(w: PluginWorkspaceSnapshot) {
@@ -59,7 +77,11 @@ export function shouldShowPill(
   snap: AgentProgressSnapshot,
   settings: WorkProgressSettingsValues,
   waitingCountOverride?: number,
+  isNeedsInput = false,
 ): boolean {
+  if (isNeedsInput) {
+    return true;
+  }
   const waitingCount = Math.max(snap.waitingCount, waitingCountOverride ?? 0);
   if (!snap.isRunning && waitingCount > 0) {
     return true;
@@ -89,6 +111,7 @@ export function buildPillLabelForSnapshot(
   copy: ReturnType<typeof getCopy>,
   nowMs = Date.now(),
   waitingCountOverride?: number,
+  isNeedsInput = false,
 ): string {
   const stats = snap.stepStats;
   const elapsedMs = getTurnElapsedMs(snap, nowMs);
@@ -96,6 +119,13 @@ export function buildPillLabelForSnapshot(
   const isTurnFailed = snap.agentStatus === "error" || snap.lastTurnOutcome === "failed";
   const waitingCount = Math.max(snap.waitingCount, waitingCountOverride ?? 0);
   const isWaitingBackground = !snap.isRunning && waitingCount > 0;
+
+  if (isNeedsInput) {
+    if (stats.total > 0) {
+      return `${stats.currentIndex}/${stats.total} · ${copy.needsInputPill}`;
+    }
+    return copy.needsInputPill;
+  }
 
   if (stats.total > 0) {
     if (snap.isRunning) {
@@ -170,8 +200,17 @@ export function createProgressPillItem(client: PluginClientContext, store: WorkP
     workspaceId,
     agentId,
     theme,
+    host,
     openPopover,
   }: PluginComposerPillItemProps) {
+    useHydrateWorkProgressSettings(store);
+
+    useEffect(() => {
+      if (host?.id) {
+        store.setHostId(host.id);
+      }
+    }, [host?.id]);
+
     useEffect(() => {
       if (!agentId) return;
       store.scheduleForegroundHydrate(agentId, "focused");
@@ -195,16 +234,17 @@ export function createProgressPillItem(client: PluginClientContext, store: WorkP
     const getSettings = useCallback(() => store.getSettings(), []);
     const settings = useSyncExternalStore(subscribeSettings, getSettings);
 
-    const liveAgent = useAgent(agentId, selectLiveAgentWaiting);
+    const liveAgent = useAgent(agentId, selectLiveAgentWaiting, sameLiveAgentWaiting);
     const workspaceIndicator = useWorkspace(workspaceId, selectWorkspaceIndicator);
 
     const isRunning = snapshot ? snapshot.isRunning : (liveAgent?.isActive ?? false);
-    const directWaitingCount = Math.max(
-      snapshot?.waitingCount ?? 0,
-      liveAgent?.waitingCount ?? 0,
-    );
+    const directWaitingCount =
+      liveAgent?.explicitWaitingCount !== null && liveAgent?.explicitWaitingCount !== undefined
+        ? liveAgent.explicitWaitingCount
+        : (snapshot?.waitingCount ?? 0);
     const fallbackWorkspaceWaiting =
       !isRunning &&
+      !snapshot &&
       directWaitingCount === 0 &&
       workspaceIndicator === "waiting" &&
       store.getWorkspaceAgentCount(workspaceId) <= 1
@@ -212,18 +252,23 @@ export function createProgressPillItem(client: PluginClientContext, store: WorkP
         : 0;
     const waitingCount = Math.max(directWaitingCount, fallbackWorkspaceWaiting);
     const isWaitingBackground = !isRunning && waitingCount > 0;
+    const isNeedsInput =
+      Boolean(liveAgent?.needsInput) ||
+      (workspaceIndicator === "needs_input" &&
+        liveAgent !== null &&
+        store.getWorkspaceAgentCount(workspaceId) <= 1);
 
     const [nowMs, setNowMs] = useState(() => Date.now());
 
     useEffect(() => {
-      if (!agentId || !isRunning) return;
+      if (!agentId || !isRunning || isNeedsInput) return;
       setNowMs(Date.now());
       return store.subscribeRunningTick((runningIds, nextNowMs) => {
         if (runningIds.includes(agentId)) {
           setNowMs(nextNowMs);
         }
       });
-    }, [agentId, isRunning]);
+    }, [agentId, isRunning, isNeedsInput]);
 
     const palette = useMemo(() => getProgressPalette(theme), [theme]);
 
@@ -248,21 +293,21 @@ export function createProgressPillItem(client: PluginClientContext, store: WorkP
     }, [openPopover]);
 
     if (!snapshot) {
-      if (!isWaitingBackground) {
+      if (!isNeedsInput && !isWaitingBackground) {
         return null;
       }
       const copy = getCopy(store.getLocale());
       return (
         <ComposerPill
           icon={makeWaitingRingSvg(palette.warning)}
-          label={copy.waitingBackgroundPill(waitingCount)}
+          label={isNeedsInput ? copy.needsInputPill : copy.waitingBackgroundPill(waitingCount)}
           title={copy.pluginTitle}
           onPress={handlePress}
         />
       );
     }
 
-    if (!shouldShowPill(snapshot, settings, waitingCount)) {
+    if (!shouldShowPill(snapshot, settings, waitingCount, isNeedsInput)) {
       return null;
     }
 
@@ -273,10 +318,14 @@ export function createProgressPillItem(client: PluginClientContext, store: WorkP
       copy,
       isRunning ? nowMs : snapshot.lastUpdatedAtMs,
       waitingCount,
+      isNeedsInput,
     );
 
     let icon: PluginIcon;
-    if (snapshot.isRunning) {
+    if (isNeedsInput) {
+      // Static non-spinning amber icon while awaiting user approval.
+      icon = makeWaitingRingSvg(palette.warning);
+    } else if (snapshot.isRunning) {
       icon = RunningSpinnerIcon;
     } else if (isWaitingBackground) {
       // Static non-spinning SVG icon for waiting-on-background (zero GPU animation overhead).

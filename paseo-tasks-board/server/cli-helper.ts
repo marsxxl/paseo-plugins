@@ -235,6 +235,12 @@ async function locatePaseoCli(): Promise<CliCommand | null> {
   if (envCli && (await isExecutableFile(envCli))) {
     return { command: envCli, args: [] };
   }
+  // Prefer the version-matched bundled CLI for the running daemon over PATH so a stale global
+  // `paseo` binary never mismatches the active daemon.
+  const bundledHostCli = await resolveBundledHostCli(process.argv[1]);
+  if (bundledHostCli) {
+    return bundledHostCli;
+  }
   // On Windows, prefer .exe/.cmd/.bat shims rather than the POSIX sh script named "paseo".
   const candidateNames =
     process.platform === "win32" ? ["paseo.exe", "paseo.cmd", "paseo.bat"] : ["paseo"];
@@ -261,7 +267,7 @@ async function locatePaseoCli(): Promise<CliCommand | null> {
       }
     }
   }
-  return await resolveBundledHostCli(process.argv[1]);
+  return null;
 }
 
 function getPaseoCli(): Promise<CliCommand | null> {

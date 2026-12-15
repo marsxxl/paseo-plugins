@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { compactAgentRpc, type SessionTelemetry } from "../shared/contracts.js";
+import { compactAgentRpc, type ContextTrendPoint, type SessionTelemetry } from "../shared/contracts.js";
 import type { ContextViewMode, DashboardSettings } from "../shared/settings.js";
 import { SegmentedBar, SegmentedControl } from "./charts.js";
 import { StackedContextChart } from "./context-charts.js";
@@ -13,6 +13,8 @@ import {
   contextHealthTone,
   detectCompactionIndices,
   getInstrumentWellColors,
+  getOpticalCardStyle,
+  getOpticalWellStyle,
   getTypeScale,
   isRecentlyCompacted,
   ProviderDotLabel,
@@ -85,6 +87,7 @@ export function ContextPopoverView({
   const toast = useToast();
   const [compacting, setCompacting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [hoveredTrendPt, setHoveredTrendPt] = useState<ContextTrendPoint | null>(null);
 
   const t = getStrings(prefs.language);
   const ty = getTypeScale(prefs.fontDensity);
@@ -113,7 +116,7 @@ export function ContextPopoverView({
   const displayCap = formatCompactTokens(normalizeScaleCapacity(maxTokens));
   const safePopoverWidth = Math.min(358, ty.popoverWidth + 12);
 
-  const lastTrendPt = trend.length > 0 ? trend[trend.length - 1] : null;
+  const lastTrendPt = hoveredTrendPt ?? (trend.length > 0 ? trend[trend.length - 1] : null);
   const cacheWord = isEn ? "Hit" : isTw ? "快取" : "缓存";
   const categorySegments = useMemo(
     () =>
@@ -186,37 +189,42 @@ export function ContextPopoverView({
   const bodySections = (
     <>
 
-      {/* V4 Hero Box: Left Recessed Optical Vial Well + Right Telemetry & Runway */}
+      {/* V5 Hero Box: Left Recessed Optical Vial Well + Right Telemetry & Runway */}
       <View
-        style={{
-          flexDirection: "row",
-          borderRadius: 11,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor:
-            vialTone === "crit"
-              ? ACCENT.redBorder
-              : vialTone === "warn"
-                ? ACCENT.amberBorder
-                : vialTone === "compacted"
-                  ? ACCENT.emeraldBorder
-                  : theme.colors.border,
-          overflow: "hidden",
-        }}
+        style={[
+          getOpticalCardStyle(theme, {
+            radius: 12,
+            borderColor:
+              vialTone === "crit"
+                ? ACCENT.redBorder
+                : vialTone === "warn"
+                  ? ACCENT.amberBorder
+                  : vialTone === "compacted"
+                    ? ACCENT.emeraldBorder
+                    : undefined,
+          }),
+          {
+            flexDirection: "row",
+            overflow: "hidden",
+          },
+        ]}
       >
         <View
-          style={{
-            width: compact ? 98 : 104,
-            backgroundColor: well.wellBg,
-            borderRightWidth: 1,
-            borderRightColor: well.wellBorder,
-            paddingHorizontal: 6,
-            paddingVertical: 7,
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 3,
-            overflow: "hidden",
-          }}
+          style={[
+            {
+              width: compact ? 98 : 104,
+              backgroundColor: well.wellBg,
+              borderRightWidth: 1,
+              borderRightColor: well.wellBorder,
+              paddingHorizontal: 6,
+              paddingVertical: 7,
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 3,
+              overflow: "hidden",
+            },
+            getOpticalWellStyle(theme),
+          ]}
         >
           <View
             style={{
@@ -403,17 +411,16 @@ export function ContextPopoverView({
         </View>
       ) : null}
 
-      {/* V4 Semantic Composition Card (Breaks Open the 90% Messages Black Box!) */}
+      {/* V5 Semantic Composition Card (Breaks Open the 90% Messages Black Box!) */}
       <View
-        style={{
-          borderRadius: 10,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          paddingHorizontal: ty.cardPad,
-          paddingVertical: Math.max(7, ty.cardPad - 1.5),
-          gap: 5.5,
-        }}
+        style={[
+          getOpticalCardStyle(theme, { radius: 11 }),
+          {
+            paddingHorizontal: ty.cardPad,
+            paddingVertical: Math.max(7, ty.cardPad - 1.5),
+            gap: 5.5,
+          },
+        ]}
       >
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "baseline", gap: 5, flexShrink: 1, minWidth: 0 }}>
@@ -580,6 +587,7 @@ export function ContextPopoverView({
           height={28}
           compact
           cacheLabel={cacheWord}
+          onHoverPoint={setHoveredTrendPt}
           theme={theme}
         />
       </View>

@@ -36,6 +36,14 @@ import {
   type SearchHit,
 } from "../shared/contracts";
 import { formatShortTimestamp, type NavigatorCopy } from "./i18n";
+import {
+  FluidSegmentedControl,
+  getOpticalCardStyle,
+  getOpticalWellStyle,
+  isDarkHostTheme,
+  VendorMicroBadge,
+  webStyle,
+} from "./optical-ui";
 import type { ChatNavigatorStore } from "./store";
 import { buildTurnAnchorKey, normalizeAnchorText } from "./timeline-turns";
 
@@ -96,6 +104,7 @@ const HighlightedSnippet = memo(function HighlightedSnippet({
   const before = snippet.slice(0, matchStart);
   const match = snippet.slice(matchStart, matchStart + matchLength);
   const after = snippet.slice(matchStart + matchLength);
+  const dark = isDarkHostTheme(theme);
 
   return (
     <Text style={{ fontSize: 13, lineHeight: 19, color: theme.colors.foreground }}>
@@ -103,8 +112,11 @@ const HighlightedSnippet = memo(function HighlightedSnippet({
       <Text
         style={{
           fontWeight: "700",
-          color: theme.colors.accentForeground,
-          backgroundColor: theme.colors.accent,
+          color: dark ? "#FDE68A" : "#713F12",
+          backgroundColor: dark
+            ? "rgba(251, 191, 36, 0.24)"
+            : "rgba(250, 204, 21, 0.36)",
+          borderRadius: 3,
         }}
       >
         {match}
@@ -141,14 +153,13 @@ const SearchHitRow = memo(function SearchHitRow({
 
   return (
     <View
-      style={{
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        backgroundColor: theme.colors.surface1,
-        padding: 12,
-        gap: 8,
-      }}
+      style={[
+        getOpticalCardStyle(theme, { radius: 12 }),
+        {
+          padding: 12,
+          gap: 8,
+        },
+      ]}
     >
       {/* Header Metadata Row */}
       <View
@@ -171,15 +182,13 @@ const SearchHitRow = memo(function SearchHitRow({
         >
           <View
             style={{
-              paddingHorizontal: 7,
-              paddingVertical: 2,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: pColor,
-              backgroundColor: theme.colors.surface0,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
             }}
           >
-            <Text style={{ fontSize: 10, fontWeight: "700", color: pColor }}>
+            <VendorMicroBadge provider={hit.provider} theme={theme} />
+            <Text style={{ fontSize: 11, fontWeight: "600", color: pColor }}>
               {copy.providerLabel(hit.provider)}
             </Text>
           </View>
@@ -227,13 +236,16 @@ const SearchHitRow = memo(function SearchHitRow({
 
       {/* Highlighted Context Snippet */}
       <View
-        style={{
-          padding: 10,
-          borderRadius: 8,
-          backgroundColor: theme.colors.surface0,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-        }}
+        style={[
+          {
+            padding: 10,
+            borderRadius: 9,
+            backgroundColor: theme.colors.surface0,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+          },
+          getOpticalWellStyle(theme),
+        ]}
       >
         {isExpanded ? (
           <Text
@@ -698,18 +710,17 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
             }}
           >
             <View
-              style={{
-                flex: 1,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 8,
-                paddingHorizontal: 12,
-                height: 40,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-              }}
+              style={[
+                getOpticalCardStyle(theme, { radius: 11 }),
+                {
+                  flex: 1,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 12,
+                  height: 40,
+                },
+              ]}
             >
               <Icon name="Search" size={16} color={theme.colors.foregroundMuted} />
               <TextInput
@@ -823,15 +834,24 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
                     key={opt.id}
                     accessibilityRole="button"
                     onPress={() => setProvider(opt.id)}
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 5,
-                      borderRadius: 999,
-                      borderWidth: 1,
-                      borderColor: active ? theme.colors.accent : theme.colors.border,
-                      backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
-                    }}
+                    style={[
+                      {
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                        paddingHorizontal: 10,
+                        paddingVertical: 4.5,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: active ? theme.colors.accent : theme.colors.border,
+                        backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
+                      },
+                      webStyle({ cursor: "pointer" }),
+                    ]}
                   >
+                    {opt.id !== "all" && !active ? (
+                      <VendorMicroBadge provider={opt.id} theme={theme} />
+                    ) : null}
                     <Text
                       style={{
                         fontSize: 12,
@@ -846,36 +866,13 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
               })}
             </View>
 
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {roleOptions.map((opt) => {
-                const active = role === opt.id;
-                return (
-                  <Pressable
-                    key={opt.id}
-                    accessibilityRole="button"
-                    onPress={() => setRole(opt.id)}
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 5,
-                      borderRadius: 8,
-                      borderWidth: 1,
-                      borderColor: active ? theme.colors.accent : theme.colors.border,
-                      backgroundColor: active ? theme.colors.surface2 : theme.colors.surface1,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: active ? "700" : "500",
-                        color: active ? theme.colors.accent : theme.colors.foregroundMuted,
-                      }}
-                    >
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <FluidSegmentedControl<ChatRoleFilter>
+              theme={theme}
+              size="sm"
+              value={role}
+              onChange={setRole}
+              options={roleOptions.map((o) => ({ value: o.id, label: o.label }))}
+            />
           </View>
 
           {/* Status & Stats Row */}

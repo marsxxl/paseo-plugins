@@ -136,9 +136,881 @@ function createMarkdownParser(): Marked {
 
 const markdownParser = createMarkdownParser();
 
+const MATH_PLACEHOLDER_PREFIX = "\uE000PMATH";
+const MATH_PLACEHOLDER_SUFFIX = "\uE001";
+const MATH_BLOCK_PARAGRAPH_RE = /<p>\s*\uE000PMATH(\d+)\uE001\s*<\/p>/g;
+const MATH_PLACEHOLDER_RE = /\uE000PMATH(\d+)\uE001/g;
+const MAX_MATH_DEPTH = 16;
+
+interface ExtractedMathSlot {
+  readonly source: string;
+  readonly display: boolean;
+}
+
+const LATEX_SYMBOLS: Record<string, string> = {
+  // Lowercase Greek
+  alpha: "α",
+  beta: "β",
+  gamma: "γ",
+  delta: "δ",
+  epsilon: "ϵ",
+  varepsilon: "ε",
+  zeta: "ζ",
+  eta: "η",
+  theta: "θ",
+  vartheta: "ϑ",
+  iota: "ι",
+  kappa: "κ",
+  lambda: "λ",
+  mu: "μ",
+  nu: "ν",
+  xi: "ξ",
+  pi: "π",
+  varpi: "ϖ",
+  rho: "ρ",
+  varrho: "ϱ",
+  sigma: "σ",
+  varsigma: "ς",
+  tau: "τ",
+  upsilon: "υ",
+  phi: "ϕ",
+  varphi: "φ",
+  chi: "χ",
+  psi: "ψ",
+  omega: "ω",
+  // Uppercase Greek
+  Gamma: "Γ",
+  Delta: "Δ",
+  Theta: "Θ",
+  Lambda: "Λ",
+  Xi: "Ξ",
+  Pi: "Π",
+  Sigma: "Σ",
+  Upsilon: "Υ",
+  Phi: "Φ",
+  Psi: "Ψ",
+  Omega: "Ω",
+  // Operators & relations
+  le: "≤",
+  leq: "≤",
+  ge: "≥",
+  geq: "≥",
+  neq: "≠",
+  ne: "≠",
+  approx: "≈",
+  equiv: "≡",
+  sim: "∼",
+  simeq: "≃",
+  cong: "≅",
+  propto: "∝",
+  ll: "≪",
+  gg: "≫",
+  times: "×",
+  cdot: "·",
+  cdots: "⋯",
+  ldots: "…",
+  dots: "…",
+  vdots: "⋮",
+  ddots: "⋱",
+  div: "÷",
+  pm: "±",
+  mp: "∓",
+  ast: "∗",
+  star: "⋆",
+  circ: "∘",
+  bullet: "•",
+  oplus: "⊕",
+  otimes: "⊗",
+  // Arrows
+  to: "→",
+  rightarrow: "→",
+  leftarrow: "←",
+  gets: "←",
+  leftrightarrow: "↔",
+  Rightarrow: "⇒",
+  implies: "⇒",
+  Leftarrow: "⇐",
+  Leftrightarrow: "⇔",
+  iff: "⇔",
+  mapsto: "↦",
+  uparrow: "↑",
+  downarrow: "↓",
+  // Calculus, sets, logic & misc
+  infty: "∞",
+  sum: "∑",
+  prod: "∏",
+  int: "∫",
+  iint: "∬",
+  iiint: "∭",
+  oint: "∮",
+  partial: "∂",
+  nabla: "∇",
+  in: "∈",
+  notin: "∉",
+  ni: "∋",
+  subset: "⊂",
+  supset: "⊃",
+  subseteq: "⊆",
+  supseteq: "⊇",
+  cup: "∪",
+  cap: "∩",
+  emptyset: "∅",
+  varnothing: "∅",
+  setminus: "∖",
+  forall: "∀",
+  exists: "∃",
+  nexists: "∄",
+  neg: "¬",
+  lnot: "¬",
+  land: "∧",
+  wedge: "∧",
+  lor: "∨",
+  vee: "∨",
+  top: "⊤",
+  bot: "⊥",
+  perp: "⊥",
+  angle: "∠",
+  degree: "°",
+  prime: "′",
+  hbar: "ℏ",
+  ell: "ℓ",
+  Re: "ℜ",
+  Im: "ℑ",
+  aleph: "ℵ",
+  therefore: "∴",
+  because: "∵",
+  langle: "⟨",
+  rangle: "⟩",
+  lceil: "⌈",
+  rceil: "⌉",
+  lfloor: "⌊",
+  rfloor: "⌋",
+  mid: "∣",
+};
+
+const LATEX_OPERATOR_NAMES = new Set([
+  "sin",
+  "cos",
+  "tan",
+  "cot",
+  "sec",
+  "csc",
+  "arcsin",
+  "arccos",
+  "arctan",
+  "sinh",
+  "cosh",
+  "tanh",
+  "log",
+  "ln",
+  "lg",
+  "exp",
+  "lim",
+  "limsup",
+  "liminf",
+  "sup",
+  "inf",
+  "max",
+  "min",
+  "arg",
+  "argmax",
+  "argmin",
+  "det",
+  "dim",
+  "gcd",
+  "deg",
+  "Pr",
+  "ker",
+  "hom",
+  "mod",
+  "bmod",
+  "pmod",
+]);
+
+const LATEX_BLACKBOARD: Record<string, string> = {
+  C: "ℂ",
+  E: "𝔼",
+  F: "𝔽",
+  H: "ℍ",
+  N: "ℕ",
+  P: "ℙ",
+  Q: "ℚ",
+  R: "ℝ",
+  Z: "ℤ",
+};
+
+const LATEX_SPACED_RELATIONS = new Set([
+  "le",
+  "leq",
+  "ge",
+  "geq",
+  "neq",
+  "ne",
+  "approx",
+  "equiv",
+  "sim",
+  "simeq",
+  "cong",
+  "propto",
+  "ll",
+  "gg",
+  "to",
+  "rightarrow",
+  "leftarrow",
+  "gets",
+  "leftrightarrow",
+  "Rightarrow",
+  "implies",
+  "Leftarrow",
+  "Leftrightarrow",
+  "iff",
+  "mapsto",
+  "in",
+  "notin",
+  "ni",
+  "subset",
+  "supset",
+  "subseteq",
+  "supseteq",
+  "cup",
+  "cap",
+  "setminus",
+  "times",
+  "cdot",
+  "div",
+  "pm",
+  "mp",
+  "land",
+  "wedge",
+  "lor",
+  "vee",
+]);
+
+const LATEX_BIG_OPS = new Set(["sum", "prod", "int", "iint", "iiint", "oint"]);
+
+const LATEX_SIZING_CMDS = new Set([
+  "left",
+  "right",
+  "big",
+  "Big",
+  "bigg",
+  "Bigg",
+  "bigl",
+  "bigr",
+  "Bigl",
+  "Bigr",
+  "biggl",
+  "biggr",
+  "Biggl",
+  "Biggr",
+  "middle",
+]);
+
+function isEscapedAt(text: string, idx: number): boolean {
+  let backslashes = 0;
+  for (let j = idx - 1; j >= 0 && text[j] === "\\"; j -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function looksLikeCurrencyProse(inner: string): boolean {
+  // Reject spans like "5 and " or "100 USD for " that start with a bare currency number
+  // followed by natural-language words and contain no LaTeX commands or math operators.
+  return /^\d+(?:[.,]\d+)?\s+[A-Za-z\u4e00-\u9fff]/.test(inner) && !/[\\=<>^_+\-*/(){}[\]]/.test(inner);
+}
+
+function extractMathPreservingCode(markdown: string): {
+  text: string;
+  slots: ExtractedMathSlot[];
+} {
+  const slots: ExtractedMathSlot[] = [];
+  const out: string[] = [];
+  const len = markdown.length;
+  let i = 0;
+
+  const pushSlot = (source: string, display: boolean): string => {
+    const idx = slots.length;
+    slots.push({ source, display });
+    return `${MATH_PLACEHOLDER_PREFIX}${idx}${MATH_PLACEHOLDER_SUFFIX}`;
+  };
+
+  while (i < len) {
+    // 1. Protect fenced code blocks (``` or ~~~) at line starts.
+    if (i === 0 || markdown[i - 1] === "\n") {
+      let indent = i;
+      while (indent < len && indent - i < 3 && markdown[indent] === " ") {
+        indent += 1;
+      }
+      const ch = markdown[indent];
+      if (ch === "`" || ch === "~") {
+        let fenceEnd = indent;
+        while (fenceEnd < len && markdown[fenceEnd] === ch) {
+          fenceEnd += 1;
+        }
+        const fenceLen = fenceEnd - indent;
+        if (fenceLen >= 3) {
+          // Backtick info strings cannot contain backticks in CommonMark.
+          let lineEnd = markdown.indexOf("\n", fenceEnd);
+          if (lineEnd === -1) lineEnd = len;
+          const info = markdown.slice(fenceEnd, lineEnd);
+          if (ch !== "`" || !info.includes("`")) {
+            let scan = lineEnd < len ? lineEnd + 1 : len;
+            let blockEnd = len;
+            while (scan < len) {
+              let nextNl = markdown.indexOf("\n", scan);
+              if (nextNl === -1) nextNl = len;
+              let cIndent = scan;
+              while (cIndent < nextNl && cIndent - scan < 3 && markdown[cIndent] === " ") {
+                cIndent += 1;
+              }
+              let cEnd = cIndent;
+              while (cEnd < nextNl && markdown[cEnd] === ch) {
+                cEnd += 1;
+              }
+              if (cEnd - cIndent >= fenceLen && markdown.slice(cEnd, nextNl).trim() === "") {
+                blockEnd = nextNl < len ? nextNl + 1 : len;
+                break;
+              }
+              scan = nextNl < len ? nextNl + 1 : len;
+            }
+            out.push(markdown.slice(i, blockEnd));
+            i = blockEnd;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 2. Protect inline code spans (`...`).
+    if (markdown[i] === "`") {
+      let tickEnd = i;
+      while (tickEnd < len && markdown[tickEnd] === "`") {
+        tickEnd += 1;
+      }
+      const tickLen = tickEnd - i;
+      let search = tickEnd;
+      let closePos = -1;
+      while (search < len) {
+        const idx = markdown.indexOf("`", search);
+        if (idx === -1) break;
+        let runEnd = idx;
+        while (runEnd < len && markdown[runEnd] === "`") {
+          runEnd += 1;
+        }
+        if (runEnd - idx === tickLen) {
+          closePos = runEnd;
+          break;
+        }
+        search = runEnd;
+      }
+      if (closePos !== -1) {
+        out.push(markdown.slice(i, closePos));
+        i = closePos;
+      } else {
+        out.push(markdown.slice(i, tickEnd));
+        i = tickEnd;
+      }
+      continue;
+    }
+
+    // 3. Display math: \[ ... \]
+    if (markdown[i] === "\\" && markdown[i + 1] === "[" && !isEscapedAt(markdown, i)) {
+      let search = i + 2;
+      let closeIdx = -1;
+      while (search < len) {
+        const idx = markdown.indexOf("\\]", search);
+        if (idx === -1) break;
+        if (!isEscapedAt(markdown, idx)) {
+          closeIdx = idx;
+          break;
+        }
+        search = idx + 2;
+      }
+      if (closeIdx !== -1) {
+        const inner = markdown.slice(i + 2, closeIdx).trim();
+        if (inner.length > 0) {
+          out.push(pushSlot(inner, true));
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // 3b. Inline math: \( ... \)
+    if (markdown[i] === "\\" && markdown[i + 1] === "(" && !isEscapedAt(markdown, i)) {
+      let search = i + 2;
+      let closeIdx = -1;
+      while (search < len) {
+        if (
+          markdown[search] === "\n" &&
+          (markdown[search + 1] === "\n" ||
+            (markdown[search + 1] === "\r" && markdown[search + 2] === "\n"))
+        ) {
+          break;
+        }
+        if (
+          markdown[search] === "\\" &&
+          markdown[search + 1] === ")" &&
+          !isEscapedAt(markdown, search)
+        ) {
+          closeIdx = search;
+          break;
+        }
+        search += 1;
+      }
+      if (closeIdx !== -1) {
+        const inner = markdown.slice(i + 2, closeIdx).trim();
+        if (inner.length > 0) {
+          out.push(pushSlot(inner, false));
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // 4. Display math: $$ ... $$
+    if (markdown[i] === "$" && markdown[i + 1] === "$" && !isEscapedAt(markdown, i)) {
+      let search = i + 2;
+      let closeIdx = -1;
+      while (search < len) {
+        const idx = markdown.indexOf("$$", search);
+        if (idx === -1) break;
+        if (!isEscapedAt(markdown, idx)) {
+          closeIdx = idx;
+          break;
+        }
+        search = idx + 2;
+      }
+      if (closeIdx !== -1) {
+        const inner = markdown.slice(i + 2, closeIdx).trim();
+        if (inner.length > 0) {
+          out.push(pushSlot(inner, true));
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // 5. Inline math: $...$ (guarding against currency like $5 / $100 / $5 and $10).
+    if (
+      markdown[i] === "$" &&
+      markdown[i + 1] !== "$" &&
+      !isEscapedAt(markdown, i) &&
+      i + 1 < len &&
+      !/[\s]/.test(markdown[i + 1])
+    ) {
+      let search = i + 1;
+      let closeIdx = -1;
+      while (search < len) {
+        const ch = markdown[search];
+        if (ch === "\n" || ch === "\r") {
+          break;
+        }
+        if (ch === "$" && !isEscapedAt(markdown, search)) {
+          // Reject $$ as inline closer, whitespace before closer, or digit immediately after closer.
+          if (
+            markdown[search + 1] !== "$" &&
+            search > i + 1 &&
+            !/[\s]/.test(markdown[search - 1]) &&
+            !(search + 1 < len && /[0-9]/.test(markdown[search + 1]))
+          ) {
+            closeIdx = search;
+            break;
+          }
+          if (markdown[search + 1] === "$") {
+            search += 2;
+            continue;
+          }
+        }
+        search += 1;
+      }
+      if (closeIdx !== -1) {
+        const inner = markdown.slice(i + 1, closeIdx);
+        if (inner.trim().length > 0 && !looksLikeCurrencyProse(inner)) {
+          out.push(pushSlot(inner.trim(), false));
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+    }
+
+    out.push(markdown[i]);
+    i += 1;
+  }
+
+  return { text: out.join(""), slots };
+}
+
+function readBalancedBraces(src: string, start: number): { content: string; nextIndex: number } {
+  let pos = start;
+  while (pos < src.length && /\s/.test(src[pos])) pos += 1;
+  if (pos >= src.length) return { content: "", nextIndex: pos };
+
+  if (src[pos] === "{") {
+    let depth = 0;
+    let cur = pos;
+    while (cur < src.length) {
+      if (src[cur] === "\\" && cur + 1 < src.length) {
+        cur += 2;
+        continue;
+      }
+      if (src[cur] === "{") {
+        depth += 1;
+      } else if (src[cur] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          return { content: src.slice(pos + 1, cur), nextIndex: cur + 1 };
+        }
+      }
+      cur += 1;
+    }
+    return { content: src.slice(pos + 1), nextIndex: src.length };
+  }
+
+  if (src[pos] === "\\") {
+    let end = pos + 1;
+    if (end < src.length && /[A-Za-z]/.test(src[end])) {
+      while (end < src.length && /[A-Za-z]/.test(src[end])) end += 1;
+    } else if (end < src.length) {
+      end += 1;
+    }
+    return { content: src.slice(pos, end), nextIndex: end };
+  }
+
+  return { content: src[pos], nextIndex: pos + 1 };
+}
+
+function readOptionalBracketArg(
+  src: string,
+  start: number,
+): { content: string; nextIndex: number } | null {
+  let pos = start;
+  while (pos < src.length && /\s/.test(src[pos])) pos += 1;
+  if (src[pos] !== "[") return null;
+  let depth = 0;
+  let cur = pos;
+  while (cur < src.length) {
+    if (src[cur] === "\\" && cur + 1 < src.length) {
+      cur += 2;
+      continue;
+    }
+    if (src[cur] === "[") depth += 1;
+    else if (src[cur] === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        return { content: src.slice(pos + 1, cur), nextIndex: cur + 1 };
+      }
+    }
+    cur += 1;
+  }
+  return null;
+}
+
+function renderLatexInner(src: string, display: boolean, depth = 0): string {
+  if (depth > MAX_MATH_DEPTH) {
+    return escapeHtml(src);
+  }
+  const out: string[] = [];
+  const len = src.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = src[i];
+
+    if (/\s/.test(ch)) {
+      while (i < len && /\s/.test(src[i])) i += 1;
+      out.push(" ");
+      continue;
+    }
+
+    if (ch === "{") {
+      const group = readBalancedBraces(src, i);
+      out.push(renderLatexInner(group.content, display, depth + 1));
+      i = group.nextIndex;
+      continue;
+    }
+
+    if (ch === "}") {
+      i += 1;
+      continue;
+    }
+
+    if (ch === "^" || ch === "_") {
+      const tag = ch === "^" ? "sup" : "sub";
+      const arg = readBalancedBraces(src, i + 1);
+      out.push(`<${tag}>${renderLatexInner(arg.content, display, depth + 1)}</${tag}>`);
+      i = arg.nextIndex;
+      continue;
+    }
+
+    if (ch === "&") {
+      out.push('<span class="math-align-gap">&ensp;</span>');
+      i += 1;
+      continue;
+    }
+
+    if (ch === "~") {
+      out.push("&nbsp;");
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\\") {
+      if (i + 1 >= len) {
+        out.push("\\");
+        i += 1;
+        continue;
+      }
+      const next = src[i + 1];
+      if (!/[A-Za-z]/.test(next)) {
+        i += 2;
+        if (next === "\\") {
+          // Consume optional \\[4pt] spacing argument
+          const opt = readOptionalBracketArg(src, i);
+          if (opt) i = opt.nextIndex;
+          out.push(display ? "<br />" : " ");
+        } else if (next === "," || next === ":") {
+          out.push("&thinsp;");
+        } else if (next === ";" || next === " ") {
+          out.push("&ensp;");
+        } else if (next === "!") {
+          // Negative thin space: omit
+        } else if (next === "|") {
+          out.push("‖");
+        } else {
+          out.push(escapeHtml(next));
+        }
+        continue;
+      }
+
+      let cmdEnd = i + 1;
+      while (cmdEnd < len && /[A-Za-z]/.test(src[cmdEnd])) cmdEnd += 1;
+      const cmd = src.slice(i + 1, cmdEnd);
+      i = cmdEnd;
+
+      if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac" || cmd === "cfrac") {
+        const num = readBalancedBraces(src, i);
+        const den = readBalancedBraces(src, num.nextIndex);
+        i = den.nextIndex;
+        out.push(
+          `<span class="math-frac"><span class="math-num">${renderLatexInner(num.content, false, depth + 1)}</span><span class="math-den">${renderLatexInner(den.content, false, depth + 1)}</span></span>`,
+        );
+        continue;
+      }
+
+      if (cmd === "sqrt") {
+        const rootIdx = readOptionalBracketArg(src, i);
+        const radicand = readBalancedBraces(src, rootIdx ? rootIdx.nextIndex : i);
+        i = radicand.nextIndex;
+        const idxHtml = rootIdx
+          ? `<sup class="math-root-idx">${renderLatexInner(rootIdx.content, false, depth + 1)}</sup>`
+          : "";
+        out.push(
+          `<span class="math-sqrt">${idxHtml}<span class="math-rad">√</span><span class="math-radicand">${renderLatexInner(radicand.content, false, depth + 1)}</span></span>`,
+        );
+        continue;
+      }
+
+      if (cmd === "text" || cmd === "textrm" || cmd === "hbox" || cmd === "mbox") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(`<span class="math-rm">${escapeHtml(arg.content)}</span>`);
+        continue;
+      }
+
+      if (cmd === "mathrm" || cmd === "textnormal" || cmd === "operatorname" || cmd === "mathsf") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(`<span class="math-rm">${renderLatexInner(arg.content, false, depth + 1)}</span>`);
+        continue;
+      }
+
+      if (cmd === "mathbf" || cmd === "textbf" || cmd === "boldsymbol" || cmd === "bm") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(
+          `<strong class="math-bf">${renderLatexInner(arg.content, false, depth + 1)}</strong>`,
+        );
+        continue;
+      }
+
+      if (cmd === "mathtt" || cmd === "texttt") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(`<span class="math-tt">${escapeHtml(arg.content)}</span>`);
+        continue;
+      }
+
+      if (cmd === "mathbb") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        const mapped = Array.from(arg.content)
+          .map((c) => LATEX_BLACKBOARD[c] ?? escapeHtml(c))
+          .join("");
+        out.push(`<span class="math-bb">${mapped}</span>`);
+        continue;
+      }
+
+      if (cmd === "mathcal" || cmd === "mathit" || cmd === "emph") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(
+          `<span class="math-var">${renderLatexInner(arg.content, false, depth + 1)}</span>`,
+        );
+        continue;
+      }
+
+      if (cmd === "overline" || cmd === "bar") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(
+          `<span class="math-over">${renderLatexInner(arg.content, false, depth + 1)}</span>`,
+        );
+        continue;
+      }
+
+      if (cmd === "hat" || cmd === "widehat") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(`${renderLatexInner(arg.content, false, depth + 1)}&#x0302;`);
+        continue;
+      }
+
+      if (cmd === "vec") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(`${renderLatexInner(arg.content, false, depth + 1)}&#x20D7;`);
+        continue;
+      }
+
+      if (cmd === "tilde" || cmd === "widetilde") {
+        const arg = readBalancedBraces(src, i);
+        i = arg.nextIndex;
+        out.push(`${renderLatexInner(arg.content, false, depth + 1)}&#x0303;`);
+        continue;
+      }
+
+      if (cmd === "begin" || cmd === "end") {
+        const env = readBalancedBraces(src, i);
+        i = env.nextIndex;
+        const envName = env.content.trim();
+        if (cmd === "begin") {
+          if (envName === "pmatrix") out.push("(");
+          else if (envName === "bmatrix") out.push("[");
+          else if (envName === "Bmatrix" || envName === "cases") out.push("{ ");
+          else if (envName === "vmatrix") out.push("|");
+          else if (envName === "Vmatrix") out.push("‖");
+        } else {
+          if (envName === "pmatrix") out.push(")");
+          else if (envName === "bmatrix") out.push("]");
+          else if (envName === "Bmatrix") out.push(" }");
+          else if (envName === "vmatrix") out.push("|");
+          else if (envName === "Vmatrix") out.push("‖");
+        }
+        continue;
+      }
+
+      if (cmd === "quad") {
+        out.push("&emsp;");
+        continue;
+      }
+      if (cmd === "qquad") {
+        out.push("&emsp;&emsp;");
+        continue;
+      }
+      if (cmd === "displaystyle" || cmd === "textstyle" || cmd === "limits" || cmd === "nolimits") {
+        continue;
+      }
+
+      if (LATEX_SIZING_CMDS.has(cmd)) {
+        while (i < len && /\s/.test(src[i])) i += 1;
+        if (src[i] === ".") {
+          i += 1;
+        }
+        continue;
+      }
+
+      if (LATEX_OPERATOR_NAMES.has(cmd)) {
+        out.push(`<span class="math-fn">${escapeHtml(cmd)}</span>`);
+        continue;
+      }
+
+      const sym = LATEX_SYMBOLS[cmd];
+      if (sym) {
+        if (LATEX_BIG_OPS.has(cmd)) {
+          out.push(`<span class="math-big-op">${sym}</span>`);
+        } else if (LATEX_SPACED_RELATIONS.has(cmd)) {
+          out.push(`<span class="math-op">${sym}</span>`);
+        } else {
+          out.push(sym);
+        }
+        continue;
+      }
+
+      out.push(`<span class="math-rm">\\${escapeHtml(cmd)}</span>`);
+      continue;
+    }
+
+    if (/[A-Za-z]/.test(ch)) {
+      out.push(`<var class="math-var">${ch}</var>`);
+      i += 1;
+      continue;
+    }
+
+    if (ch === "+" || ch === "=" || ch === "<" || ch === ">") {
+      out.push(`<span class="math-op">${escapeHtml(ch)}</span>`);
+      i += 1;
+      continue;
+    }
+
+    if (ch === "-") {
+      out.push('<span class="math-op">−</span>');
+      i += 1;
+      continue;
+    }
+
+    out.push(escapeHtml(ch));
+    i += 1;
+  }
+
+  return out.join("");
+}
+
+function renderLatexToHtml(source: string, display: boolean): string {
+  const inner = renderLatexInner(source, display, 0).trim();
+  return display
+    ? `<div class="math-block">${inner}</div>`
+    : `<span class="math-inline">${inner}</span>`;
+}
+
 function renderMarkdown(rawText: string, maskPaths: boolean): string {
   const prepared = maskPaths ? maskLocalPaths(rawText) : rawText;
-  return markdownParser.parse(prepared, { async: false }) as string;
+  const { text: protectedMd, slots } = extractMathPreservingCode(prepared);
+  let html = markdownParser.parse(protectedMd, { async: false }) as string;
+  if (slots.length === 0) {
+    return html;
+  }
+
+  html = html.replace(MATH_BLOCK_PARAGRAPH_RE, (full, idxStr: string) => {
+    const slot = slots[Number.parseInt(idxStr, 10)];
+    if (!slot) return full;
+    if (slot.display) {
+      return renderLatexToHtml(slot.source, true);
+    }
+    return `<p>${renderLatexToHtml(slot.source, false)}</p>`;
+  });
+
+  html = html.replace(MATH_PLACEHOLDER_RE, (full, idxStr: string) => {
+    const slot = slots[Number.parseInt(idxStr, 10)];
+    if (!slot) return full;
+    if (slot.display) {
+      return `<span class="math-block">${renderLatexInner(slot.source, true, 0).trim()}</span>`;
+    }
+    return renderLatexToHtml(slot.source, false);
+  });
+
+  return html;
 }
 
 function getStageBackgroundCss(preset: BackgroundPresetId): {
@@ -491,6 +1363,60 @@ export function buildShareCardHtml(
     color: var(--link-fg);
     text-decoration: none;
     border-bottom: 1px solid rgba(59, 130, 246, 0.35);
+  }
+  .math-inline {
+    font-family: "STIX Two Math", "Cambria Math", "Times New Roman", "Songti SC", Georgia, serif;
+    font-size: 1.04em;
+    line-height: 1.35;
+    color: var(--text-primary);
+  }
+  .math-block {
+    display: block;
+    margin: 13px 0;
+    padding: 11px 15px;
+    border-radius: 10px;
+    background: var(--quote-bg);
+    border: 1px solid var(--divider);
+    text-align: center;
+    font-family: "STIX Two Math", "Cambria Math", "Times New Roman", "Songti SC", Georgia, serif;
+    font-size: 1.08em;
+    line-height: 1.65;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+  .math-var { font-style: italic; }
+  .math-rm, .math-fn, .math-bb { font-style: normal; }
+  .math-fn { margin-right: 0.14em; }
+  .math-bf { font-style: normal; font-weight: 700; }
+  .math-tt {
+    font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+    font-style: normal;
+    font-size: 0.9em;
+  }
+  .math-op { margin: 0 0.18em; font-style: normal; }
+  .math-big-op { font-size: 1.22em; line-height: 1; vertical-align: -0.06em; margin-right: 0.08em; }
+  .math-frac {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    vertical-align: middle;
+    margin: 0 0.18em;
+    font-size: 0.88em;
+    line-height: 1.18;
+  }
+  .math-num { padding: 0 3px 1px; border-bottom: 1px solid currentColor; }
+  .math-den { padding: 1px 3px 0; }
+  .math-sqrt { display: inline-flex; align-items: baseline; }
+  .math-root-idx { font-size: 0.68em; margin-right: -0.15em; }
+  .math-rad { font-style: normal; }
+  .math-radicand { border-top: 1px solid currentColor; padding: 1px 2px 0; margin-left: 1px; }
+  .math-over { border-top: 1px solid currentColor; padding-top: 1px; }
+  .math-inline sup,
+  .math-inline sub,
+  .math-block sup,
+  .math-block sub {
+    font-size: 0.72em;
+    line-height: 0;
   }
 
   /* Unconditional soft-wrap code blocks so nothing clips in exported images */

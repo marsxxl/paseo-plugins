@@ -97,6 +97,10 @@ interface WebNavigator {
 
 interface WebGlobal {
   document?: WebDocument;
+  getComputedStyle?: (el: WebElement) => {
+    backgroundColor?: string;
+    colorScheme?: string;
+  };
 }
 
 declare const localStorage: WebStorage | undefined;
@@ -152,13 +156,20 @@ function asNullableFiniteMs(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-export function readCachedAgentProgressMap(): Map<string, CachedAgentProgressEntry> {
+function resolveSnapshotsCacheKey(hostId?: string | null): string {
+  const trimmed = typeof hostId === "string" ? hostId.trim() : "";
+  return trimmed ? `${SNAPSHOTS_CACHE_KEY}:${trimmed}` : SNAPSHOTS_CACHE_KEY;
+}
+
+export function readCachedAgentProgressMap(
+  hostId?: string | null,
+): Map<string, CachedAgentProgressEntry> {
   const result = new Map<string, CachedAgentProgressEntry>();
   if (Platform.OS !== "web" || typeof localStorage === "undefined") {
     return result;
   }
   try {
-    const raw = localStorage.getItem(SNAPSHOTS_CACHE_KEY);
+    const raw = localStorage.getItem(resolveSnapshotsCacheKey(hostId));
     if (!raw) return result;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
@@ -229,11 +240,13 @@ export function readCachedAgentProgressMap(): Map<string, CachedAgentProgressEnt
 
 export function writeCachedAgentProgressMap(
   entries: ReadonlyMap<string, CachedAgentProgressEntry>,
+  hostId?: string | null,
 ): void {
   if (Platform.OS !== "web" || typeof localStorage === "undefined") {
     return;
   }
   try {
+    const cacheKey = resolveSnapshotsCacheKey(hostId);
     const now = Date.now();
     const ranked = [...entries.entries()]
       .filter(([, entry]) => entry.steps.length > 0 && now - entry.savedAtMs <= CACHED_PROGRESS_TTL_MS)
@@ -247,8 +260,8 @@ export function writeCachedAgentProgressMap(
       };
     }
     const serialized = JSON.stringify(payload);
-    if (localStorage.getItem(SNAPSHOTS_CACHE_KEY) === serialized) return;
-    localStorage.setItem(SNAPSHOTS_CACHE_KEY, serialized);
+    if (localStorage.getItem(cacheKey) === serialized) return;
+    localStorage.setItem(cacheKey, serialized);
   } catch {
     // Ignore storage quota or restricted-context errors.
   }
@@ -350,12 +363,15 @@ function syncSpinnerHiddenAttr(doc: WebDocument): void {
   }
 }
 
+let spinnerStyleRefCount = 0;
+
 /**
  * Injects the shared GPU-composited CSS @keyframes spinner stylesheet once on Web/Electron.
  * Zero JS frame loops and zero per-frame DOM style attribute mutations.
  */
 export function ensureSpinnerStyles(): void {
   if (Platform.OS !== "web") return;
+  spinnerStyleRefCount += 1;
   const g = globalThis as unknown as WebGlobal | undefined;
   const doc = g?.document;
   if (!doc || typeof doc.getElementById !== "function" || typeof doc.createElement !== "function") {
@@ -382,6 +398,10 @@ export function ensureSpinnerStyles(): void {
 }
 
 export function removeSpinnerStyles(): void {
+  if (Platform.OS === "web") {
+    spinnerStyleRefCount = Math.max(0, spinnerStyleRefCount - 1);
+    if (spinnerStyleRefCount > 0) return;
+  }
   if (spinnerVisibilityCleanup) {
     try {
       spinnerVisibilityCleanup();
@@ -407,21 +427,61 @@ export function removeSpinnerStyles(): void {
   }
 }
 
+const DARK_THEME_CLASS_RE =
+  /\b(?:dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkNikus|darkPureBlack|pluginDark)\b/i;
+const LIGHT_THEME_CLASS_RE = /\b(?:light|pluginLight)\b/i;
+
 /**
- * Fallback dark-mode check via documentElement classes/attributes on Web/Electron
- * when a theme token cannot be parsed as hex/rgb (e.g. CSS variables).
+ * Fallback dark-mode check via documentElement/body classes, attributes, and computed
+ * background luminance on Web/Electron when a theme token cannot be parsed directly.
  */
 export function isWebDocumentDark(): boolean {
   if (Platform.OS !== "web") return false;
   const g = globalThis as unknown as WebGlobal | undefined;
-  const docEl = g?.document?.documentElement;
-  if (!docEl) return false;
-  if (docEl.classList?.contains?.("dark")) return true;
-  const className = typeof docEl.className === "string" ? docEl.className : "";
-  if (/\bdark\b/i.test(className)) return true;
-  const dataTheme = docEl.getAttribute?.("data-theme")?.toLowerCase();
-  if (dataTheme === "dark") return true;
-  const colorScheme = docEl.style?.getPropertyValue?.("color-scheme")?.toLowerCase();
-  if (colorScheme === "dark") return true;
+  const doc = g?.document;
+  if (!doc) return false;
+  const docEl = doc.documentElement ?? null;
+  const body = doc.body ?? null;
+
+  for (const el of [docEl, body]) {
+    if (!el) continue;
+    const dataTheme = (el.getAttribute?.("data-theme") ?? "").toLowerCase();
+    if (dataTheme.includes("dark")) return true;
+    if (dataTheme.includes("light")) return false;
+    const className = typeof el.className === "string" ? el.className : "";
+    if (DARK_THEME_CLASS_RE.test(className)) return true;
+    if (LIGHT_THEME_CLASS_RE.test(className)) return false;
+    if (el.classList?.contains?.("dark")) return true;
+    if (el.classList?.contains?.("light")) return false;
+    const colorScheme = el.style?.getPropertyValue?.("color-scheme")?.toLowerCase();
+    if (colorScheme === "dark") return true;
+    if (colorScheme === "light") return false;
+  }
+
+  if (typeof g?.getComputedStyle === "function") {
+    for (const el of [body, docEl]) {
+      if (!el) continue;
+      try {
+        const cs = g.getComputedStyle(el);
+        const bg = cs.backgroundColor ?? "";
+        const rgb = bg.match(
+          /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?/,
+        );
+        if (rgb) {
+          const alpha = rgb[4] !== undefined ? Number(rgb[4]) : 1;
+          if (Number.isFinite(alpha) && alpha > 0.05) {
+            const lum =
+              (0.299 * Number(rgb[1]) + 0.587 * Number(rgb[2]) + 0.114 * Number(rgb[3])) / 255;
+            if (Number.isFinite(lum)) return lum < 0.48;
+          }
+        }
+        if (cs.colorScheme === "dark") return true;
+        if (cs.colorScheme === "light") return false;
+      } catch {
+        // Ignore computed-style errors in restricted contexts.
+      }
+    }
+  }
+
   return false;
 }

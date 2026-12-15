@@ -42,6 +42,14 @@ import { buildConversationMarkdown } from "../shared/conversation-markdown";
 import { truncateCodePoints } from "../shared/text-utils";
 import { makeSafeDownloadFilename, parsePngShareMeta } from "./binary";
 import { LiveCardPreview } from "./live-card-preview";
+import {
+  FluidSegmentedControl,
+  getOpticalCardStyle,
+  getOpticalPillShadow,
+  getOpticalStudioWellStyle,
+  isDarkHostTheme,
+  webStyle,
+} from "./optical-ui";
 import { PaddingSlider } from "./padding-slider";
 import type { ShareAgentHint, ShareModalStore, WorkspaceAgentSummary } from "./share-store";
 import {
@@ -59,7 +67,9 @@ import {
 import {
   copyPngPromiseInBrowser,
   downloadPngBytesInBrowser,
+  isElementVisibleInDom,
   isWebPlatform,
+  scheduleAfterPaint,
 } from "./web";
 
 const WEB_PRESERVE_ROOT_PROPS: Record<string, unknown> = isWebPlatform()
@@ -160,21 +170,37 @@ function BackgroundSwatch({
   onPress: () => void;
 }) {
   const isNone = preset.id === "none";
+  const dark = isDarkHostTheme(theme);
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`背景 ${preset.labelZh}`}
-      style={{
-        width: 30,
-        height: 30,
-        borderRadius: 9,
-        padding: 2,
-        borderWidth: selected ? 2 : 1,
-        borderColor: selected ? theme.colors.accent : theme.colors.border,
-        alignItems: "center",
-        justifyContent: "center",
-      }}
+      style={({ pressed }) => [
+        {
+          width: 30,
+          height: 30,
+          borderRadius: 9,
+          padding: 2,
+          borderWidth: selected ? 1.5 : 1,
+          borderColor: selected ? theme.colors.accent : theme.colors.border,
+          alignItems: "center",
+          justifyContent: "center",
+          transform: [{ scale: pressed ? 0.93 : 1 }],
+        },
+        selected
+          ? webStyle({
+              boxShadow: dark
+                ? "0 0 0 3px rgba(96, 165, 250, 0.22)"
+                : "0 0 0 3px rgba(37, 99, 235, 0.14)",
+              cursor: "pointer",
+              transition: "transform 130ms ease, box-shadow 150ms ease",
+            })
+          : webStyle({
+              cursor: "pointer",
+              transition: "transform 130ms ease, box-shadow 150ms ease",
+            }),
+      ]}
     >
       <View
         style={{
@@ -546,6 +572,7 @@ function ShareModalBody({
   store,
   theme,
   layout,
+  rootElementId,
   onDone,
 }: {
   agentId: string;
@@ -556,6 +583,7 @@ function ShareModalBody({
   store: ShareModalStore;
   theme: PluginHostProps["theme"];
   layout: PluginHostProps["layout"];
+  rootElementId?: string;
   onDone?: () => void;
 }) {
   const toast = useToast();
@@ -576,10 +604,31 @@ function ShareModalBody({
   const effectiveTargetTurn =
     switchedAtSeq === requestSeq || activeAgentId !== agentId ? null : (targetTurn ?? null);
 
+  const hintTitle = hint?.title ?? null;
+  const hintProvider = hint?.provider ?? null;
+  const hintModel = hint?.model ?? null;
+
   useEffect(() => {
     setActiveAgentId(agentId);
-    setActiveHint(hint);
-  }, [agentId, hint, requestSeq]);
+    setActiveHint((prev) => {
+      if (hintTitle === null && hintProvider === null && hintModel === null) {
+        return prev === null ? prev : null;
+      }
+      if (
+        prev &&
+        (prev.title ?? null) === hintTitle &&
+        (prev.provider ?? null) === hintProvider &&
+        (prev.model ?? null) === hintModel
+      ) {
+        return prev;
+      }
+      return { title: hintTitle, provider: hintProvider, model: hintModel };
+    });
+  }, [agentId, hintTitle, hintProvider, hintModel, requestSeq]);
+
+  const activeHintTitle = activeHint?.title ?? null;
+  const activeHintProvider = activeHint?.provider ?? null;
+  const activeHintModel = activeHint?.model ?? null;
 
   const [loadingConversation, setLoadingConversation] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -596,7 +645,12 @@ function ShareModalBody({
   const [mode, setMode] = useState<ShareMode>(defaults.defaultMode);
   const [cardTheme, setCardTheme] = useState<CardTheme>(defaults.defaultTheme);
   const [background, setBackground] = useState<BackgroundPresetId>(defaults.defaultBackground);
-  const [padding, setPadding] = useState<number>(defaults.defaultPadding);
+  const [padding, setPadding] = useState<number>(() =>
+    defaults.defaultMode === "conversation" &&
+    defaults.defaultPadding === MODE_DEFAULT_PADDING.post
+      ? MODE_DEFAULT_PADDING.conversation
+      : defaults.defaultPadding,
+  );
   const [scale, setScale] = useState<number>(defaults.defaultScale);
   const [maskPaths, setMaskPaths] = useState<boolean>(defaults.defaultMaskPaths);
   const [showMetaFooter, setShowMetaFooter] = useState<boolean>(defaults.defaultShowMetaFooter);
@@ -642,7 +696,12 @@ function ShareModalBody({
     setMode(latestDefaults.defaultMode);
     setCardTheme(latestDefaults.defaultTheme);
     setBackground(latestDefaults.defaultBackground);
-    setPadding(latestDefaults.defaultPadding);
+    setPadding(
+      latestDefaults.defaultMode === "conversation" &&
+        latestDefaults.defaultPadding === MODE_DEFAULT_PADDING.post
+        ? MODE_DEFAULT_PADDING.conversation
+        : latestDefaults.defaultPadding,
+    );
     setScale(latestDefaults.defaultScale);
     setMaskPaths(latestDefaults.defaultMaskPaths);
     setShowMetaFooter(latestDefaults.defaultShowMetaFooter);
@@ -664,7 +723,7 @@ function ShareModalBody({
     setActivePreset(effectiveTargetTurn ? "targetTurn" : initialPreset);
     setResolvedTargetTurnKey(null);
     resolvedTargetAnchorIdsRef.current = [];
-    setCardTitle(activeHint?.title ?? "");
+    setCardTitle(activeHintTitle ?? "");
     setLoadingConversation(true);
     setLoadingOlder(false);
     setConversationError(null);
@@ -674,9 +733,9 @@ function ShareModalBody({
     void (async () => {
       let data = await fetchConversationDirect(store.client, activeAgentId, {
         loadAll: false,
-        fallbackTitle: activeHint?.title,
-        fallbackProvider: activeHint?.provider,
-        fallbackModel: activeHint?.model,
+        fallbackTitle: activeHintTitle,
+        fallbackProvider: activeHintProvider,
+        fallbackModel: activeHintModel,
       });
       if (canceled) return;
 
@@ -693,9 +752,9 @@ function ShareModalBody({
               const candidate = resolveTargetTurnIndex(messages, effectiveTargetTurn, { hasOlder });
               return !shouldLoadOlderHistoryForTarget(candidate, effectiveTargetTurn, hasOlder);
             },
-            fallbackTitle: activeHint?.title,
-            fallbackProvider: activeHint?.provider,
-            fallbackModel: activeHint?.model,
+            fallbackTitle: activeHintTitle,
+            fallbackProvider: activeHintProvider,
+            fallbackModel: activeHintModel,
           });
           if (canceled) return;
           match = resolveTargetTurnIndex(data.messages, effectiveTargetTurn, {
@@ -748,7 +807,15 @@ function ShareModalBody({
       canceled = true;
       loadGenRef.current += 1;
     };
-  }, [activeAgentId, requestSeq, store, activeHint, effectiveTargetTurn]);
+  }, [
+    activeAgentId,
+    requestSeq,
+    store,
+    activeHintTitle,
+    activeHintProvider,
+    activeHintModel,
+    effectiveTargetTurn,
+  ]);
 
   const loadFullHistory = useCallback(
     async (selectAfter?: SelectionPreset) => {
@@ -761,9 +828,9 @@ function ShareModalBody({
         const full = await fetchConversationDirect(store.client, targetAgent, {
           loadAll: true,
           existing: currentConv,
-          fallbackTitle: activeHint?.title,
-          fallbackProvider: activeHint?.provider,
-          fallbackModel: activeHint?.model,
+          fallbackTitle: activeHintTitle,
+          fallbackProvider: activeHintProvider,
+          fallbackModel: activeHintModel,
         });
         if (
           !mountedRef.current ||
@@ -818,7 +885,7 @@ function ShareModalBody({
         }
       }
     },
-    [loadingOlder, store, activeHint, toast],
+    [loadingOlder, store, activeHintTitle, activeHintProvider, activeHintModel, toast],
   );
 
   const visibleMessages = useMemo(() => {
@@ -1254,6 +1321,7 @@ function ShareModalBody({
 
   return (
     <View
+      nativeID={rootElementId}
       testID={isWebPlatform() ? "theme-studio-preserve" : undefined}
       {...WEB_PRESERVE_ROOT_PROPS}
       style={{ flex: 1, minHeight: 0, gap: 12 }}
@@ -1367,14 +1435,13 @@ function ShareModalBody({
       {/* Collapsible Message Picker & Extra Options */}
       {pickerExpanded && conversation ? (
         <View
-          style={{
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderRadius: 12,
-            padding: 12,
-            gap: 10,
-          }}
+          style={[
+            getOpticalCardStyle(theme, 12),
+            {
+              padding: 12,
+              gap: 10,
+            },
+          ]}
         >
           <View style={{ gap: 6 }}>
             <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.colors.foregroundMuted }}>
@@ -1489,18 +1556,17 @@ function ShareModalBody({
         </View>
       ) : null}
 
-      {/* Center Live 0ms Preview Viewport (no Chrome wait during preview!) */}
+      {/* Center Live 0ms Preview Viewport — V5 Recessed Dot-Matrix Studio Well */}
       <View
         onLayout={handlePreviewLayout}
-        style={{
-          flex: 1,
-          minHeight: layout.compact ? 200 : 260,
-          borderRadius: 14,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          overflow: "hidden",
-        }}
+        style={[
+          getOpticalStudioWellStyle(theme),
+          {
+            flex: 1,
+            minHeight: layout.compact ? 200 : 260,
+            overflow: "hidden",
+          },
+        ]}
       >
         {loadingConversation ? (
           <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10 }}>
@@ -1585,30 +1651,15 @@ function ShareModalBody({
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <Text style={{ fontSize: 12.5, color: theme.colors.foregroundMuted }}>分享到</Text>
-            <View
-              style={{
-                flexDirection: "row",
-                padding: 3,
-                borderRadius: 9,
-                backgroundColor: theme.colors.surface1,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                gap: 2,
-              }}
-            >
-              <SegmentedButton
-                label="对话"
-                active={mode === "conversation"}
-                theme={theme}
-                onPress={() => handleModeSwitch("conversation")}
-              />
-              <SegmentedButton
-                label="帖子"
-                active={mode === "post"}
-                theme={theme}
-                onPress={() => handleModeSwitch("post")}
-              />
-            </View>
+            <FluidSegmentedControl<ShareMode>
+              theme={theme}
+              value={mode}
+              onChange={handleModeSwitch}
+              options={[
+                { value: "conversation", label: "对话" },
+                { value: "post", label: "帖子" },
+              ]}
+            />
           </View>
 
           <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -1647,30 +1698,15 @@ function ShareModalBody({
             ))}
           </View>
 
-          <View
-            style={{
-              flexDirection: "row",
-              padding: 3,
-              borderRadius: 9,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              gap: 2,
-            }}
-          >
-            <SegmentedButton
-              label="浅色"
-              active={cardTheme === "light"}
-              theme={theme}
-              onPress={() => setCardTheme("light")}
-            />
-            <SegmentedButton
-              label="深色"
-              active={cardTheme === "dark"}
-              theme={theme}
-              onPress={() => setCardTheme("dark")}
-            />
-          </View>
+          <FluidSegmentedControl<CardTheme>
+            theme={theme}
+            value={cardTheme}
+            onChange={setCardTheme}
+            options={[
+              { value: "light", label: "浅色" },
+              { value: "dark", label: "深色" },
+            ]}
+          />
         </View>
 
         <View
@@ -1713,19 +1749,23 @@ function ShareModalBody({
               onPress={() => void handleCopyImage()}
               disabled={actionsDisabled || busy}
               accessibilityRole="button"
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 6,
-                paddingHorizontal: 14,
-                paddingVertical: 9,
-                borderRadius: 10,
-                backgroundColor: theme.colors.surface0,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                opacity: actionsDisabled || busy ? 0.55 : 1,
-              }}
+              style={[
+                {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  paddingHorizontal: 14,
+                  paddingVertical: 9,
+                  borderRadius: 10,
+                  backgroundColor: theme.colors.surface0,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  opacity: actionsDisabled || busy ? 0.55 : 1,
+                },
+                getOpticalPillShadow(theme),
+                webStyle({ cursor: actionsDisabled || busy ? "not-allowed" : "pointer" }),
+              ]}
             >
               {copying ? (
                 <ActivityIndicator size="small" color={theme.colors.foreground} />
@@ -1741,17 +1781,24 @@ function ShareModalBody({
               onPress={() => void handleExportPng()}
               disabled={actionsDisabled || busy}
               accessibilityRole="button"
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 6,
-                paddingHorizontal: 15,
-                paddingVertical: 9,
-                borderRadius: 10,
-                backgroundColor: theme.colors.foreground,
-                opacity: actionsDisabled || busy ? 0.55 : 1,
-              }}
+              style={[
+                {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  paddingHorizontal: 15,
+                  paddingVertical: 9,
+                  borderRadius: 10,
+                  backgroundColor: theme.colors.foreground,
+                  opacity: actionsDisabled || busy ? 0.55 : 1,
+                },
+                webStyle({
+                  boxShadow:
+                    "0 2px 8px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
+                  cursor: actionsDisabled || busy ? "not-allowed" : "pointer",
+                }),
+              ]}
             >
               {exporting ? (
                 <ActivityIndicator size="small" color={theme.colors.surface0} />
@@ -1767,6 +1814,44 @@ function ShareModalBody({
       </View>
     </View>
   );
+}
+
+function ModalVisibleConfirmer({
+  requestSeq,
+  hostId,
+  elementId,
+  store,
+}: {
+  requestSeq: number;
+  hostId: symbol;
+  elementId: string;
+  store: ShareModalStore;
+}) {
+  useEffect(() => {
+    if (!isWebPlatform()) {
+      store.confirmModalRendered(requestSeq, hostId, null);
+      return;
+    }
+    let settled = false;
+    const tryConfirm = () => {
+      if (settled) return;
+      if (isElementVisibleInDom(elementId)) {
+        settled = true;
+        store.confirmModalRendered(requestSeq, hostId, elementId);
+      }
+    };
+    const cancelPaint = scheduleAfterPaint(tryConfirm);
+    const retry1 = setTimeout(tryConfirm, 140);
+    const retry2 = setTimeout(tryConfirm, 300);
+    return () => {
+      settled = true;
+      cancelPaint();
+      clearTimeout(retry1);
+      clearTimeout(retry2);
+    };
+  }, [requestSeq, hostId, elementId, store]);
+
+  return null;
 }
 
 export const ShareModalHost = memo(function ShareModalHost({
@@ -1829,12 +1914,23 @@ export const ShareModalHost = memo(function ShareModalHost({
   const snapshot = useSyncExternalStore(store.subscribe, getHostSnap);
   const isPrimary = snapshot.primaryHostId === hostId;
 
-  // Confirm to the store's watchdog that the Modal is mounted and rendering open=true.
+  // Ensure <Modal> always commits with open=false before transitioning to open=true
+  // even when primaryHostId switches from an inactive workspace host on the same click,
+  // and returns null when closed so hidden `addComposerPillItem` hosts render zero DOM nodes.
+  const wantModal = isPrimary && snapshot.open;
+  const [modalMounted, setModalMounted] = useState(false);
   useEffect(() => {
-    if (isPrimary && snapshot.open) {
-      store.confirmModalRendered(snapshot.requestSeq, hostId);
+    if (!wantModal) {
+      setModalMounted(false);
+      return;
     }
-  }, [isPrimary, snapshot.open, snapshot.requestSeq, store, hostId]);
+    if (!modalMounted) {
+      setModalMounted(true);
+    }
+  }, [wantModal, modalMounted]);
+
+  const effectiveOpen = wantModal && modalMounted;
+  const modalBodyElementId = `psi-share-modal-body-${snapshot.requestSeq}`;
 
   // Relay toasts triggered outside React surfaces (header menu, slash commands, Command Center).
   useEffect(() => {
@@ -1848,7 +1944,7 @@ export const ShareModalHost = memo(function ShareModalHost({
     store.consumeToast(pending.id);
   }, [isPrimary, snapshot.pendingToast, toast, store]);
 
-  if (!isPrimary) {
+  if (!wantModal && !modalMounted) {
     return null;
   }
 
@@ -1856,7 +1952,7 @@ export const ShareModalHost = memo(function ShareModalHost({
     <Modal
       title="分享为图片"
       icon={<Icon name="Image" size={16} color={theme.colors.foreground} />}
-      open={snapshot.open}
+      open={effectiveOpen}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
           store.close(snapshot.requestSeq);
@@ -1870,17 +1966,26 @@ export const ShareModalHost = memo(function ShareModalHost({
           gap: 12,
         }}
       >
-        {snapshot.open && snapshot.agentId ? (
-          <ShareModalBody
-            agentId={snapshot.agentId}
-            workspaceId={snapshot.workspaceId}
-            hint={snapshot.hint}
-            targetTurn={snapshot.targetTurn}
-            requestSeq={snapshot.requestSeq}
-            store={store}
-            theme={theme}
-            layout={layout}
-          />
+        {effectiveOpen && snapshot.agentId ? (
+          <>
+            <ModalVisibleConfirmer
+              requestSeq={snapshot.requestSeq}
+              hostId={hostId}
+              elementId={modalBodyElementId}
+              store={store}
+            />
+            <ShareModalBody
+              agentId={snapshot.agentId}
+              workspaceId={snapshot.workspaceId}
+              hint={snapshot.hint}
+              targetTurn={snapshot.targetTurn}
+              requestSeq={snapshot.requestSeq}
+              store={store}
+              theme={theme}
+              layout={layout}
+              rootElementId={modalBodyElementId}
+            />
+          </>
         ) : null}
       </Modal.Content>
     </Modal>
@@ -1904,27 +2009,23 @@ export function createFallbackShareScreen(store: ShareModalStore) {
           .join("\0"),
       [params],
     );
-    const [navState, setNavState] = useState(() => ({
+    const [requestSeq, setRequestSeq] = useState(1);
+    const prevNavKeyRef = useRef({
       paramsKey,
       agentId,
       targetTurn: fallbackTargetTurn,
-      seq: 1,
-    }));
-
-    let requestSeq = navState.seq;
-    if (
-      navState.paramsKey !== paramsKey ||
-      navState.agentId !== agentId ||
-      navState.targetTurn !== fallbackTargetTurn
-    ) {
-      requestSeq = navState.seq + 1;
-      setNavState({
-        paramsKey,
-        agentId,
-        targetTurn: fallbackTargetTurn,
-        seq: requestSeq,
-      });
-    }
+    });
+    useEffect(() => {
+      const prev = prevNavKeyRef.current;
+      if (
+        prev.paramsKey !== paramsKey ||
+        prev.agentId !== agentId ||
+        prev.targetTurn !== fallbackTargetTurn
+      ) {
+        prevNavKeyRef.current = { paramsKey, agentId, targetTurn: fallbackTargetTurn };
+        setRequestSeq((seq) => seq + 1);
+      }
+    }, [paramsKey, agentId, fallbackTargetTurn]);
 
     if (!agentId) {
       return (

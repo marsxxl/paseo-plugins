@@ -151,23 +151,26 @@ export class ThemeStudioStore {
     };
   };
 
-  private hasActiveSidebarColor(pluginThemeId: string | null): boolean {
-    if (!pluginThemeId) return false;
+  private findActiveTheme(pluginThemeId: string | null): ThemeLike | null {
+    if (!pluginThemeId) return null;
     for (const theme of this.getAllThemes()) {
       if (themeCatalogId(theme.id) === pluginThemeId) {
-        return isValidHex(theme.colors.sidebar);
+        return theme;
       }
     }
-    return false;
+    return null;
   }
 
   syncPolishCss(): void {
     if (this.disposed) return;
     const activePluginThemeId = readHostAppearance().pluginThemeId;
+    const activeTheme = this.findActiveTheme(activePluginThemeId);
+    const activeThemeHasSidebar = activeTheme ? isValidHex(activeTheme.colors.sidebar) : false;
     const slices = buildStudioPolishCssSlices(
       this.settings.polish,
-      this.hasActiveSidebarColor(activePluginThemeId),
+      activeThemeHasSidebar,
       activePluginThemeId,
+      activeTheme,
     );
     applyStudioPolishStyles(slices);
   }

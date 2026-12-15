@@ -54,6 +54,7 @@ export interface NavigatorCopy {
   toolCallsCount: (count: number) => string;
   errorBadge: string;
   runningBadge: string;
+  waitingBadge: string;
   starTurn: string;
   unstarTurn: string;
   copyPrompt: string;
@@ -80,6 +81,7 @@ export interface NavigatorCopy {
   allTagsLabel: string;
   emptyBookmarksCurrent: string;
   emptyBookmarksAll: string;
+  showMoreBookmarks: (remaining: number) => string;
   editBookmark: string;
   saveLabel: string;
   cancelLabel: string;
@@ -227,6 +229,7 @@ const ZH_COPY: NavigatorCopy = {
   toolCallsCount: (count) => `${count} 工具`,
   errorBadge: "错误",
   runningBadge: "进行中",
+  waitingBadge: "等待中",
   starTurn: "收藏此回合",
   unstarTurn: "取消收藏",
   copyPrompt: "复制提问",
@@ -251,6 +254,7 @@ const ZH_COPY: NavigatorCopy = {
   allTagsLabel: "全部标签",
   emptyBookmarksCurrent: "当前对话还没有星标书签，在大纲中点击 ★ 即可收藏",
   emptyBookmarksAll: "还没有任何星标书签，在对话大纲或全局搜索中点击 ★ 收藏",
+  showMoreBookmarks: (remaining) => `显示更多（剩余 ${remaining} 条）`,
   editBookmark: "编辑",
   saveLabel: "保存",
   cancelLabel: "取消",
@@ -368,6 +372,7 @@ const EN_COPY: NavigatorCopy = {
   toolCallsCount: (count) => `${count} tools`,
   errorBadge: "Error",
   runningBadge: "Live",
+  waitingBadge: "Waiting",
   starTurn: "Bookmark turn",
   unstarTurn: "Remove bookmark",
   copyPrompt: "Copy prompt",
@@ -392,6 +397,7 @@ const EN_COPY: NavigatorCopy = {
   allTagsLabel: "All Tags",
   emptyBookmarksCurrent: "No bookmarks in this chat yet. Click ★ on any outline item.",
   emptyBookmarksAll: "No bookmarks saved yet. Star any turn from the outline or global search.",
+  showMoreBookmarks: (remaining) => `Show more (${remaining} left)`,
   editBookmark: "Edit",
   saveLabel: "Save",
   cancelLabel: "Cancel",

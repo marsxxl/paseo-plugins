@@ -8,13 +8,27 @@ import type {
   ContextInspectorItem,
   ContextTrendPoint,
 } from "../shared/contracts.js";
-import { ACCENT, isDarkTheme, TABULAR_NUMS } from "./design.js";
+import { ACCENT, isDarkTheme, TABULAR_NUMS, webStyle } from "./design.js";
 import { formatCompactTokens, formatPct } from "./format.js";
 import { CATEGORY_COLORS } from "./i18n.js";
 
 // ---------------------------------------------------------------------------
 // 1. Stacked 4-Color Context Evolution Chart (Request / Turn + Stacked / Delta)
 // ---------------------------------------------------------------------------
+
+export interface StackedChartLegendLabels {
+  tool: string;
+  assistant: string;
+  user: string;
+  overhead: string;
+}
+
+const DEFAULT_LEGEND_LABELS: StackedChartLegendLabels = {
+  tool: "Tool",
+  assistant: "Asst",
+  user: "User",
+  overhead: "Fixed",
+};
 
 export const StackedContextChart = memo(function StackedContextChart({
   trend,
@@ -23,9 +37,11 @@ export const StackedContextChart = memo(function StackedContextChart({
   mode = "stacked",
   height = 112,
   compact = false,
-  cacheLabel = "缓存",
+  cacheLabel = "Cache",
+  legendLabels = DEFAULT_LEGEND_LABELS,
   selectedCompactionStep,
   onSelectCompaction,
+  onHoverPoint,
   theme,
 }: {
   trend: readonly ContextTrendPoint[];
@@ -35,11 +51,14 @@ export const StackedContextChart = memo(function StackedContextChart({
   height?: number;
   compact?: boolean;
   cacheLabel?: string;
+  legendLabels?: StackedChartLegendLabels;
   selectedCompactionStep?: number | null;
   onSelectCompaction?: (comp: ContextCompactionDetail | null) => void;
+  onHoverPoint?: (pt: ContextTrendPoint | null) => void;
   theme: PluginTheme;
 }) {
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const dark = isDarkTheme(theme);
 
   const compactionByStep = useMemo(() => {
@@ -100,8 +119,12 @@ export const StackedContextChart = memo(function StackedContextChart({
     );
   }
 
-  const activeIdx =
-    selectedIdx !== null && selectedIdx < series.length ? selectedIdx : series.length - 1;
+  const isScrubbing = hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < series.length;
+  const activeIdx = isScrubbing
+    ? hoveredIdx
+    : selectedIdx !== null && selectedIdx < series.length
+      ? selectedIdx
+      : series.length - 1;
   const activePt = series[activeIdx];
 
   const colTool = dark ? "#2DD4BF" : "#14B8A6";
@@ -117,17 +140,24 @@ export const StackedContextChart = memo(function StackedContextChart({
   return (
     <View style={{ gap: compact ? 4 : 7 }}>
       <View
-        style={{
-          height,
-          flexDirection: "row",
-          alignItems: "flex-end",
-          gap: compact ? 2.5 : series.length > 26 ? 2.5 : 4,
-          paddingTop: padTop,
-          paddingBottom: 2,
-          borderBottomWidth: 1,
-          borderBottomColor: theme.colors.border,
-          position: "relative",
+        onPointerLeave={() => {
+          setHoveredIdx(null);
+          onHoverPoint?.(null);
         }}
+        style={[
+          {
+            height,
+            flexDirection: "row",
+            alignItems: "flex-end",
+            gap: compact ? 2.5 : series.length > 26 ? 2.5 : 4,
+            paddingTop: padTop,
+            paddingBottom: 2,
+            borderBottomWidth: 1,
+            borderBottomColor: theme.colors.border,
+            position: "relative",
+          },
+          webStyle({ cursor: "crosshair" }),
+        ]}
       >
         {!compact ? (
           <>
@@ -183,19 +213,28 @@ export const StackedContextChart = memo(function StackedContextChart({
             <Pressable
               key={`${granularity}-${pt.step}-${idx}`}
               accessibilityRole="button"
+              onPointerEnter={() => {
+                setHoveredIdx(idx);
+                onHoverPoint?.(pt);
+              }}
               onPress={() => {
                 setSelectedIdx(idx);
+                onHoverPoint?.(pt);
                 if (compDetail && onSelectCompaction) {
                   onSelectCompaction(isCompSelected ? null : compDetail);
                 }
               }}
-              style={{
-                flex: 1,
-                height: "100%",
-                justifyContent: "flex-end",
-                alignItems: "center",
-                position: "relative",
-              }}
+              style={[
+                {
+                  flex: 1,
+                  height: "100%",
+                  justifyContent: "flex-end",
+                  alignItems: "center",
+                  position: "relative",
+                  transform: [{ scaleX: isScrubbing && isSelected ? 1.14 : 1 }],
+                },
+                webStyle({ transition: "transform 120ms ease, opacity 120ms ease" }),
+              ]}
             >
               {hasCompMarker ? (
                 <View
@@ -258,7 +297,7 @@ export const StackedContextChart = memo(function StackedContextChart({
                   flexDirection: "column-reverse",
                   borderWidth: isSelected && !compact ? 1.2 : 0,
                   borderColor: theme.colors.foreground,
-                  opacity: isSelected ? 1 : 0.82,
+                  opacity: isScrubbing ? (isSelected ? 1 : 0.46) : isSelected ? 1 : 0.84,
                 }}
               >
                 {mode === "delta" ? (
@@ -294,10 +333,10 @@ export const StackedContextChart = memo(function StackedContextChart({
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
             {[
-              { lbl: "工具", col: colTool },
-              { lbl: "助手", col: colAsst },
-              { lbl: "用户", col: colUser },
-              { lbl: "固定开销", col: colOver },
+              { lbl: legendLabels.tool, col: colTool },
+              { lbl: legendLabels.assistant, col: colAsst },
+              { lbl: legendLabels.user, col: colUser },
+              { lbl: legendLabels.overhead, col: colOver },
             ].map((lg) => (
               <View key={lg.lbl} style={{ flexDirection: "row", alignItems: "center", gap: 3.5 }}>
                 <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: lg.col }} />
@@ -434,6 +473,7 @@ export const SquarifiedTreemap = memo(function SquarifiedTreemap({
   selectedItemId,
   onPickItem,
   onPickCategory,
+  formatRestLabel,
   height = 228,
   theme,
 }: {
@@ -443,6 +483,7 @@ export const SquarifiedTreemap = memo(function SquarifiedTreemap({
   selectedItemId: string | null;
   onPickItem: (item: ContextInspectorItem) => void;
   onPickCategory: (cat: CategoryKey) => void;
+  formatRestLabel?: (count: number) => string;
   height?: number;
   theme: PluginTheme;
 }) {
@@ -489,7 +530,7 @@ export const SquarifiedTreemap = memo(function SquarifiedTreemap({
           tiles.push({
             key: `${g.key}-rest`,
             category: g.key,
-            label: `其余 ${restCount} 项`,
+            label: formatRestLabel ? formatRestLabel(restCount) : `+${restCount} more`,
             tokens: restTok,
             pct: actualTokens > 0 ? Math.round((restTok / actualTokens) * 1000) / 10 : 0,
             item: null,
@@ -515,7 +556,7 @@ export const SquarifiedTreemap = memo(function SquarifiedTreemap({
         tiles: placedTiles,
       };
     });
-  }, [groups, measuredW, height, actualTokens]);
+  }, [groups, measuredW, height, actualTokens, formatRestLabel]);
 
   return (
     <View
@@ -592,28 +633,37 @@ export const SquarifiedTreemap = memo(function SquarifiedTreemap({
                     if (pt.item.item) onPickItem(pt.item.item);
                     else onPickCategory(cl.group.key);
                   }}
-                  style={({ pressed }) => ({
-                    position: "absolute",
-                    left: pt.rect.x + 1.25,
-                    top: pt.rect.y + 1.25,
-                    width: tw,
-                    height: th,
-                    borderRadius: 5,
-                    paddingHorizontal: 5,
-                    paddingVertical: 4,
-                    justifyContent: "space-between",
-                    backgroundColor: dark
-                      ? isSelected
-                        ? `${baseColor}55`
-                        : `${baseColor}30`
-                      : isSelected
-                        ? `${baseColor}42`
-                        : `${baseColor}24`,
-                    borderWidth: isSelected ? 1.5 : 0,
-                    borderColor: baseColor,
-                    opacity: pressed ? 0.78 : 1,
-                    overflow: "hidden",
-                  })}
+                  style={({ pressed }) => [
+                    {
+                      position: "absolute",
+                      left: pt.rect.x + 1.25,
+                      top: pt.rect.y + 1.25,
+                      width: tw,
+                      height: th,
+                      borderRadius: 5,
+                      paddingHorizontal: 5,
+                      paddingVertical: 4,
+                      justifyContent: "space-between",
+                      backgroundColor: dark
+                        ? isSelected
+                          ? `${baseColor}55`
+                          : `${baseColor}30`
+                        : isSelected
+                          ? `${baseColor}42`
+                          : `${baseColor}24`,
+                      borderWidth: isSelected ? 1.5 : 0,
+                      borderColor: baseColor,
+                      opacity: pressed ? 0.78 : 1,
+                      overflow: "hidden",
+                    },
+                    webStyle({
+                      cursor: "pointer",
+                      boxShadow: dark
+                        ? "inset 0 1px 0 rgba(255,255,255,0.12)"
+                        : "inset 0 1px 0 rgba(255,255,255,0.52)",
+                      transition: "opacity 130ms ease, filter 130ms ease",
+                    }),
+                  ]}
                 >
                   {canShowLabel ? (
                     <Text

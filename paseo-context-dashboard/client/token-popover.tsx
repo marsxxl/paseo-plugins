@@ -7,6 +7,7 @@ import { SegmentedBar, SegmentedControl } from "./charts.js";
 import {
   ACCENT,
   cacheHitTone,
+  getOpticalCardStyle,
   getTypeScale,
   ProviderDotLabel,
   TABULAR_NUMS,
@@ -135,15 +136,14 @@ export function TokenPopoverView({
 
       {/* Clean Full-Width Token & Cache Savings Hero */}
       <View
-        style={{
-          borderRadius: 11,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          paddingHorizontal: 11,
-          paddingVertical: 9.5,
-          gap: 6,
-        }}
+        style={[
+          getOpticalCardStyle(theme, { radius: 12 }),
+          {
+            paddingHorizontal: 11,
+            paddingVertical: 9.5,
+            gap: 6,
+          },
+        ]}
       >
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "baseline", gap: 5, flexShrink: 1 }}>
@@ -242,14 +242,13 @@ export function TokenPopoverView({
 
       {/* Unified 3-Column Hairline Breakdown Card */}
       <View
-        style={{
-          borderRadius: 10,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          flexDirection: "row",
-          overflow: "hidden",
-        }}
+        style={[
+          getOpticalCardStyle(theme, { radius: 11 }),
+          {
+            flexDirection: "row",
+            overflow: "hidden",
+          },
+        ]}
       >
         <TokenColumn
           dotColor={ACCENT.blue}
@@ -292,15 +291,14 @@ export function TokenPopoverView({
       {/* Semantic Token Attribution Strip (0 extra RPC!) */}
       {hasAttr ? (
         <View
-          style={{
-            borderRadius: 9.5,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            paddingHorizontal: 10,
-            paddingVertical: 7.5,
-            gap: 5,
-          }}
+          style={[
+            getOpticalCardStyle(theme, { radius: 10.5 }),
+            {
+              paddingHorizontal: 10,
+              paddingVertical: 7.5,
+              gap: 5,
+            },
+          ]}
         >
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Text style={{ fontSize: ty.sub, fontWeight: "600", color: theme.colors.foreground }}>

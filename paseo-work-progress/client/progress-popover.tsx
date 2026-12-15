@@ -35,6 +35,7 @@ import {
 import { SpinnerRing } from "./spinner";
 import {
   ACCENT,
+  getOpticalCardStyle,
   getProgressPalette,
   HairlineMetricCell,
   ProviderDotLabel,
@@ -42,6 +43,7 @@ import {
   TABULAR_NUMS,
   TactileButton,
   TintedStatusBadge,
+  webStyle,
   withAlpha,
 } from "./theme-utils";
 import { isWebDocumentHidden, subscribeWebVisibilityChange } from "./web";
@@ -62,25 +64,50 @@ interface UnifiedRow {
 
 const NOOP_UNSUBSCRIBE = () => {};
 
-function selectLiveAgentWaiting(a: PluginAgentSnapshot): {
+interface LiveAgentWaitingSelection {
   isActive: boolean;
-  waitingCount: number;
-} {
+  explicitWaitingCount: number | null;
+  needsInput: boolean;
+  heartbeatCount: number;
+}
+
+function selectLiveAgentWaiting(a: PluginAgentSnapshot): LiveAgentWaitingSelection {
+  const isActive = a.status === "running" || a.status === "initializing";
+  const needsInput = a.attentionReason === "permission";
+  const bg = a.backgroundWork as { runningCount?: unknown; heartbeatCount?: unknown } | undefined;
+  const heartbeatCount =
+    typeof bg?.heartbeatCount === "number" &&
+    Number.isFinite(bg.heartbeatCount) &&
+    bg.heartbeatCount > 0
+      ? Math.floor(bg.heartbeatCount)
+      : 0;
   const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
-  const waitingOn =
-    typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn > 0
-      ? Math.floor(rawWaitingOn)
-      : 0;
-  const bg = a.backgroundWork as { count?: unknown; runningCount?: unknown } | undefined;
-  const rawBg = bg?.runningCount ?? bg?.count;
-  const bgCount =
-    typeof rawBg === "number" && Number.isFinite(rawBg) && rawBg > 0
-      ? Math.floor(rawBg)
-      : 0;
-  return {
-    isActive: a.status === "running" || a.status === "initializing",
-    waitingCount: Math.max(waitingOn, bgCount),
-  };
+  if (typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn >= 0) {
+    return { isActive, explicitWaitingCount: Math.floor(rawWaitingOn), needsInput, heartbeatCount };
+  }
+  if (
+    typeof bg?.runningCount === "number" &&
+    Number.isFinite(bg.runningCount) &&
+    bg.runningCount >= 0
+  ) {
+    return { isActive, explicitWaitingCount: Math.floor(bg.runningCount), needsInput, heartbeatCount };
+  }
+  // Never fall back to raw backgroundWork.count on PluginAgentSnapshot (it includes heartbeats).
+  return { isActive, explicitWaitingCount: null, needsInput, heartbeatCount };
+}
+
+function sameLiveAgentWaiting(
+  a: LiveAgentWaitingSelection | null,
+  b: LiveAgentWaitingSelection | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.isActive === b.isActive &&
+    a.explicitWaitingCount === b.explicitWaitingCount &&
+    a.needsInput === b.needsInput &&
+    a.heartbeatCount === b.heartbeatCount
+  );
 }
 
 function selectWorkspaceIndicator(w: PluginWorkspaceSnapshot) {
@@ -98,6 +125,13 @@ function stopPopoverTickTimer(): void {
     clearInterval(popoverTickTimer);
     popoverTickTimer = null;
   }
+}
+
+export function disposePopoverTickTimers(): void {
+  stopPopoverTickTimer();
+  popoverVisibilityUnsub?.();
+  popoverVisibilityUnsub = null;
+  popoverTickListeners.clear();
 }
 
 function ensurePopoverTickTimer(): void {
@@ -277,14 +311,41 @@ const LiveRowDurationText = memo(function LiveRowDurationText({
   const nowMs = usePopoverLiveNow(isRunning && isCurrent);
   const timeLabel = getRowDurationLabel(row, snapshot, nowMs, pendingLabel, skippedLabel);
   if (!timeLabel) return null;
+  if (isCurrent) {
+    return (
+      <View
+        style={{
+          paddingHorizontal: 6,
+          paddingVertical: 1,
+          borderRadius: 99,
+          backgroundColor: withAlpha(accentColor, 0.12),
+          flexShrink: 0,
+        }}
+      >
+        <Text
+          style={[
+            {
+              fontSize: 10.5,
+              lineHeight: 15,
+              fontWeight: "600",
+              color: accentColor,
+            },
+            TABULAR_NUMS,
+          ]}
+        >
+          {timeLabel}
+        </Text>
+      </View>
+    );
+  }
   return (
     <Text
       style={[
         {
           fontSize: 10.5,
           lineHeight: 17,
-          fontWeight: isCurrent ? "600" : "400",
-          color: isCurrent ? accentColor : mutedColor,
+          fontWeight: "400",
+          color: mutedColor,
           flexShrink: 0,
         },
         TABULAR_NUMS,
@@ -300,8 +361,14 @@ export function createProgressPopover({
   openSettings,
 }: ProgressPopoverDeps) {
   return function ProgressPopover(props: PluginComposerPillPopoverProps) {
-    const { theme, layout, close, agentId, workspaceId } = props;
+    const { theme, host, layout, close, agentId, workspaceId } = props;
     const toast = useToast();
+
+    useEffect(() => {
+      if (host?.id) {
+        store.setHostId(host.id);
+      }
+    }, [host?.id]);
 
     useEffect(() => {
       if (agentId) {
@@ -331,16 +398,17 @@ export function createProgressPopover({
     const copy = useMemo(() => getCopy(locale), [locale, settings.language]);
     const palette = useMemo(() => getProgressPalette(theme), [theme]);
 
-    const liveAgent = useAgent(agentId, selectLiveAgentWaiting);
+    const liveAgent = useAgent(agentId, selectLiveAgentWaiting, sameLiveAgentWaiting);
     const workspaceIndicator = useWorkspace(workspaceId, selectWorkspaceIndicator);
 
     const isRunning = snapshot ? snapshot.isRunning : (liveAgent?.isActive ?? false);
-    const directWaitingCount = Math.max(
-      snapshot?.waitingCount ?? 0,
-      liveAgent?.waitingCount ?? 0,
-    );
+    const directWaitingCount =
+      liveAgent?.explicitWaitingCount !== null && liveAgent?.explicitWaitingCount !== undefined
+        ? liveAgent.explicitWaitingCount
+        : (snapshot?.waitingCount ?? 0);
     const fallbackWorkspaceWaiting =
       !isRunning &&
+      !snapshot &&
       directWaitingCount === 0 &&
       workspaceIndicator === "waiting" &&
       store.getWorkspaceAgentCount(workspaceId) <= 1
@@ -348,6 +416,12 @@ export function createProgressPopover({
         : 0;
     const waitingCount = Math.max(directWaitingCount, fallbackWorkspaceWaiting);
     const isWaitingBackground = !isRunning && waitingCount > 0;
+    const isNeedsInput =
+      Boolean(liveAgent?.needsInput) ||
+      (workspaceIndicator === "needs_input" &&
+        liveAgent !== null &&
+        store.getWorkspaceAgentCount(workspaceId) <= 1);
+    const heartbeatCount = Math.max(snapshot?.heartbeatCount ?? 0, liveAgent?.heartbeatCount ?? 0);
     const hasExplicitSteps = (snapshot?.steps.length ?? 0) > 0;
     const isTurnFailed =
       snapshot?.agentStatus === "error" || snapshot?.lastTurnOutcome === "failed";
@@ -421,6 +495,13 @@ export function createProgressPopover({
     const actionCount = snapshot?.recentActions.length ?? 0;
 
     const statusTone = useMemo(() => {
+      if (isNeedsInput) {
+        return {
+          label: copy.statusNeedsInput,
+          color: palette.warning,
+          bg: palette.warningSoft,
+        };
+      }
       if (isRunning) {
         return {
           label: copy.statusRunning,
@@ -455,6 +536,7 @@ export function createProgressPopover({
         bg: theme.colors.surface2,
       };
     }, [
+      isNeedsInput,
       isRunning,
       isWaitingBackground,
       waitingCount,
@@ -492,7 +574,7 @@ export function createProgressPopover({
     }, [stats, isRunning, isWaitingBackground, waitingCount, hasExplicitSteps, rows, copy]);
 
     const headerIcon = useMemo(() => {
-      if (isWaitingBackground) {
+      if (isNeedsInput || isWaitingBackground) {
         return makeWaitingRingSvg(palette.warning);
       }
       if (stats.failed > 0 || isTurnFailed) {
@@ -506,6 +588,7 @@ export function createProgressPopover({
         isRunning ? palette.accent : theme.colors.foregroundMuted,
       );
     }, [
+      isNeedsInput,
       isWaitingBackground,
       stats.failed,
       stats.allDone,
@@ -585,17 +668,19 @@ export function createProgressPopover({
           ? copy.allDoneLabel
           : copy.statusPaused;
 
-    const activityMetricSub = isRunning
-      ? snapshot?.currentPhase === "responding"
-        ? copy.respondingShort
-        : snapshot?.currentPhase === "thinking"
-          ? copy.thinkingShort
-          : copy.workingShort
-      : isWaitingBackground
-        ? copy.waitingBackgroundPill(waitingCount)
-        : hasExplicitSteps
-          ? copy.modePlanShort
-          : copy.modeAutoShort;
+    const activityMetricSub = isNeedsInput
+      ? copy.statusNeedsInput
+      : isRunning
+        ? snapshot?.currentPhase === "responding"
+          ? copy.respondingShort
+          : snapshot?.currentPhase === "thinking"
+            ? copy.thinkingShort
+            : copy.workingShort
+        : isWaitingBackground
+          ? copy.waitingBackgroundPill(waitingCount)
+          : hasExplicitSteps
+            ? copy.modePlanShort
+            : copy.modeAutoShort;
 
     return (
       <View
@@ -621,7 +706,7 @@ export function createProgressPopover({
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            {isRunning ? (
+            {isRunning && !isNeedsInput ? (
               <SpinnerRing
                 size={13}
                 strokeWidth={1.85}
@@ -643,9 +728,41 @@ export function createProgressPopover({
             </Text>
           </View>
 
-          {snapshot?.provider ? (
-            <ProviderDotLabel provider={snapshot.provider} theme={theme} fontSize={10.5} />
-          ) : null}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
+            {heartbeatCount > 0 ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3.5,
+                  paddingHorizontal: 6,
+                  paddingVertical: 1.5,
+                  borderRadius: 999,
+                  backgroundColor: theme.colors.surface2,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                }}
+              >
+                <Icon name="Activity" size={10} color={theme.colors.foregroundMuted} />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    {
+                      fontSize: 10,
+                      fontWeight: "500",
+                      color: theme.colors.foregroundMuted,
+                    },
+                    TABULAR_NUMS,
+                  ]}
+                >
+                  {copy.heartbeatChip(heartbeatCount)}
+                </Text>
+              </View>
+            ) : null}
+            {snapshot?.provider ? (
+              <ProviderDotLabel provider={snapshot.provider} theme={theme} fontSize={10.5} />
+            ) : null}
+          </View>
         </View>
 
         {/* 2. V3 Editorial Hero + Precision Segmented Bar */}
@@ -683,7 +800,7 @@ export function createProgressPopover({
                 label={statusTone.label}
                 color={statusTone.color}
                 backgroundColor={statusTone.bg}
-                dot={isRunning || isWaitingBackground}
+                dot={isRunning || isWaitingBackground || isNeedsInput}
                 fontSize={10}
               />
             </View>
@@ -718,18 +835,17 @@ export function createProgressPopover({
           ) : null}
         </View>
 
-        {/* 3. Unified V3 3-Column Hairline Telemetry Strip */}
+        {/* 3. Unified V5 Optical 3-Column Hairline Telemetry Strip */}
         {rows.length > 0 ? (
           <View
-            style={{
-              flexShrink: 0,
-              borderRadius: 10,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              flexDirection: "row",
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 11 }),
+              {
+                flexShrink: 0,
+                flexDirection: "row",
+                overflow: "hidden",
+              },
+            ]}
           >
             <HairlineMetricCell
               dotColor={
@@ -767,23 +883,24 @@ export function createProgressPopover({
           </View>
         ) : null}
 
-        {/* 4. Unified V3 Hairline Stepper Card */}
+        {/* 4. Unified V5 Optical Hairline Stepper Card */}
         <View
-          style={{
-            flexShrink: 1,
-            minHeight: 0,
-            borderRadius: 10,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            overflow: "hidden",
-          }}
+          style={[
+            getOpticalCardStyle(theme, { radius: 11 }),
+            {
+              flexShrink: 1,
+              minHeight: 0,
+              overflow: "hidden",
+              position: "relative",
+            },
+          ]}
         >
           <ScrollView
             style={{
               flexShrink: 1,
               minHeight: 0,
             }}
+            contentContainerStyle={{ paddingBottom: rows.length > 4 ? 10 : 2 }}
           >
             {rows.length > 0 && snapshot ? (
               rows.map((row, index) => {
@@ -809,15 +926,16 @@ export function createProgressPopover({
                           : "transparent",
                     }}
                   >
-                    {/* Crisp 2.5px precision instrument indicator strip on active/failed row */}
+                    {/* V5 inset rounded precision indicator pill on active/failed row */}
                     {isCurrent || isFailed ? (
                       <View
                         style={{
                           position: "absolute",
-                          left: 0,
-                          top: 0,
-                          bottom: 0,
+                          left: 3.5,
+                          top: 6,
+                          bottom: 6,
                           width: 2.5,
+                          borderRadius: 99,
                           backgroundColor: isFailed ? palette.danger : palette.accent,
                         }}
                       />
@@ -997,6 +1115,23 @@ export function createProgressPopover({
               </View>
             )}
           </ScrollView>
+          {rows.length > 4 ? (
+            <View
+              pointerEvents="none"
+              style={[
+                {
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 16,
+                },
+                webStyle({
+                  backgroundImage: `linear-gradient(to bottom, transparent, ${theme.colors.surface1})`,
+                }),
+              ]}
+            />
+          ) : null}
         </View>
 
         <View style={{ flexShrink: 0, height: 1, backgroundColor: theme.colors.border }} />

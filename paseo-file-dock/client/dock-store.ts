@@ -199,13 +199,26 @@ function defaultViewModeFor(ext: string, isDirectory: boolean): PreviewViewMode 
   return "source";
 }
 
+interface LiveComposerRegistration {
+  readonly getComposer: () => PluginComposer;
+  readonly getWorkspaceId: () => string | null;
+  readonly getAgentId: () => string | null;
+}
+
+interface ActiveFilePanelSource {
+  readonly path: string;
+  readonly extension: string;
+  readonly viewMode: PreviewViewMode;
+}
+
 export class FileDockStore {
   private readonly client: PluginClientContext;
   private readonly listeners = new Set<() => void>();
   private readonly workspaces = new Map<string, WorkspaceSummary>();
   private readonly agents = new Map<string, AgentSummary>();
   private readonly workspaceListeners = new Set<() => void>();
-  private readonly liveComposers: Array<() => PluginComposer> = [];
+  private readonly liveComposers: LiveComposerRegistration[] = [];
+  private readonly filePanelSources: ActiveFilePanelSource[] = [];
   private readonly activeToasts: ToastApi[] = [];
   private readonly registeredQuotes: Array<{
     readonly quoteId: string;
@@ -350,12 +363,45 @@ export class FileDockStore {
     };
   }
 
-  registerLiveComposer(getComposer: () => PluginComposer): () => void {
-    this.liveComposers.push(getComposer);
+  registerLiveComposer(entry: LiveComposerRegistration | (() => PluginComposer)): () => void {
+    const normalized: LiveComposerRegistration =
+      typeof entry === "function"
+        ? {
+            getComposer: entry,
+            getWorkspaceId: () => null,
+            getAgentId: () => null,
+          }
+        : entry;
+    this.liveComposers.push(normalized);
     return () => {
-      const idx = this.liveComposers.indexOf(getComposer);
+      const idx = this.liveComposers.indexOf(normalized);
       if (idx !== -1) this.liveComposers.splice(idx, 1);
     };
+  }
+
+  registerFilePanelSource(source: ActiveFilePanelSource): () => void {
+    this.filePanelSources.push(source);
+    return () => {
+      const idx = this.filePanelSources.indexOf(source);
+      if (idx !== -1) this.filePanelSources.splice(idx, 1);
+    };
+  }
+
+  private findLiveComposer(
+    predicate: (composer: PluginComposer, workspaceId: string | null, agentId: string | null) => boolean,
+  ): PluginComposer | null {
+    for (let i = this.liveComposers.length - 1; i >= 0; i -= 1) {
+      const entry = this.liveComposers[i];
+      try {
+        const composer = entry.getComposer();
+        if (composer && predicate(composer, entry.getWorkspaceId(), entry.getAgentId())) {
+          return composer;
+        }
+      } catch {
+        // Ignore unmounted/stale composer getters
+      }
+    }
+    return null;
   }
 
   pushToast(message: string, variant: ToastVariant = "info"): void {
@@ -436,17 +482,33 @@ export class FileDockStore {
     workspaceId: string | null;
     agentId: string | null;
     baseDir: string | undefined;
+    explicitWorkspaceId: string | null;
+    explicitAgentId: string | null;
+    hintMode: "new-workspace" | "draft" | "embedded" | null;
   } {
+    const hintMode: "new-workspace" | "draft" | "embedded" | null = locationHint
+      ? locationHint.includes("pfd-ctx:new-workspace")
+        ? "new-workspace"
+        : locationHint.includes("pfd-ctx:draft")
+          ? "draft"
+          : locationHint.includes("pfd-ctx:embedded")
+            ? "embedded"
+            : null
+      : null;
+
     let matchedAgent: AgentSummary | null = null;
     let matchedWorkspace: WorkspaceSummary | null = preferredWorkspaceId
       ? this.workspaces.get(preferredWorkspaceId) ?? null
       : null;
+    let explicitWorkspaceId: string | null = preferredWorkspaceId ?? null;
+    let explicitAgentId: string | null = null;
 
-    if (locationHint) {
+    if (locationHint && hintMode !== "new-workspace") {
       if (!matchedWorkspace) {
         for (const ws of this.workspaces.values()) {
           if (locationHint.includes(ws.id)) {
             matchedWorkspace = ws;
+            explicitWorkspaceId = ws.id;
             break;
           }
         }
@@ -455,31 +517,32 @@ export class FileDockStore {
         if (locationHint.includes(agent.id)) {
           if (!matchedWorkspace || agent.workspaceId === matchedWorkspace.id) {
             matchedAgent = agent;
+            explicitAgentId = agent.id;
             break;
           }
         }
       }
     }
 
-    if (!matchedAgent && this.state.activeAgentId) {
+    if (!matchedAgent && hintMode !== "new-workspace" && hintMode !== "draft" && this.state.activeAgentId) {
       const candidate = this.agents.get(this.state.activeAgentId) ?? null;
       if (candidate && (!matchedWorkspace || candidate.workspaceId === matchedWorkspace.id)) {
         matchedAgent = candidate;
       }
     }
 
-    if (!matchedWorkspace) {
+    if (!matchedWorkspace && hintMode !== "new-workspace") {
       const wsId = matchedAgent?.workspaceId ?? this.state.activeWorkspaceId;
       if (wsId) {
         matchedWorkspace = this.workspaces.get(wsId) ?? null;
       }
     }
 
-    if (!matchedWorkspace) {
+    if (!matchedWorkspace && hintMode !== "new-workspace") {
       matchedWorkspace = this.workspaces.values().next().value ?? null;
     }
 
-    if (!matchedAgent && matchedWorkspace) {
+    if (!matchedAgent && matchedWorkspace && hintMode !== "new-workspace" && hintMode !== "draft") {
       for (const agent of this.agents.values()) {
         if (agent.workspaceId === matchedWorkspace.id) {
           matchedAgent = agent;
@@ -492,6 +555,9 @@ export class FileDockStore {
       workspaceId: matchedWorkspace?.id ?? preferredWorkspaceId ?? null,
       agentId: matchedAgent?.id ?? null,
       baseDir: matchedAgent?.cwd || matchedWorkspace?.directory || undefined,
+      explicitWorkspaceId,
+      explicitAgentId,
+      hintMode,
     };
   }
 
@@ -1100,8 +1166,29 @@ export class FileDockStore {
   ): Promise<PluginComposer | null> {
     const ctx = this.resolveContextFromHint(locationHint, preferredWorkspaceId);
 
-    // When an explicit workspaceId is provided (e.g. Preview Panel toolbar button),
-    // target that workspace's active/available agent composer first so panel clicks
+    // 0. Explicit New Workspace DOM hint: Paseo's `composers({ focused: true })` returns []
+    // when agentId is null, so prioritize the mounted `"new-workspace"` live composer directly
+    // instead of misrouting to a hidden background workspace's agent.
+    if (ctx.hintMode === "new-workspace") {
+      const newWsComposer = this.findLiveComposer((c) => c.context === "new-workspace");
+      if (newWsComposer) return newWsComposer;
+    }
+
+    // 0b. Explicit Draft tab DOM hint: prioritize the matching workspace's live `"draft"`
+    // composer BEFORE falling back to another running agent tab in that workspace.
+    if (ctx.hintMode === "draft") {
+      if (ctx.workspaceId) {
+        const wsDraft = this.findLiveComposer(
+          (c, wsId) => c.context === "draft" && wsId === ctx.workspaceId,
+        );
+        if (wsDraft) return wsDraft;
+      }
+      const anyDraft = this.findLiveComposer((c) => c.context === "draft");
+      if (anyDraft) return anyDraft;
+    }
+
+    // 1. When an explicit workspaceId is provided (e.g. Preview Panel toolbar button),
+    // target that workspace's active/available composer first so panel clicks
     // never misroute to a different workspace's composer.
     if (preferredWorkspaceId) {
       if (ctx.agentId) {
@@ -1115,10 +1202,17 @@ export class FileDockStore {
             if (found.length > 0) return found[0];
           }
         }
+        // Workspace with only a Draft tab mounted (no running agent yet)
+        const wsDraft = this.findLiveComposer(
+          (c, wsId) => wsId === ctx.workspaceId && c.context === "draft",
+        );
+        if (wsDraft) return wsDraft;
+        const wsLive = this.findLiveComposer((_c, wsId) => wsId === ctx.workspaceId);
+        if (wsLive) return wsLive;
       }
     }
 
-    // 1. Focused composer directly from Paseo SDK (retry once after a short frame if DOM focus just fired)
+    // 2. Focused composer directly from Paseo SDK (retry once after a short frame if DOM focus just fired)
     let focused = this.client.composers({ focused: true });
     if (focused.length > 0) return focused[0];
 
@@ -1126,14 +1220,33 @@ export class FileDockStore {
     focused = this.client.composers({ focused: true });
     if (focused.length > 0) return focused[0];
 
-    // 2. Active agent matched from DOM deck active tab / URL / tracked state
+    // 3. Embedded <AgentChat> or New Workspace / Draft surface with no focused running agent:
+    // prefer the live mounted composer before falling back to any hidden background workspace state.
+    if (ctx.hintMode === "embedded") {
+      const liveEmbedded = this.findLiveComposer(() => true);
+      if (liveEmbedded) return liveEmbedded;
+    }
+    if (!ctx.explicitAgentId && !ctx.explicitWorkspaceId) {
+      const nonAgentLive = this.findLiveComposer(
+        (c) => c.context === "new-workspace" || c.context === "draft",
+      );
+      if (nonAgentLive) return nonAgentLive;
+    }
+    if (ctx.explicitWorkspaceId && !ctx.explicitAgentId) {
+      const wsDraft = this.findLiveComposer(
+        (c, wsId) => c.context === "draft" && wsId === ctx.explicitWorkspaceId,
+      );
+      if (wsDraft) return wsDraft;
+    }
+
+    // 4. Active agent matched from DOM deck active tab / URL / tracked state
     if (ctx.agentId) {
       const byAgent = this.client.composers({ agentId: ctx.agentId });
       if (byAgent.length > 0) return byAgent[0];
     }
 
-    // 3. Any agent in the active workspace
-    if (ctx.workspaceId) {
+    // 5. Any agent in the active workspace
+    if (ctx.workspaceId && ctx.hintMode !== "new-workspace") {
       for (const agent of this.agents.values()) {
         if (agent.workspaceId === ctx.workspaceId) {
           const found = this.client.composers({ agentId: agent.id });
@@ -1142,12 +1255,8 @@ export class FileDockStore {
       }
     }
 
-    // 4. Last live mounted composer registered via ComposerBridge (works in draft/new-workspace too!)
-    const liveGetter = this.liveComposers.at(-1);
-    const live = liveGetter ? liveGetter() : null;
-    if (live) return live;
-
-    return null;
+    // 6. Last live mounted composer registered via ComposerBridge (works in draft/new-workspace too!)
+    return this.findLiveComposer(() => true);
   }
 
   async addFileToComposer(
@@ -1249,19 +1358,39 @@ export class FileDockStore {
     const activeTab = options?.fromPreviewPanel
       ? this.state.tabs.find((t) => t.id === this.state.activeTabId) ?? this.state.tabs.at(-1) ?? null
       : null;
-    const activeDesc =
-      activeTab && !activeTab.isDirectory ? describeFileType(activeTab.extension, false) : null;
+    const fallbackFilePanel =
+      options?.fromPreviewPanel && !activeTab ? this.filePanelSources.at(-1) ?? null : null;
+    const previewAttribution =
+      activeTab && !activeTab.isDirectory
+        ? {
+            displayPath: activeTab.displayPath,
+            extension: activeTab.extension,
+            fileUrl: activeTab.data?.fileUrl,
+            viewMode: activeTab.viewMode,
+            desc: describeFileType(activeTab.extension, false),
+          }
+        : fallbackFilePanel
+          ? {
+              displayPath: fallbackFilePanel.path,
+              extension: fallbackFilePanel.extension,
+              fileUrl: undefined,
+              viewMode: fallbackFilePanel.viewMode,
+              desc: describeFileType(fallbackFilePanel.extension, false),
+            }
+          : null;
 
     const quoteMode = this.state.settings.quoteMode;
     const useAttachmentPill =
       quoteMode === "attachment" || (quoteMode === "smart" && info.isLong);
 
     if (useAttachmentPill) {
-      const sourceLabel = activeTab && !activeTab.isDirectory ? activeTab.displayPath : undefined;
-      const language =
-        activeTab && activeDesc
-          ? activeTab.extension || (activeDesc.language !== "plain" ? activeDesc.language : undefined)
-          : undefined;
+      const sourceLabel = previewAttribution?.displayPath;
+      const language = previewAttribution
+        ? previewAttribution.extension ||
+          (previewAttribution.desc.language !== "plain"
+            ? previewAttribution.desc.language
+            : undefined)
+        : undefined;
 
       const baseItem = buildQuoteAttachmentItem({
         cleaned: info.cleaned,
@@ -1269,7 +1398,7 @@ export class FileDockStore {
         charCount: info.charCount,
         previewLine: info.previewLine,
         sourceLabel,
-        sourceFileUrl: activeTab?.data?.fileUrl,
+        sourceFileUrl: previewAttribution?.fileUrl,
         language,
         locale,
       });
@@ -1325,21 +1454,23 @@ export class FileDockStore {
     }
 
     let quoteBlock: string;
-    if (activeTab && !activeTab.isDirectory && activeDesc) {
+    if (previewAttribution) {
       const isCodeSnippet =
-        activeDesc.strategy === "code" ||
-        activeDesc.strategy === "html" ||
-        activeTab.viewMode === "source";
+        previewAttribution.desc.strategy === "code" ||
+        previewAttribution.desc.strategy === "html" ||
+        previewAttribution.viewMode === "source";
       if (isCodeSnippet) {
-        const lang = activeTab.extension || (activeDesc.language !== "plain" ? activeDesc.language : "");
+        const lang =
+          previewAttribution.extension ||
+          (previewAttribution.desc.language !== "plain" ? previewAttribution.desc.language : "");
         const fence = info.cleaned.includes("```") ? "````" : "```";
-        quoteBlock = `> \`${activeTab.displayPath}\`\n${fence}${lang}\n${info.cleaned}\n${fence}\n\n`;
+        quoteBlock = `> \`${previewAttribution.displayPath}\`\n${fence}${lang}\n${info.cleaned}\n${fence}\n\n`;
       } else {
         const quotedLines = info.cleaned
           .split("\n")
           .map((line) => `> ${line}`)
           .join("\n");
-        quoteBlock = `> \`${activeTab.displayPath}\`\n${quotedLines}\n\n`;
+        quoteBlock = `> \`${previewAttribution.displayPath}\`\n${quotedLines}\n\n`;
       }
     } else {
       const quotedLines = info.cleaned
@@ -1461,6 +1592,7 @@ export class FileDockStore {
     this.sessionChangeListeners.clear();
     this.registeredQuotes.length = 0;
     this.liveComposers.length = 0;
+    this.filePanelSources.length = 0;
     this.activeToasts.length = 0;
     this.activeSessionKey = null;
     this.state = {

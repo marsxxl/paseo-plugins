@@ -24,7 +24,8 @@ import {
 } from "../shared/contracts.js";
 import type { DashboardLanguage, DisplayCurrency, ReceiptMetric } from "../shared/settings.js";
 import { SegmentedControl } from "./charts.js";
-import { ACCENT, getTypeScale, TABULAR_NUMS, TactileButton } from "./design.js";
+import { ACCENT, getOpticalCardStyle, getTypeScale, TABULAR_NUMS, TactileButton } from "./design.js";
+import { VENDOR_MONO_SVGS } from "./icons.js";
 import {
   buildBgPresetSvg,
   buildReceiptRenderModel,
@@ -46,17 +47,7 @@ const USE_NATIVE_DRIVER = Platform.OS !== "web";
 
 type AnimPhase = "printing" | "ready_to_tear" | "tearing" | "framed";
 
-const PROVIDER_GLYPH_SVGS: Record<TrackedProvider, PluginSvgIcon> = {
-  antigravity: {
-    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M3.2 12.6L8 3.2L12.8 12.6" stroke="#18181B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="9.6" r="1.5" fill="#18181B"/></svg>`,
-  },
-  claude: {
-    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#18181B" stroke-width="1.45" stroke-linecap="round"><line x1="8" y1="2.2" x2="8" y2="5.6"/><line x1="8" y1="10.4" x2="8" y2="13.8"/><line x1="2.2" y1="8" x2="5.6" y2="8"/><line x1="10.4" y1="8" x2="13.8" y2="8"/><line x1="3.9" y1="3.9" x2="6.3" y2="6.3"/><line x1="9.7" y1="9.7" x2="12.1" y2="12.1"/><line x1="12.1" y1="3.9" x2="9.7" y2="6.3"/><line x1="6.3" y1="9.7" x2="3.9" y2="12.1"/></svg>`,
-  },
-  codex: {
-    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="4.8" stroke="#18181B" stroke-width="1.65"/><circle cx="8" cy="8" r="1.8" fill="#18181B"/></svg>`,
-  },
-};
+const PROVIDER_GLYPH_SVGS: Record<TrackedProvider, PluginSvgIcon> = VENDOR_MONO_SVGS;
 
 function buildSawtoothEdgeSvg(width = 360, toothW = 10, toothH = 6): PluginSvgIcon {
   const teeth = Math.max(12, Math.round(width / toothW));
@@ -1526,15 +1517,14 @@ export function ReceiptShareStudio({
         {/* Right / Bottom Customization Panel (Backgrounds + Padding + Custom Footer + Print Animation Option) */}
         {showStylePanel ? (
           <View
-            style={{
-              width: compact ? "100%" : 284,
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              padding: 14,
-              gap: 14,
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              {
+                width: compact ? "100%" : 284,
+                padding: 14,
+                gap: 14,
+              },
+            ]}
           >
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
               <Text style={{ fontSize: ty.section, fontWeight: "600", color: theme.colors.foreground }}>

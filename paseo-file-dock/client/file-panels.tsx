@@ -3,13 +3,67 @@ import {
   useFileUrl,
   type PluginFilePanelProps,
 } from "@getpaseo/plugin/client";
-import { DocumentFrame, Icon, Loading } from "@getpaseo/plugin/client/ui";
+import { DocumentFrame, HtmlFrame, Icon, Loading } from "@getpaseo/plugin/client/ui";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import type { FileDockStore } from "./dock-store";
+import { useDockSnapshot, type FileDockStore } from "./dock-store";
 import type { DockStrings } from "./i18n";
 import { CodeViewer, CsvTableViewer } from "./preview-panel";
 import { mountEmbeddedPreviewInSlot } from "./web";
+
+const HAS_HTML_FRAME =
+  typeof HtmlFrame === "function" || (typeof HtmlFrame === "object" && HtmlFrame !== null);
+
+function NativeHtmlPreview({
+  file,
+  urlState,
+  slotId,
+  theme,
+}: {
+  file: PluginFilePanelProps["file"];
+  urlState: ReturnType<typeof useFileUrl>;
+  slotId: string;
+  theme: PluginFilePanelProps["theme"];
+}) {
+  const textState = useFileText(file);
+
+  if (HAS_HTML_FRAME) {
+    if (textState.status === "ready") {
+      return <HtmlFrame html={textState.text} fill testID={slotId} />;
+    }
+    if (textState.status === "loading") {
+      return (
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+          <Loading />
+        </View>
+      );
+    }
+    if (urlState.status === "ready") {
+      return <DocumentFrame url={urlState.url} testID={slotId} />;
+    }
+    return (
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20 }}>
+        <Text style={{ color: theme.colors.statusDanger }}>{textState.error.message}</Text>
+      </View>
+    );
+  }
+
+  if (urlState.status === "loading") {
+    return (
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+        <Loading />
+      </View>
+    );
+  }
+  if (urlState.status === "error") {
+    return (
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20 }}>
+        <Text style={{ color: theme.colors.statusDanger }}>{urlState.error.message}</Text>
+      </View>
+    );
+  }
+  return <DocumentFrame url={urlState.url} testID={slotId} />;
+}
 
 function HtmlSourceViewer({
   file,
@@ -48,6 +102,7 @@ function HtmlSourceViewer({
 
 export function createHtmlFilePanel(store: FileDockStore) {
   return function HtmlFilePanel({ file, theme, workspaceId }: PluginFilePanelProps) {
+    useDockSnapshot(store);
     const [mode, setMode] = useState<"preview" | "source">("preview");
     const urlState = useFileUrl(file);
     const strings = store.getStrings();
@@ -58,13 +113,23 @@ export function createHtmlFilePanel(store: FileDockStore) {
     );
     const readyUrl = urlState.status === "ready" ? urlState.url : null;
 
+    useEffect(
+      () =>
+        store.registerFilePanelSource({
+          path: file.path,
+          extension: file.extension,
+          viewMode: mode,
+        }),
+      [file.path, file.extension, mode],
+    );
+
     useEffect(() => {
       if (Platform.OS !== "web" || mode !== "preview" || !readyUrl) return;
       return mountEmbeddedPreviewInSlot(slotId, readyUrl, "html", file.name);
     }, [slotId, mode, readyUrl, file.name]);
 
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <View testID="pfd-preview-body" style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
         <View
           style={{
             flexDirection: "row",
@@ -126,7 +191,9 @@ export function createHtmlFilePanel(store: FileDockStore) {
         </View>
 
         {mode === "preview" ? (
-          urlState.status === "loading" ? (
+          Platform.OS !== "web" ? (
+            <NativeHtmlPreview file={file} urlState={urlState} slotId={slotId} theme={theme} />
+          ) : urlState.status === "loading" ? (
             <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
               <Loading />
             </View>
@@ -134,10 +201,8 @@ export function createHtmlFilePanel(store: FileDockStore) {
             <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20 }}>
               <Text style={{ color: theme.colors.statusDanger }}>{urlState.error.message}</Text>
             </View>
-          ) : Platform.OS === "web" ? (
-            <View testID={slotId} style={{ flex: 1 }} />
           ) : (
-            <DocumentFrame url={urlState.url} testID={slotId} />
+            <View testID={slotId} style={{ flex: 1 }} />
           )
         ) : (
           <HtmlSourceViewer file={file} theme={theme} strings={strings} />
@@ -149,12 +214,26 @@ export function createHtmlFilePanel(store: FileDockStore) {
 
 export function createCsvFilePanel(store: FileDockStore) {
   return function CsvFilePanel({ file, theme, workspaceId }: PluginFilePanelProps) {
+    useDockSnapshot(store);
     const textState = useFileText(file);
     const strings = store.getStrings();
 
+    useEffect(
+      () =>
+        store.registerFilePanelSource({
+          path: file.path,
+          extension: file.extension,
+          viewMode: "preview",
+        }),
+      [file.path, file.extension],
+    );
+
     if (textState.status === "loading") {
       return (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surface0 }}>
+        <View
+          testID="pfd-preview-body"
+          style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surface0 }}
+        >
           <Loading />
         </View>
       );
@@ -162,7 +241,10 @@ export function createCsvFilePanel(store: FileDockStore) {
 
     if (textState.status === "error") {
       return (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20, backgroundColor: theme.colors.surface0 }}>
+        <View
+          testID="pfd-preview-body"
+          style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20, backgroundColor: theme.colors.surface0 }}
+        >
           <Text style={{ color: theme.colors.statusDanger }}>
             {textState.error.message || strings.fileMissingTitle}
           </Text>
@@ -171,7 +253,7 @@ export function createCsvFilePanel(store: FileDockStore) {
     }
 
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <View testID="pfd-preview-body" style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
         <View
           style={{
             flexDirection: "row",

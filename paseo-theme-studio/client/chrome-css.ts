@@ -28,10 +28,14 @@ const MENU_PICKER = `${POP}:not([${TS_PICKER_ATTR}="models-native"]):not([${TS_P
 const PICKER_ROW = '[data-combobox-option-index] > button';
 const PICKER = `${POP}[${TS_PICKER_ATTR}]:not([${TS_PICKER_ATTR}="models-native"]):not([${TS_PICKER_ATTR}="projects"]) ${PICKER_ROW}`;
 
+const PLUGIN_POPOVER_INNER_SEL =
+  '[data-cindy-model-popover="1"], [data-ts-ignore], [data-pfd-ignore], [data-ptb-root]';
+const NATIVE_MENU_SURFACE_SEL =
+  `[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not(:has(${PLUGIN_POPOVER_INNER_SEL}))`;
 const SURFACE_EXCLUDE_SEL =
-  ':not([data-ts-ignore], [data-ts-ignore] *, [data-pfd-ignore], [data-pfd-ignore] *, [data-pfd-frame], [data-pfd-frame] *, [data-ptb-root], [data-ptb-root] *, #pfd-context-menu, #ptb-context-menu, #paseo-cindy-ui-context-menu, #paseo-cindy-ui-context-menu *, [data-cindy-model-popover="1"], [data-cindy-model-popover="1"] *)';
+  ':not([data-ts-ignore], [data-ts-ignore] *, [data-pfd-ignore], [data-pfd-ignore] *, [data-pfd-frame], [data-pfd-frame] *, [data-ptb-root], [data-ptb-root] *, #pfd-context-menu, #ptb-context-menu, #paseo-cindy-ui-context-menu, #paseo-cindy-ui-context-menu *, [data-cindy-model-popover="1"], [data-cindy-model-popover="1"] *, [data-testid^="plugin-composer-pill-"], [data-ts-part="plugin-popover"], [data-testid="chat-outline-list-scroll"])';
 export const SURFACE_SELECTOR =
-  `:is([data-testid="combobox-desktop-container"], [data-menu-surface="true"], [data-ts-part="menu"], [data-ts-part="host-menu"], [role="menu"], [role="listbox"], [data-testid="command-center-panel"])${SURFACE_EXCLUDE_SEL}`;
+  `:is([data-testid="combobox-desktop-container"], ${NATIVE_MENU_SURFACE_SEL}, [data-ts-part="menu"], [data-ts-part="host-menu"], [role="menu"], [role="listbox"], [data-testid="command-center-panel"])${SURFACE_EXCLUDE_SEL}`;
 const IN_SURFACE = `[${TS_SURFACE_ATTR}]`;
 const TRACK_PANEL =
   ':is([data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="agent-heartbeats-panel"])';
@@ -57,7 +61,7 @@ const FOLDER_MASK = `url("data:image/svg+xml,${encodeURIComponent(
 )}")`;
 
 const POPOVER_ENTER =
-  `:is(:is(${POP}, [data-testid="chat-outline-preview"]):not([style*="opacity: 0"]), ${CTX}[style*="FadeIn"], :is([data-ts-setting-menu], [role="listbox"]):not([hidden]):not([aria-hidden="true"]):not([data-state="closed"]):not([style*="opacity: 0"])):not([style*="-9999"], [style*="FadeOut"])`;
+  `:is(:is(${POP}, [data-testid="chat-outline-preview"], [data-testid="chat-outline-list"]):not([style*="opacity: 0"]), ${CTX}[style*="FadeIn"], :is([data-ts-setting-menu], [role="listbox"]:not([data-testid="chat-outline-list-scroll"])):not([hidden]):not([aria-hidden="true"]):not([data-state="closed"]):not([style*="opacity: 0"])):not([style*="-9999"], [style*="FadeOut"])`;
 
 const PRESSABLE_ACTIONS =
   ':is([data-ts-part="primary"], [data-ts-part="secondary"], [data-ts-part="gate-primary"], [data-ts-part="gate-secondary"], [data-ts-part="composer-pill"], [data-ts-set="primary"], [data-ts-set="control"], [data-ts-set="danger"], [data-ts-set="icon-btn"], [data-testid="scroll-to-bottom-button"], [data-testid="parent-agent-callout-open"])';
@@ -165,40 +169,41 @@ ${IN_SURFACE}:not([${TS_PICKER_ATTR}]) :is(button, [role="button"], [role="menui
 }
 :is([data-testid$="-backdrop"], [data-ts-part="backdrop"]) { cursor: default !important; }
 
-/* Unified Paseo DropdownMenu / MenuSurface (sidebar display preferences, workspace ⋯ menu, submenus). */
-[data-menu-surface="true"] {
+/* Unified Paseo DropdownMenu / MenuSurface (sidebar display preferences, workspace ⋯ menu, submenus).
+   Excludes plugin popover shells (PluginPopoverSurface) so plugin-owned popovers stay unclipped and unstyled inside. */
+${NATIVE_MENU_SURFACE_SEL} {
   padding: 2px 0 !important;
 }
-[data-menu-surface="true"] [data-menu-item="true"] {
+${NATIVE_MENU_SURFACE_SEL} [data-menu-item="true"] {
   min-height: 30px !important;
   padding: 4px 8px !important;
   margin: 1px 4px !important;
   border-radius: 8px !important;
   gap: 8px !important;
 }
-[data-menu-surface="true"] [data-menu-item="true"] [dir] {
+${NATIVE_MENU_SURFACE_SEL} [data-menu-item="true"] [dir] {
   font-size: 13px !important;
   line-height: 18px !important;
   font-weight: 500 !important;
 }
-[data-menu-surface="true"] [data-menu-item="true"] [data-ts-menu-val] {
+${NATIVE_MENU_SURFACE_SEL} [data-menu-item="true"] [data-ts-menu-val] {
   font-size: 12px !important;
   line-height: 16px !important;
   font-weight: 400 !important;
   color: var(--ts-muted) !important;
 }
-[data-menu-surface="true"] [data-menu-item="true"] [data-ts-menu-desc] {
+${NATIVE_MENU_SURFACE_SEL} [data-menu-item="true"] [data-ts-menu-desc] {
   font-size: 11.5px !important;
   line-height: 15px !important;
   font-weight: 400 !important;
   color: var(--ts-muted) !important;
 }
-[data-menu-surface="true"] [data-menu-item="true"] svg {
+${NATIVE_MENU_SURFACE_SEL} [data-menu-item="true"] svg {
   width: 14px !important;
   height: 14px !important;
   flex-shrink: 0;
 }
-[data-menu-surface="true"] [data-ts-menu-sep] {
+${NATIVE_MENU_SURFACE_SEL} [data-ts-menu-sep] {
   height: 1px !important;
   margin: 4px 8px !important;
   background-color: var(--ts-rule) !important;
@@ -325,7 +330,7 @@ ${TRACK_PANEL} [role="menuitem"]:is(:hover, :focus-visible) > div {
   background-color: transparent !important;
   color: var(--ts-accent) !important;
 }
-[data-testid="command-center-panel"] button:not([data-testid^="command-center-tab-"]) {
+[data-testid="command-center-panel"] button:not([data-testid^="command-center-tab-"]):not([data-testid="command-center-close"]):not([data-testid="command-center-sublist-back"]):not([data-testid="command-center-header"] button) {
   margin: 0 6px !important;
   padding: 8px 10px !important;
   border-radius: 7px !important;
@@ -746,7 +751,7 @@ ${SLASH} > div[data-ts-glide] {
   background-color: var(--ts-raised) !important;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.10), 0 1px 2px rgba(0, 0, 0, 0.05) !important;
 }
-[role="tooltip"] > div {
+[role="tooltip"] > div:not(:has(> [dir] + [dir])) {
   gap: 6px !important;
   align-items: center !important;
 }
@@ -754,6 +759,11 @@ ${SLASH} > div[data-ts-glide] {
   font-size: 12px !important;
   line-height: 16px !important;
   color: var(--ts-fg) !important;
+}
+[role="tooltip"] > div > [dir] + [dir] {
+  font-size: 11px !important;
+  line-height: 15px !important;
+  color: var(--ts-muted) !important;
 }
 [role="tooltip"] > div > [dir] + div {
   padding: 1px 5px !important;
@@ -779,17 +789,20 @@ ${SLASH} > div[data-ts-glide] {
   line-height: 18px !important;
   color: var(--ts-fg) !important;
 }
-[data-testid^="chat-outline-tick-"][aria-selected="true"] > div {
+[data-testid^="chat-outline-tick-"][aria-selected="true"] > div,
+[data-testid^="chat-outline-range-tick-"][aria-selected="true"] > div {
   background-color: var(--ts-accent) !important;
 }
 [data-testid="chat-outline-preview"],
+[data-testid="chat-outline-list"],
 ${CTX},
 [data-testid="turn-metrics-details"] {
   border-radius: 12px !important;
   border: 1px solid var(--colors-border) !important;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34) !important;
 }
-[data-testid="chat-outline-preview"] { background-color: var(--ts-raised) !important; }
+[data-testid="chat-outline-preview"],
+[data-testid="chat-outline-list"] { background-color: var(--ts-raised) !important; }
 [data-ts-part="outline-preview"],
 [data-ts-part="outline-preview"] [dir] { font-size: 13px !important; }
 [data-testid="turn-metrics-details"] {
@@ -804,7 +817,7 @@ ${CTX},
   text-transform: uppercase;
   color: var(--ts-muted) !important;
 }
-:root:is(.light, .pluginLight) :is([data-testid="chat-outline-preview"], ${CTX}, [data-testid="turn-metrics-details"]) {
+:root:is(.light, .pluginLight) :is([data-testid="chat-outline-preview"], [data-testid="chat-outline-list"], ${CTX}, [data-testid="turn-metrics-details"]) {
   background-color: var(--ts-raised) !important;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12) !important;
 }
@@ -1068,32 +1081,32 @@ nav[data-testid="settings-sidebar"] [data-ts-set-nav="host-trigger"] [dir] {
   font-size: 13px !important;
   font-weight: 500 !important;
 }
-nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"] {
+nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"]:not([data-testid="settings-back-to-workspace"]) {
   position: relative;
   min-height: 30px !important;
   border-radius: 8px !important;
   transition: background-color 100ms ease, color 100ms ease;
 }
-nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"] [dir] {
+nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"]:not([data-testid="settings-back-to-workspace"]) [dir] {
   font-size: 13px !important;
   line-height: 18px !important;
 }
-nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"] svg {
+nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"]:not([data-testid="settings-back-to-workspace"]) svg {
   width: 15px !important;
   height: 15px !important;
   flex-shrink: 0;
 }
-nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"]:not([data-ts-set-nav-active]):hover {
+nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"]:not([data-testid="settings-back-to-workspace"]):not([data-ts-set-nav-active]):hover {
   background-color: var(--colors-surface-sidebar-hover) !important;
 }
-nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"][data-ts-set-nav-active] {
+nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"]:not([data-testid="settings-back-to-workspace"])[data-ts-set-nav-active] {
   background-color: var(--colors-surface-sidebar-selected) !important;
 }
-nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"][data-ts-set-nav-active] [dir] {
+nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"]:not([data-testid="settings-back-to-workspace"])[data-ts-set-nav-active] [dir] {
   font-weight: 600 !important;
   color: var(--ts-fg) !important;
 }
-nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"][data-ts-set-nav-active]::before {
+nav[data-testid="settings-sidebar"] [data-ts-set-nav="item"]:not([data-testid="settings-back-to-workspace"])[data-ts-set-nav-active]::before {
   content: "";
   position: absolute;
   left: -4px;
@@ -1310,7 +1323,7 @@ ${COMMUNITY_LINK} [dir] {
 
 /* Chromium/Electron squircle corners when supported. */
 @supports (corner-shape: squircle) {
-  ${SURFACE_SELECTOR}, [data-ts-part="plugin-popover"], ${CTX}, [data-testid="turn-metrics-details"], [data-testid="chat-outline-preview"], ${PERMISSION}, ${QUESTION}, [data-ts-part="dialog"] {
+  ${SURFACE_SELECTOR}, [data-ts-part="plugin-popover"], ${CTX}, [data-testid="turn-metrics-details"], [data-testid="chat-outline-preview"], [data-testid="chat-outline-list"], ${PERMISSION}, ${QUESTION}, [data-ts-part="dialog"] {
     border-radius: 20px !important;
     corner-shape: squircle;
   }
@@ -1509,8 +1522,8 @@ export const WINDOW_CHROME_CSS = `
 ${W} {
   --ts-w-strong: color-mix(in srgb, var(--colors-foreground) 50%, #fff);
   --ts-w-faint: color-mix(in srgb, var(--colors-foreground-muted) 58%, var(--colors-surface-sidebar));
-  --ts-w-hair: color-mix(in srgb, var(--colors-border) 37%, var(--colors-surface-sidebar));
-  --ts-w-edge: var(--ts-w-hair);
+  --ts-w-hair: color-mix(in srgb, var(--colors-border) 72%, var(--colors-surface-sidebar));
+  --ts-w-edge: color-mix(in srgb, var(--colors-border) 82%, var(--colors-surface-sidebar));
 }
 ${W}${LIGHT} {
   --ts-w-strong: var(--colors-foreground);
@@ -1522,7 +1535,6 @@ ${W}${LIGHT} {
 /* Left sidebar: inset hairlines, refined nav sizing. */
 ${each(W, LEFT_EDGE)} { --colors-border: var(--ts-w-hair); border-right-color: transparent !important; }
 ${each(FLAT + LIGHT, LEFT_EDGE)} { border-right-color: var(--colors-border) !important; }
-${W} [${TS_WIN_ATTR}="nav"] [role="button"] > [dir] { font-size: 13px !important; }
 ${each(W, [`[${TS_WIN_ATTR}="nav"]`, '[data-testid="sidebar-footer"]'])} {
   border-color: transparent !important;
   background-image: linear-gradient(var(--ts-w-hair), var(--ts-w-hair));
@@ -1565,14 +1577,6 @@ ${W} [${TS_WIN_ATTR}="nav-plugins"] {
   background-position: center top;
 }
 ${W} [data-testid="sidebar-footer"] { background-position: center top; }
-${W} [data-testid="sidebar-archived-group"] {
-  background-color: transparent !important;
-}
-${W} [data-testid="sidebar-archived-group"] > div:first-child,
-${W} [data-testid="sidebar-archived-rows"] {
-  background-color: var(--colors-surface-sidebar) !important;
-  border-top-color: var(--ts-w-hair) !important;
-}
 ${W} [data-testid="sidebar-project-workspace-list-scroll"],
 ${W} [data-testid="sidebar-status-list-scroll"] {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
@@ -1581,7 +1585,6 @@ ${W} [data-testid="sidebar-status-list-scroll"] {
 }
 ${W} [${TS_WIN_ATTR}="ws-label"],
 ${W} [data-testid="sidebar-pinned-section-header"] [dir],
-${W} [data-testid="sidebar-archived-section-header"] [dir],
 ${W} [data-testid^="sidebar-status-group-"]:not([data-testid^="sidebar-status-group-rows-"]):not([data-testid^="sidebar-status-group-show-more-"]) [dir] {
   font-size: 12px !important;
   letter-spacing: 0.02em;
@@ -1598,11 +1601,13 @@ ${W} [${TS_WIN_ATTR}="header"], ${W} [data-testid="workspace-tabs-row"] {
 }
 ${W} [${TS_WIN_ATTR}="header"][data-ts-empty] { border-bottom-color: transparent !important; }
 ${W} [${TS_WIN_ATTR}="header"] *,
-${W} [data-testid="composer-dock-header"] * {
+${W} [data-testid="composer-dock-header"] *,
+${W} [data-testid="new-workspace-header"] * {
   font-weight: 500 !important;
 }
 ${W} [${TS_WIN_ATTR}="header"] [dir],
 ${W} [data-testid="composer-dock-header"] [dir],
+${W} [data-testid="new-workspace-header"] [dir],
 ${W} [data-testid="workspace-header-title"] {
   font-weight: 500 !important;
   color: var(--ts-w-strong) !important;
@@ -1726,21 +1731,22 @@ const POINTER_FOCUS_RING_CSS = `
 
 export const QUIET_HEADER_CSS = `
 /* Antigravity-style quiet borderless workspace header buttons (reveal soft fill on hover/active). */
-:root[data-ts-quiet-header="true"] :is([${TS_WIN_ATTR}="header"], [data-testid="composer-dock-header"]) :is(button, [role="button"]):not([role="tab"]):not([role="menuitem"]):not([data-testid^="workspace-tab-"]):not([data-testid="workspace-tabs-row"] *):not([data-ts-surface] *) {
+:root[data-ts-quiet-header="true"] :is([${TS_WIN_ATTR}="header"], [data-testid="composer-dock-header"], [data-testid="new-workspace-header"]) :is(button, [role="button"]):not([role="tab"]):not([role="menuitem"]):not([data-testid^="workspace-tab-"]):not([data-testid="workspace-tabs-row"] *):not([data-ts-surface] *) {
   background-color: transparent !important;
   border-color: transparent !important;
   box-shadow: none !important;
   border-radius: 7px !important;
   transition: background-color 140ms ease, color 140ms ease !important;
 }
-:root[data-ts-quiet-header="true"] :is([${TS_WIN_ATTR}="header"], [data-testid="composer-dock-header"]) :is(button, [role="button"]):not([role="tab"]):not([role="menuitem"]):not([data-testid^="workspace-tab-"]):not([data-testid="workspace-tabs-row"] *):not([data-ts-surface] *):is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"], [data-state="open"]) {
+:root[data-ts-quiet-header="true"] :is([${TS_WIN_ATTR}="header"], [data-testid="composer-dock-header"], [data-testid="new-workspace-header"]) :is(button, [role="button"]):not([role="tab"]):not([role="menuitem"]):not([data-testid^="workspace-tab-"]):not([data-testid="workspace-tabs-row"] *):not([data-ts-surface] *):is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"], [data-state="open"]) {
   background-color: color-mix(in srgb, var(--colors-foreground) 7.5%, transparent) !important;
   border-color: transparent !important;
 }
 `;
 
 const MINIMAL_SIDEBAR_FOOTER_CSS = `
-/* Minimal sidebar footer: keep Add Project and Settings, hide Usage / Hosts / Help icons. */
+/* Minimal sidebar footer: keep Add Project and Settings (plus Archived when Cindy is absent),
+   hide Usage / Hosts / Help icons and any redundant archived/overflow extras via ${TS_FOOTER_EXTRA_ATTR}. */
 :root[data-ts-minimal-footer="true"] [data-testid="sidebar-footer-bottom-line"] :is([data-testid="sidebar-usage-icon"], [data-testid="sidebar-hosts-trigger"], [data-testid="sidebar-help"]),
 :root[data-ts-minimal-footer="true"] [data-testid="sidebar-footer-bottom-line"] > [${TS_FOOTER_EXTRA_ATTR}] {
   display: none !important;

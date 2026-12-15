@@ -34,6 +34,7 @@ import {
   getCachedAgentOutputTokens,
   getLoadedGlobalAnalytics,
   hasCompleteAgentSnapshot,
+  invalidateAgentCaches,
   invalidateAllCaches,
   loadGlobalAnalytics,
   mergeAgentSnapshotPatch,
@@ -186,21 +187,26 @@ export default function contribute(server: PluginServerContext) {
     return subscribeAgentTelemetry(agentId, context);
   });
 
-  server.handle(refreshTelemetryRpc, async ({ agentId, allowQuotaFetch }, { paseo }) => {
-    invalidateAllCaches();
-    const loadedAnalytics = getLoadedGlobalAnalytics();
-    loadedAnalytics?.invalidateGlobalAnalyticsCache();
+  server.handle(refreshTelemetryRpc, async ({ agentId, allowQuotaFetch, forceHostUsageRefresh }, { paseo }) => {
     if (agentId) {
+      const wantForceHostUsage = forceHostUsageRefresh === true;
+      const wantQuota = allowQuotaFetch === true || wantForceHostUsage;
+      // Preserve other providers' cached host usage entries when doing a targeted provider force-refresh.
+      invalidateAgentCaches(agentId, { invalidateQuota: wantQuota && !wantForceHostUsage });
+      const loadedAnalytics = getLoadedGlobalAnalytics();
       const telemetry = await getAgentTelemetry(agentId, paseo, {
         forceRefresh: true,
         allowTimelineBackfill: true,
-        allowQuotaFetch: allowQuotaFetch === true,
+        allowQuotaFetch: wantQuota,
+        forceHostUsageRefresh: wantForceHostUsage,
         allowRecentDiscovery: false,
         includeTotalsSummary: loadedAnalytics !== null,
       });
       pushTelemetryToSubscribers(agentId, telemetry);
       return { ok: true, updatedAt: telemetry.updatedAt, telemetry };
     }
+    invalidateAllCaches();
+    getLoadedGlobalAnalytics()?.invalidateGlobalAnalyticsCache();
     return { ok: true, updatedAt: new Date().toISOString() };
   });
 

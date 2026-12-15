@@ -47,7 +47,43 @@ export function resolveModelSpec(provider: string, modelId: string | null): Mode
       outputPerMillion: 8.0,
     };
   }
-  if (id.includes("gemini-4-hydrogen") || id.includes("hydrogen") || id.includes("flash")) {
+  if (id.includes("gemini-4-hydrogen") || id.includes("hydrogen")) {
+    return {
+      contextWindow: 1_048_576,
+      inputPerMillion: 0.3,
+      cacheReadPerMillion: 0.03,
+      cacheWritePerMillion: 0.3,
+      outputPerMillion: 2.5,
+    };
+  }
+  if (/gemini[-_.]3(?:[-_.](?:0|1))?[-_.]pro/.test(id)) {
+    return {
+      contextWindow: 1_048_576,
+      inputPerMillion: 2.0,
+      cacheReadPerMillion: 0.2,
+      cacheWritePerMillion: 2.0,
+      outputPerMillion: 12.0,
+    };
+  }
+  if (/gemini[-_.]3(?:[-_.](?:0|1))?[-_.]flash/.test(id)) {
+    return {
+      contextWindow: 1_048_576,
+      inputPerMillion: 0.5,
+      cacheReadPerMillion: 0.05,
+      cacheWritePerMillion: 0.5,
+      outputPerMillion: 3.0,
+    };
+  }
+  if (/gemini[-_.]2[-_.]5[-_.]pro/.test(id)) {
+    return {
+      contextWindow: 1_048_576,
+      inputPerMillion: 1.25,
+      cacheReadPerMillion: 0.125,
+      cacheWritePerMillion: 1.25,
+      outputPerMillion: 10.0,
+    };
+  }
+  if (/gemini[-_.]2[-_.]5[-_.]flash/.test(id) || id.includes("flash")) {
     return {
       contextWindow: 1_048_576,
       inputPerMillion: 0.3,
@@ -68,8 +104,30 @@ export function resolveModelSpec(provider: string, modelId: string | null): Mode
 
   // Claude family
   if (id.includes("opus")) {
+    const isLegacyOpus4 =
+      id.includes("3-opus") ||
+      id.includes("3.0-opus") ||
+      (/(?:opus|claude)[-_.]4(?:[-_.](?:0|1)(?:$|[^0-9])|[-_.]2025\d{4}|$)/.test(id) &&
+        !/(?:4[-_.][5-9]|5[-_.])/.test(id));
+    const is1m =
+      id.includes("5-5") ||
+      id.includes("5.5") ||
+      id.includes("4-6") ||
+      id.includes("4.6") ||
+      id.includes("4-7") ||
+      id.includes("4.7") ||
+      id.includes("1m");
+    if (isLegacyOpus4) {
+      return {
+        contextWindow: is1m ? 1_000_000 : 200_000,
+        inputPerMillion: 15.0,
+        cacheReadPerMillion: 1.5,
+        cacheWritePerMillion: 18.75,
+        outputPerMillion: 75.0,
+      };
+    }
     return {
-      contextWindow: id.includes("5-5") || id.includes("4-6") || id.includes("4.6") ? 1_000_000 : 200_000,
+      contextWindow: is1m ? 1_000_000 : 200_000,
       inputPerMillion: 5.0,
       cacheReadPerMillion: 0.5,
       cacheWritePerMillion: 6.25,
@@ -77,8 +135,16 @@ export function resolveModelSpec(provider: string, modelId: string | null): Mode
     };
   }
   if (id.includes("sonnet")) {
+    const is1m =
+      id.includes("5-5") ||
+      id.includes("5.5") ||
+      id.includes("4-6") ||
+      id.includes("4.6") ||
+      id.includes("4-7") ||
+      id.includes("4.7") ||
+      id.includes("1m");
     return {
-      contextWindow: id.includes("5-5") || id.includes("4-6") || id.includes("1m") ? 1_000_000 : 200_000,
+      contextWindow: is1m ? 1_000_000 : 200_000,
       inputPerMillion: 3.0,
       cacheReadPerMillion: 0.3,
       cacheWritePerMillion: 3.75,
@@ -95,7 +161,7 @@ export function resolveModelSpec(provider: string, modelId: string | null): Mode
     };
   }
 
-  // Codex / OpenAI GPT family
+  // Codex / OpenAI GPT & o-series family
   if (id.includes("gpt-6")) {
     return {
       contextWindow: 475_000,
@@ -105,6 +171,69 @@ export function resolveModelSpec(provider: string, modelId: string | null): Mode
       outputPerMillion: 15.0,
     };
   }
+  if (/gpt[-_.]5[-_.]4[-_.]mini/.test(id)) {
+    return {
+      contextWindow: 400_000,
+      inputPerMillion: 0.75,
+      cacheReadPerMillion: 0.075,
+      cacheWritePerMillion: 0.75,
+      outputPerMillion: 4.5,
+    };
+  }
+  if (/gpt[-_.]5[-_.]4[-_.]nano/.test(id)) {
+    return {
+      contextWindow: 400_000,
+      inputPerMillion: 0.2,
+      cacheReadPerMillion: 0.02,
+      cacheWritePerMillion: 0.2,
+      outputPerMillion: 1.25,
+    };
+  }
+  if (/gpt[-_.]5[-_.]4(?:$|[^0-9])/.test(id)) {
+    return {
+      contextWindow: 1_050_000,
+      inputPerMillion: 2.5,
+      cacheReadPerMillion: 0.25,
+      cacheWritePerMillion: 2.5,
+      outputPerMillion: 15.0,
+    };
+  }
+  if (/gpt[-_.]5[-_.][23][-_.]codex/.test(id)) {
+    return {
+      contextWindow: 400_000,
+      inputPerMillion: 1.75,
+      cacheReadPerMillion: 0.175,
+      cacheWritePerMillion: 1.75,
+      outputPerMillion: 14.0,
+    };
+  }
+  if (/gpt[-_.]5(?:[-_.][0-9])?[-_.]nano/.test(id)) {
+    return {
+      contextWindow: 400_000,
+      inputPerMillion: 0.05,
+      cacheReadPerMillion: 0.005,
+      cacheWritePerMillion: 0.05,
+      outputPerMillion: 0.4,
+    };
+  }
+  if (/(?:^|[/:_-])o4[-_.]mini(?:$|[-_.])/.test(id)) {
+    return {
+      contextWindow: 200_000,
+      inputPerMillion: 1.1,
+      cacheReadPerMillion: 0.275,
+      cacheWritePerMillion: 1.1,
+      outputPerMillion: 4.4,
+    };
+  }
+  if (/(?:^|[/:_-])o3(?:$|[-_.])/.test(id)) {
+    return {
+      contextWindow: 200_000,
+      inputPerMillion: 2.0,
+      cacheReadPerMillion: 0.5,
+      cacheWritePerMillion: 2.0,
+      outputPerMillion: 8.0,
+    };
+  }
   if (id.includes("gpt-5") || id.includes("codex") || provider === "codex") {
     return {
       contextWindow: id.includes("mini") ? 400_000 : 272_000,
@@ -112,6 +241,76 @@ export function resolveModelSpec(provider: string, modelId: string | null): Mode
       cacheReadPerMillion: id.includes("mini") ? 0.05 : 0.2,
       cacheWritePerMillion: id.includes("mini") ? 0.5 : 2.0,
       outputPerMillion: id.includes("mini") ? 4.0 : 12.0,
+    };
+  }
+
+  // DeepSeek / Qwen / GLM / Kimi / MiniMax / Grok / Llama
+  if (id.includes("deepseek")) {
+    const isR1 = id.includes("r1") || id.includes("reasoner");
+    return {
+      contextWindow: 128_000,
+      inputPerMillion: isR1 ? 0.55 : 0.28,
+      cacheReadPerMillion: isR1 ? 0.14 : 0.028,
+      cacheWritePerMillion: isR1 ? 0.55 : 0.28,
+      outputPerMillion: isR1 ? 2.19 : 0.42,
+    };
+  }
+  if (id.includes("qwen")) {
+    const isQwen3 = /qwen[-_.]?3/.test(id);
+    return {
+      contextWindow: isQwen3 ? 262_144 : 131_072,
+      inputPerMillion: 0.4,
+      cacheReadPerMillion: 0.08,
+      cacheWritePerMillion: 0.4,
+      outputPerMillion: 1.6,
+    };
+  }
+  if (id.includes("glm")) {
+    const isNewGlm = /glm[-_.]?(?:4[-_.][6789]|5)/.test(id);
+    return {
+      contextWindow: isNewGlm ? 200_000 : 128_000,
+      inputPerMillion: 0.6,
+      cacheReadPerMillion: 0.11,
+      cacheWritePerMillion: 0.6,
+      outputPerMillion: 2.2,
+    };
+  }
+  if (id.includes("kimi") || id.includes("moonshot")) {
+    return {
+      contextWindow: 256_000,
+      inputPerMillion: 0.6,
+      cacheReadPerMillion: 0.15,
+      cacheWritePerMillion: 0.6,
+      outputPerMillion: 2.5,
+    };
+  }
+  if (id.includes("minimax")) {
+    return {
+      contextWindow: 204_800,
+      inputPerMillion: 0.3,
+      cacheReadPerMillion: 0.03,
+      cacheWritePerMillion: 0.3,
+      outputPerMillion: 1.2,
+    };
+  }
+  if (id.includes("grok")) {
+    const isFast = id.includes("fast") || id.includes("mini");
+    return {
+      contextWindow: 256_000,
+      inputPerMillion: isFast ? 0.2 : 3.0,
+      cacheReadPerMillion: isFast ? 0.05 : 0.75,
+      cacheWritePerMillion: isFast ? 0.2 : 3.0,
+      outputPerMillion: isFast ? 1.5 : 15.0,
+    };
+  }
+  if (id.includes("llama")) {
+    const isLlama4 = /llama[-_.]?4/.test(id);
+    return {
+      contextWindow: isLlama4 ? 1_000_000 : 128_000,
+      inputPerMillion: 0.2,
+      cacheReadPerMillion: 0.05,
+      cacheWritePerMillion: 0.2,
+      outputPerMillion: 0.6,
     };
   }
 
@@ -184,15 +383,17 @@ export function formatModelLabel(
     embeddedEffort = EFFORT_LABELS[(effortSuffix[2] ?? "").toLowerCase()] ?? effortSuffix[2] ?? null;
   }
 
-  // Pretty-print common IDs
+  // Pretty-print common IDs (normalize dashed major-minor versions before splitting hyphens)
   const pretty = base
+    .replace(/-(\d{1,2})-(\d{1,2})(?=-|$)/, "-$1.$2")
     .replace(/^claude-/, "Claude ")
     .replace(/^gemini-/, "Gemini ")
     .replace(/^gpt-/, "GPT-")
-    .replace(/-(\d+)-(\d+)$/, " $1.$2")
     .replace(/-/g, " ")
     .replace(/\b([a-z])/g, (m) => m.toUpperCase())
     .replace(/\bGpt\b/g, "GPT")
+    .replace(/\bGlm\b/g, "GLM")
+    .replace(/\b(\d+)m\b/gi, "$1M")
     .replace(/\s+/g, " ")
     .trim();
 

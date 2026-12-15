@@ -4,7 +4,14 @@ import {
   type PluginThemeContribution,
 } from "@getpaseo/plugin";
 import { z } from "zod";
-import { HEX_COLOR_RE, isValidHex, normalizeHexInput } from "./color-math";
+import {
+  HEX_COLOR_RE,
+  isValidHex,
+  mixHex,
+  normalizeHexInput,
+  pickOnAccent,
+  withAlpha,
+} from "./color-math";
 import { CURATED_PRESETS, type ThemePalette } from "./presets";
 import { MAX_BALANCED_TABLE_COLS, TS_TABLE_LAYOUT_ATTR } from "./table-balance";
 
@@ -271,6 +278,122 @@ const USER_MESSAGE_BUBBLE_SEL =
  * subtle bubble gradients, harmonized status & selection colors) keyed by catalog theme ID.
  */
 export const THEME_MATERIAL_MAP: Readonly<Record<string, ThemeMaterialSpec>> = {
+  [themeCatalogId("preset-ivory")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#187a52",
+    statusWarning: "#a16207",
+    statusDanger: "#b8382c",
+    popShadow:
+      "0 10px 26px rgba(24, 22, 18, 0.11), 0 1px 3px rgba(24, 22, 18, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.88)",
+    popShadowSm: "0 6px 18px rgba(24, 22, 18, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.86)",
+    panelShadow: "0 1px 3px rgba(24, 22, 18, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.88)",
+    composerBg: "#ffffff",
+    composerBorder: "#dddcd5",
+    composerFocusBorder: "#b8b6ad",
+    composerShadow:
+      "0 3px 12px rgba(24, 22, 18, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.94)",
+    bubbleBg: "linear-gradient(150deg, #f3f2ed 0%, #eae9e2 100%)",
+    bubbleBorder: "#deddd6",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.85)",
+    selectionBg: "rgba(31, 31, 30, 0.14)",
+    selectionFg: "#171717",
+  },
+  [themeCatalogId("preset-codex-light")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#137a4e",
+    statusWarning: "#a16207",
+    statusDanger: "#c0352b",
+    popShadow:
+      "0 10px 26px rgba(13, 13, 13, 0.11), 0 1px 3px rgba(13, 13, 13, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
+    popShadowSm: "0 6px 18px rgba(13, 13, 13, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+    panelShadow: "0 1px 3px rgba(13, 13, 13, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
+    composerBg: "#ffffff",
+    composerBorder: "#e4e4e7",
+    composerFocusBorder: "#7ab0fb",
+    composerShadow:
+      "0 3px 12px rgba(13, 13, 13, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.96)",
+    bubbleBg: "linear-gradient(150deg, #f4f7fd 0%, #eaf1fc 100%)",
+    bubbleBorder: "#d7e4fa",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+    selectionBg: "rgba(2, 133, 255, 0.16)",
+    selectionFg: "#0d0d0d",
+  },
+  [themeCatalogId("preset-claude-light")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#2d7a4f",
+    statusWarning: "#b45f12",
+    statusDanger: "#b83b2f",
+    popShadow:
+      "0 10px 26px rgba(42, 34, 24, 0.12), 0 1px 3px rgba(42, 34, 24, 0.055), inset 0 1px 0 rgba(255, 253, 249, 0.9)",
+    popShadowSm: "0 6px 18px rgba(42, 34, 24, 0.09), inset 0 1px 0 rgba(255, 253, 249, 0.88)",
+    panelShadow: "0 1px 3px rgba(42, 34, 24, 0.06), inset 0 1px 0 rgba(255, 253, 249, 0.9)",
+    composerBg: "#ffffff",
+    composerBorder: "#e5e2d9",
+    composerFocusBorder: "#de9578",
+    composerShadow:
+      "0 3px 12px rgba(42, 34, 24, 0.055), inset 0 1px 0 rgba(255, 253, 249, 0.94)",
+    bubbleBg: "linear-gradient(150deg, #f7f3eb 0%, #efe9dc 100%)",
+    bubbleBorder: "#e3dbcc",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 253, 249, 0.86)",
+    selectionBg: "rgba(201, 100, 66, 0.18)",
+    selectionFg: "#141413",
+  },
+  [themeCatalogId("preset-ivory-ink")]: {
+    rootClass: "pluginLight",
+    statusSuccess: "#187a52",
+    statusWarning: "#a16207",
+    statusDanger: "#b8382c",
+    popShadow:
+      "0 10px 26px rgba(20, 18, 15, 0.12), 0 1px 3px rgba(20, 18, 15, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+    popShadowSm: "0 6px 18px rgba(20, 18, 15, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.88)",
+    panelShadow: "0 1px 3px rgba(20, 18, 15, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+    composerBg: "#ffffff",
+    composerBorder: "#d8d6ce",
+    composerFocusBorder: "#9e9c94",
+    composerShadow:
+      "0 3px 12px rgba(20, 18, 15, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.94)",
+    bubbleBg: "linear-gradient(150deg, #f1f0ea 0%, #e7e5dd 100%)",
+    bubbleBorder: "#dad8cf",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.86)",
+    selectionBg: "rgba(17, 17, 17, 0.14)",
+    selectionFg: "#111111",
+  },
+  [themeCatalogId("preset-codex-dark")]: {
+    rootClass: "pluginDark",
+    statusSuccess: "#30b878",
+    statusWarning: "#e6a83a",
+    statusDanger: "#e86f68",
+    popShadow: "0 12px 30px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08)",
+    popShadowSm: "0 6px 18px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.07)",
+    panelShadow: "0 2px 6px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+    composerBg: "#212121",
+    composerBorder: "#343434",
+    composerFocusBorder: "rgba(51, 156, 255, 0.46)",
+    composerShadow: "0 4px 14px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.07)",
+    bubbleBg: "linear-gradient(150deg, #272b33 0%, #1f2228 100%)",
+    bubbleBorder: "rgba(255, 255, 255, 0.12)",
+    bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.08)",
+    selectionBg: "rgba(51, 156, 255, 0.24)",
+    selectionFg: "#f5f5f5",
+  },
+  [themeCatalogId("preset-claude-dark")]: {
+    rootClass: "pluginDark",
+    statusSuccess: "#6eb67e",
+    statusWarning: "#e2a954",
+    statusDanger: "#e0766c",
+    popShadow: "0 12px 30px rgba(10, 9, 7, 0.54), inset 0 1px 0 rgba(250, 245, 236, 0.08)",
+    popShadowSm: "0 6px 18px rgba(10, 9, 7, 0.42), inset 0 1px 0 rgba(250, 245, 236, 0.07)",
+    panelShadow: "0 2px 6px rgba(10, 9, 7, 0.36), inset 0 1px 0 rgba(250, 245, 236, 0.06)",
+    composerBg: "#302f2b",
+    composerBorder: "#44423c",
+    composerFocusBorder: "rgba(217, 119, 87, 0.5)",
+    composerShadow: "0 4px 14px rgba(10, 9, 7, 0.3), inset 0 1px 0 rgba(250, 245, 236, 0.07)",
+    bubbleBg: "linear-gradient(150deg, #39352f 0%, #2f2c27 100%)",
+    bubbleBorder: "rgba(217, 119, 87, 0.22)",
+    bubbleShadow: "inset 0 1px 0 rgba(250, 245, 236, 0.08)",
+    selectionBg: "rgba(217, 119, 87, 0.26)",
+    selectionFg: "#f6f2ea",
+  },
   [themeCatalogId("preset-porcelain-sky")]: {
     rootClass: "pluginLight",
     statusSuccess: "#077a57",
@@ -512,11 +635,63 @@ export const THEME_MATERIAL_MAP: Readonly<Record<string, ThemeMaterialSpec>> = {
   },
 };
 
-function buildThemeMaterialCss(spec: ThemeMaterialSpec): string {
+function deriveThemeMaterialSpec(theme: ThemeLike): ThemeMaterialSpec {
+  const c = theme.colors;
+  const isLight = theme.appearance === "light";
+  const accent = isValidHex(c.accent) ? c.accent : c.foreground;
+  if (isLight) {
+    const bubbleTop = mixHex(c.raised, accent, 0.06);
+    const bubbleBottom = mixHex(c.control, accent, 0.1);
+    return {
+      rootClass: "pluginLight",
+      statusSuccess: "#187a52",
+      statusWarning: "#a16207",
+      statusDanger: "#c0392b",
+      popShadow: `0 10px 26px ${withAlpha(c.foreground, 0.11)}, 0 1px 3px ${withAlpha(c.foreground, 0.05)}, inset 0 1px 0 rgba(255, 255, 255, 0.9)`,
+      popShadowSm: `0 6px 18px ${withAlpha(c.foreground, 0.09)}, inset 0 1px 0 rgba(255, 255, 255, 0.88)`,
+      panelShadow: `0 1px 3px ${withAlpha(c.foreground, 0.06)}, inset 0 1px 0 rgba(255, 255, 255, 0.9)`,
+      composerBg: c.raised,
+      composerBorder: c.border,
+      composerFocusBorder: mixHex(c.border, accent, 0.48),
+      composerShadow: `0 3px 12px ${withAlpha(c.foreground, 0.055)}, inset 0 1px 0 rgba(255, 255, 255, 0.94)`,
+      bubbleBg: `linear-gradient(150deg, ${bubbleTop} 0%, ${bubbleBottom} 100%)`,
+      bubbleBorder: mixHex(c.border, accent, 0.22),
+      bubbleShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.86)",
+      selectionBg: withAlpha(accent, 0.18),
+      selectionFg: c.foreground,
+    };
+  }
+  const bubbleTop = mixHex(c.control, accent, 0.1);
+  const bubbleBottom = mixHex(c.raised, accent, 0.06);
+  return {
+    rootClass: "pluginDark",
+    statusSuccess: "#35c264",
+    statusWarning: "#e5ad3c",
+    statusDanger: "#e4716a",
+    popShadow: `0 12px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 ${withAlpha(c.foreground, 0.09)}`,
+    popShadowSm: `0 6px 18px rgba(0, 0, 0, 0.38), inset 0 1px 0 ${withAlpha(c.foreground, 0.08)}`,
+    panelShadow: `0 2px 6px rgba(0, 0, 0, 0.34), inset 0 1px 0 ${withAlpha(c.foreground, 0.07)}`,
+    composerBg: c.raised,
+    composerBorder: c.border,
+    composerFocusBorder: withAlpha(accent, 0.48),
+    composerShadow: `0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 ${withAlpha(c.foreground, 0.08)}`,
+    bubbleBg: `linear-gradient(150deg, ${bubbleTop} 0%, ${bubbleBottom} 100%)`,
+    bubbleBorder: withAlpha(accent, 0.24),
+    bubbleShadow: `inset 0 1px 0 ${withAlpha(c.foreground, 0.1)}`,
+    selectionBg: withAlpha(accent, 0.25),
+    selectionFg: c.foreground,
+  };
+}
+
+function buildThemeMaterialCss(
+  spec: ThemeMaterialSpec,
+  activeTheme: ThemeLike | null,
+  includeSurfaceMaterial: boolean,
+): string {
   const root = `:root.${spec.rootClass}`;
-  const shadowVar = spec.rootClass === "pluginLight" ? "--ts-pop-shadow-light" : "--ts-pop-shadow";
-  const shadowSmVar =
-    spec.rootClass === "pluginLight" ? "--ts-pop-shadow-sm-light" : "--ts-pop-shadow-sm";
+  const isLight = spec.rootClass === "pluginLight";
+  const shadowVar = isLight ? "--ts-pop-shadow-light" : "--ts-pop-shadow";
+  const shadowSmVar = isLight ? "--ts-pop-shadow-sm-light" : "--ts-pop-shadow-sm";
   const composerRadiusLine = spec.composerRadius
     ? `\n  border-radius: ${spec.composerRadius} !important;`
     : "";
@@ -524,13 +699,63 @@ function buildThemeMaterialCss(spec: ThemeMaterialSpec): string {
     ? `\n  border-radius: ${spec.bubbleRadius} !important;`
     : "";
 
-  return `${root} {
-  --colors-status-success: ${spec.statusSuccess} !important;
-  --colors-status-warning: ${spec.statusWarning} !important;
-  --colors-status-danger: ${spec.statusDanger} !important;
-  ${shadowVar}: ${spec.popShadow};
-  ${shadowSmVar}: ${spec.popShadowSm};
-}
+  const tintAlpha = isLight ? 0.12 : 0.16;
+  const palette = activeTheme?.colors;
+  const accentHex = palette && isValidHex(palette.accent) ? palette.accent : "";
+  const borderAccent =
+    palette && isValidHex(palette.border) && isValidHex(palette.foreground)
+      ? mixHex(palette.border, palette.foreground, isLight ? 0.13 : 0.16)
+      : "";
+  const borderFocus =
+    palette && isValidHex(palette.border)
+      ? mixHex(
+          palette.border,
+          accentHex || (isValidHex(palette.ring) ? palette.ring : palette.foreground),
+          isLight ? 0.44 : 0.5,
+        )
+      : "";
+  const accentFg =
+    palette && accentHex && isValidHex(palette.background) && isValidHex(palette.foreground)
+      ? pickOnAccent(accentHex, palette.background, palette.foreground)
+      : "";
+  const destructiveFg =
+    palette && isValidHex(palette.background) && isValidHex(palette.foreground)
+      ? pickOnAccent(spec.statusDanger, palette.background, palette.foreground)
+      : "#ffffff";
+  const runningDot = accentHex || (isLight ? "#268ae0" : "#5caaf6");
+
+  // Always complete Paseo 0.21.1's semantic color ladder on active plugin themes
+  // (hosts flatten borderAccent=border, hardcode destructive/status tints/dots, and set accentForeground=background).
+  const semanticLines = [
+    `  --colors-status-success: ${spec.statusSuccess} !important;`,
+    `  --colors-status-warning: ${spec.statusWarning} !important;`,
+    `  --colors-status-danger: ${spec.statusDanger} !important;`,
+    `  --colors-status-success-tint: ${withAlpha(spec.statusSuccess, tintAlpha)} !important;`,
+    `  --colors-status-warning-tint: ${withAlpha(spec.statusWarning, tintAlpha)} !important;`,
+    `  --colors-status-danger-tint: ${withAlpha(spec.statusDanger, tintAlpha)} !important;`,
+    `  --colors-status-dot-success: ${spec.statusSuccess} !important;`,
+    `  --colors-status-dot-warning: ${spec.statusWarning} !important;`,
+    `  --colors-status-dot-danger: ${spec.statusDanger} !important;`,
+    `  --colors-status-dot-running: ${runningDot} !important;`,
+    `  --colors-destructive: ${spec.statusDanger} !important;`,
+    `  --colors-destructive-foreground: ${destructiveFg} !important;`,
+    `  --colors-diff-addition: ${spec.statusSuccess} !important;`,
+    `  --colors-diff-deletion: ${spec.statusDanger} !important;`,
+    ...(borderAccent ? [`  --colors-border-accent: ${borderAccent} !important;`] : []),
+    ...(borderFocus ? [`  --colors-border-focus: ${borderFocus} !important;`] : []),
+    ...(accentFg ? [`  --colors-accent-foreground: ${accentFg} !important;`] : []),
+    ...(includeSurfaceMaterial
+      ? [`  ${shadowVar}: ${spec.popShadow};`, `  ${shadowSmVar}: ${spec.popShadowSm};`]
+      : []),
+  ];
+
+  const baseBlock = `${root} {\n${semanticLines.join("\n")}\n}\n${root} ::selection {\n  background-color: ${spec.selectionBg};\n  color: ${spec.selectionFg};\n}`;
+
+  if (!includeSurfaceMaterial) {
+    return baseBlock;
+  }
+
+  return `${baseBlock}
 ${root}[data-ts-window="floating"] [data-ts-win="panel"] {
   box-shadow: ${spec.panelShadow};
 }
@@ -551,10 +776,6 @@ ${root} ${USER_MESSAGE_BUBBLE_SEL} {
   background-image: ${spec.bubbleBg};
   border: 1px solid ${spec.bubbleBorder} !important;
   box-shadow: ${spec.bubbleShadow};${bubbleRadiusLine}
-}
-${root} ::selection {
-  background-color: ${spec.selectionBg};
-  color: ${spec.selectionFg};
 }`;
 }
 
@@ -563,19 +784,40 @@ export function buildStudioPolishCssSlices(
   polish: PolishOptions,
   activeThemeHasSidebar: boolean,
   activePluginThemeId: string | null = null,
+  activeTheme: ThemeLike | null = null,
 ): StudioPolishCssSlices {
   const explorerBg =
     polish.syncExplorerSidebarBg && activeThemeHasSidebar
       ? '[data-testid="workspace-explorer-sidebar"] [data-testid="workspace-tabs-row"] { background-color: var(--colors-surface-sidebar) !important; }'
       : "";
 
-  const materialSpec =
-    polish.uiSurfaceSkin && activePluginThemeId ? THEME_MATERIAL_MAP[activePluginThemeId] : undefined;
-  const themeMaterial = materialSpec ? buildThemeMaterialCss(materialSpec) : "";
+  const materialSpec = activePluginThemeId
+    ? (THEME_MATERIAL_MAP[activePluginThemeId] ??
+      (activeTheme ? deriveThemeMaterialSpec(activeTheme) : undefined))
+    : undefined;
+  const themeMaterial = materialSpec
+    ? buildThemeMaterialCss(materialSpec, activeTheme, polish.uiSurfaceSkin)
+    : "";
+
+  const lightPalette =
+    activeTheme && activeTheme.appearance === "light" ? activeTheme.colors : null;
+  const strongPluginFg =
+    lightPalette && isValidHex(lightPalette.foreground)
+      ? mixHex(lightPalette.foreground, "#000000", 0.78)
+      : "#000000";
+  const strongPluginMuted =
+    lightPalette && isValidHex(lightPalette.mutedForeground)
+      ? mixHex(lightPalette.mutedForeground, "#000000", 0.56)
+      : "#18181b";
+  const strongPluginExtraMuted =
+    lightPalette && isValidHex(lightPalette.foregroundExtraMuted)
+      ? mixHex(lightPalette.foregroundExtraMuted, "#000000", 0.44)
+      : lightPalette && isValidHex(lightPalette.mutedForeground)
+        ? mixHex(lightPalette.mutedForeground, "#000000", 0.34)
+        : "#3f3f46";
 
   const strongLightInk = polish.strongLightInk
-    ? `:root.light,
-:root.pluginLight {
+    ? `:root.light {
   --colors-foreground: #000000 !important;
   --colors-popover-foreground: #000000 !important;
   --colors-primary: #000000 !important;
@@ -584,6 +826,22 @@ export function buildStudioPolishCssSlices(
   --colors-foreground-extra-muted: #3f3f46 !important;
   --colors-foreground-sidebar-hover: #000000 !important;
   --colors-foreground-sidebar-selected: #000000 !important;
+}
+:root.pluginLight {
+  --colors-foreground: ${strongPluginFg} !important;
+  --colors-popover-foreground: ${strongPluginFg} !important;
+  --colors-primary: ${strongPluginFg} !important;
+  --colors-foreground-muted: ${strongPluginMuted} !important;
+  --colors-muted-foreground: ${strongPluginMuted} !important;
+  --colors-foreground-extra-muted: ${strongPluginExtraMuted} !important;
+  --colors-foreground-sidebar-hover: ${strongPluginFg} !important;
+  --colors-foreground-sidebar-selected: ${strongPluginFg} !important;
+}
+:root:is(.light, .pluginLight) [data-cindy-sidebar="1"] :is([data-cindy-ink="folder"], [data-cindy-ink="primary"]) {
+  color: var(--colors-foreground) !important;
+}
+:root:is(.light, .pluginLight) [data-cindy-sidebar="1"] [data-cindy-ink="muted"] {
+  color: var(--colors-foreground-muted) !important;
 }
 @media (prefers-color-scheme: light) {
   :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkNikus):not(.darkPureBlack):not(.pluginDark) {
@@ -595,6 +853,12 @@ export function buildStudioPolishCssSlices(
     --colors-foreground-extra-muted: #3f3f46 !important;
     --colors-foreground-sidebar-hover: #000000 !important;
     --colors-foreground-sidebar-selected: #000000 !important;
+  }
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkNikus):not(.darkPureBlack):not(.pluginDark) [data-cindy-sidebar="1"] :is([data-cindy-ink="folder"], [data-cindy-ink="primary"]) {
+    color: var(--colors-foreground) !important;
+  }
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkNikus):not(.darkPureBlack):not(.pluginDark) [data-cindy-sidebar="1"] [data-cindy-ink="muted"] {
+    color: var(--colors-foreground-muted) !important;
   }
 }`
     : "";
@@ -609,7 +873,9 @@ export function buildStudioPolishCssSlices(
     ? `[data-ts-win="left"] [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
 [data-testid="sidebar-nav-scroll"] [dir],
 [data-testid="sidebar-pinned-section"] [dir],
-[data-testid="sidebar-archived-group"] [dir],
+[data-cindy-sidebar="1"] [data-cindy-ink="folder"],
+[data-cindy-sidebar="1"] [data-cindy-ink="primary"],
+[data-cindy-sidebar="1"] [data-cindy-ink="muted"],
 [data-testid="sidebar-status-list-scroll"] [dir],
 [data-testid="sidebar-project-workspace-list-scroll"] [dir],
 [data-testid="sidebar-footer"] [dir],
@@ -625,6 +891,27 @@ export function buildStudioPolishCssSlices(
 [data-testid="workspace-header-title"],
 [data-testid="workspace-header-subtitle"],
 [data-testid="composer-dock-header"] [dir],
+[data-testid="new-workspace-header"] [dir],
+[data-testid="new-workspace-header"] ~ div [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
+[data-testid="new-workspace-project-picker-trigger"] [dir],
+[data-testid="workspace-create-isolation-trigger"] [dir],
+[data-testid="new-workspace-worktree-picker-trigger"] [dir],
+[data-testid="new-workspace-ref-picker-trigger"] [dir],
+[data-testid="new-workspace-launch-trigger"] [dir],
+[data-testid="new-workspace-import-session"] [dir],
+[data-testid="host-picker-trigger"] [dir],
+[data-testid="sidebar-usage"] [dir],
+[data-testid="usage-modal"] [dir],
+[data-testid="background-work-panel"] [dir],
+[data-testid="agent-heartbeats-panel"] [dir],
+[data-testid="subagents-track-header-panel"] [dir],
+[data-testid="agent-task-list-header-panel"] [dir],
+[data-testid="sidebar-empty-add-project"] [dir],
+[data-testid="sidebar-empty-import-session"] [dir],
+[data-testid="sidebar-filter-empty-state"] [dir],
+[data-testid="sidebar-project-empty-state"] [dir],
+[data-cindy-sidebar="1"] [data-cindy-ink="primary"],
+[data-cindy-sidebar="1"] [data-cindy-ink="muted"],
 [data-ts-win="header"] [dir],
 [data-testid="settings-detail-pane"] [data-ts-set="card"] [dir],
 [data-testid="settings-detail-pane"]:not([data-ts-has-preserve]) [dir],
@@ -633,7 +920,7 @@ export function buildStudioPolishCssSlices(
 [data-ts-part="composer-pill"] [dir],
 [role="tooltip"] [dir],
 [data-ts-surface] [dir],
-[data-menu-surface="true"] [dir],
+[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not(:has([data-cindy-model-popover="1"], [data-ts-ignore], [data-pfd-ignore], [data-ptb-root])) [dir],
 #pfd-context-menu,
 #pfd-selection-toolbar,
 #pfd-translate-popover,
@@ -648,6 +935,9 @@ export function buildStudioPolishCssSlices(
 [data-testid="app-toast-message"],
 [data-testid="app-toast-message"] [dir],
 [data-testid="workspace-archived-toast"] [dir],
+[data-testid="workspace-archived-name"],
+[data-testid="workspace-archived-time"],
+[data-testid="workspace-archived-branch"] [dir],
 [data-testid="workspace-selection-toast"] [dir],
 [data-testid="schedules-list"] [dir],
 [data-testid="schedules-table"] [dir],
@@ -663,7 +953,9 @@ export function buildStudioPolishCssSlices(
 [data-ts-win="left"] [dir]:not([data-ts-ignore]):not([data-ts-ignore] *),
 [data-testid="sidebar-nav-scroll"] [dir],
 [data-testid="sidebar-pinned-section"] [dir],
-[data-testid="sidebar-archived-group"] [dir],
+[data-cindy-sidebar="1"] [data-cindy-ink="folder"],
+[data-cindy-sidebar="1"] [data-cindy-ink="primary"],
+[data-cindy-sidebar="1"] [data-cindy-ink="muted"],
 [data-testid="sidebar-status-list-scroll"] [dir],
 [data-testid="sidebar-project-workspace-list-scroll"] [dir],
 [data-testid="sidebar-footer"] [dir],
@@ -672,12 +964,13 @@ export function buildStudioPolishCssSlices(
 [data-ts-win="header"] [dir],
 [role="tooltip"] [dir],
 [data-ts-surface] [dir],
-[data-menu-surface="true"] [dir] {
+[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not(:has([data-cindy-model-popover="1"], [data-ts-ignore], [data-pfd-ignore], [data-ptb-root])) [dir] {
   opacity: 1 !important;
 }
 [data-testid^="sidebar-project-row-"] [dir],
 [data-testid="sidebar-pinned-section-header"] [dir],
-[data-testid="sidebar-archived-section-header"] [dir],
+[data-testid="workspace-archived-name"],
+[data-cindy-sidebar="1"] [data-cindy-ink="folder"],
 [data-testid^="sidebar-status-group-"]:not([data-testid^="sidebar-status-group-rows-"]):not([data-testid^="sidebar-status-group-show-more-"]) [dir],
 [data-ts-win="ws-label"],
 [data-ts-win="ws-label"] [dir],
@@ -739,9 +1032,20 @@ ${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] > tr:first-child > :is(th, td):nth-ch
   // min-content of short words (e.g. "Paseo" -> "Pas/eo") in narrow auto-layout table columns,
   // and enforce content-weighted fixed column widths when balanced by client/web.ts.
   const tableWrapGuard = `${TABLE_MD} table :is(th, td),
-${TABLE_MD} table :is(th, td) :is(a, strong, b, em, i, code, span, p):not([data-pfd-chip]):not([data-pfd-chip] *) {
+${TABLE_MD} table :is(th, td) :is(a, strong, b, em, i, code, span, p):not([data-pfd-chip]):not([data-pfd-chip] *):not(.katex):not(.katex *) {
   word-break: normal !important;
   overflow-wrap: break-word !important;
+}
+${TABLE_MD} table :is(th, td) .katex,
+${TABLE_MD} table :is(th, td) .katex * {
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+}
+${TABLE_MD} table :is(th, td) .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
 }
 ${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}="balanced"] {
   table-layout: fixed !important;

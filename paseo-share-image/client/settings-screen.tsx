@@ -1,3 +1,4 @@
+import { settingsRpc } from "@getpaseo/plugin";
 import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
 import {
   Loading,
@@ -15,6 +16,7 @@ import {
   BACKGROUND_PRESETS,
   type BackgroundPresetId,
   type CardTheme,
+  ShareImageSettingsSchema,
   type ShareImageSettingsValues,
   type ShareMode,
   shareImageSettings,
@@ -71,6 +73,45 @@ export function createSettingsScreen(store: ShareModalStore) {
       }
     }, [settings.saveError, toast]);
 
+    // Unmount-safe RPC drain: once unmounted, React never re-renders to deliver a fresh
+    // `settings.revision`, so read the latest server revision directly before writing.
+    const flushPendingViaRpc = useCallback(async (): Promise<void> => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      try {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const queued = pendingPatchRef.current;
+          if (Object.keys(queued).length === 0) break;
+          pendingPatchRef.current = {};
+          const rpc = settingsRpc(shareImageSettings.id);
+          const readRes = await store.client.rpc(rpc.read, {});
+          if (readRes.status !== "ready") break;
+          const parsedBase = ShareImageSettingsSchema.safeParse(readRes.values);
+          const baseValues: ShareImageSettingsValues = parsedBase.success
+            ? parsedBase.data
+            : store.getSettings();
+          const merged: ShareImageSettingsValues = { ...baseValues, ...queued };
+          const writeRes = await store.client.rpc(rpc.write, {
+            revision: readRes.revision,
+            values: merged,
+          });
+          if (writeRes.status === "saved") {
+            store.updateSettings(merged);
+            if (Object.keys(pendingPatchRef.current).length === 0) break;
+          } else if (writeRes.status === "conflict") {
+            // Re-queue any non-overridden fields and retry with the fresh revision.
+            pendingPatchRef.current = { ...queued, ...pendingPatchRef.current };
+          } else {
+            break;
+          }
+        }
+      } catch {
+        // Ignore transient RPC failures during teardown.
+      } finally {
+        inFlightRef.current = false;
+      }
+    }, [store]);
+
     const flushPendingSave = useCallback(async (): Promise<void> => {
       if (inFlightRef.current) return;
       const current = settingsRef.current;
@@ -97,17 +138,21 @@ export function createSettingsScreen(store: ShareModalStore) {
         }
       } finally {
         inFlightRef.current = false;
-        const latest = settingsRef.current;
-        if (
-          ok &&
-          latest.status === "ready" &&
-          latest.revision !== sentRevision &&
-          Object.keys(pendingPatchRef.current).length > 0
-        ) {
-          void flushPendingSave();
+        const hasPending = Object.keys(pendingPatchRef.current).length > 0;
+        if (hasPending) {
+          if (!mountedRef.current) {
+            // Component unmounted while this save was in flight: drain remaining patches
+            // directly via RPC with a freshly fetched revision so edits are never dropped.
+            void flushPendingViaRpc();
+          } else {
+            const latest = settingsRef.current;
+            if (ok && latest.status === "ready" && latest.revision !== sentRevision) {
+              void flushPendingSave();
+            }
+          }
         }
       }
-    }, [store]);
+    }, [flushPendingViaRpc, store]);
 
     // Drain any queued patches once React commits the incremented revision after a save.
     useEffect(() => {
@@ -162,11 +207,22 @@ export function createSettingsScreen(store: ShareModalStore) {
           const nextPath = pendingInputValueRef.current;
           pendingInputValueRef.current = null;
           if (nextPath !== null) {
-            enqueuePatch({ customChromePath: nextPath });
+            pendingPatchRef.current = { ...pendingPatchRef.current, customChromePath: nextPath };
+            const current = settingsRef.current;
+            const base =
+              localValuesRef.current ??
+              (current.status === "ready" ? current.values : store.getSettings());
+            store.updateSettings({ ...base, customChromePath: nextPath });
           }
         }
+        // If no save is in flight right now, drain any queued/debounced patches immediately via RPC
+        // (avoids relying on a React re-render after unmount). If a save IS in flight, its finally
+        // block sees `!mountedRef.current` and chains `flushPendingViaRpc()` automatically.
+        if (!inFlightRef.current && Object.keys(pendingPatchRef.current).length > 0) {
+          void flushPendingViaRpc();
+        }
       };
-    }, [enqueuePatch]);
+    }, [flushPendingViaRpc, store]);
 
     if (settings.status === "loading") {
       return <Loading />;

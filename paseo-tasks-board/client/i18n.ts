@@ -40,6 +40,8 @@ export interface BoardStrings {
   actionOpen: string;
   actionStop: string;
   actionConfirmStop: string;
+  actionStopBgWork: string;
+  actionConfirmStopBgWork: string;
   actionMarkRead: string;
   actionMarkUnread: string;
   actionArchive: string;
@@ -60,13 +62,20 @@ export interface BoardStrings {
   badgeSubtasksCount: (n: number) => string;
   badgeBgWork: (n: number) => string;
   badgeWaitingBg: (n: number) => string;
+  badgeHeartbeat: (n: number) => string;
   badgeError: string;
   badgePermission: string;
+  badgeArchiving: string;
+  statusInitializing: string;
+  statusClosed: string;
+  detailsTabOverview: string;
+  detailsTabLiveChat: string;
   detailsOverviewTitle: string;
   detailsOverviewHint: string;
   detailsByProject: string;
   detailsByProvider: string;
   detailsShortcutsTitle: string;
+  detailsShortcutOpenBoard: string;
   detailsShortcutList: ReadonlyArray<readonly [string, string]>;
   detailsProperties: string;
   detailsProject: string;
@@ -92,11 +101,19 @@ export interface BoardStrings {
   detailsChildTasks: string;
   detailsLoading: string;
   detailsNoMessages: string;
+  detailsLoadFailed: (err: string) => string;
+  actionRetry: string;
   toastCopied: (label: string) => string;
   toastStopped: string;
   toastStopFailed: (err: string) => string;
+  toastBgWorkStopped: (count: number) => string;
+  toastBgWorkStopFailed: (err: string) => string;
   toastArchived: string;
   toastUnarchived: string;
+  confirmArchiveRunningTitle: string;
+  confirmArchiveRunningDesc: (title: string) => string;
+  confirmArchiveBtn: string;
+  cancelBtn: string;
   toastActionFailed: (err: string) => string;
   toastPermissionSent: string;
   toastMarkedRead: string;
@@ -184,6 +201,8 @@ const ZH: BoardStrings = {
   actionOpen: "打开",
   actionStop: "停止",
   actionConfirmStop: "确认停止?",
+  actionStopBgWork: "停止后台",
+  actionConfirmStopBgWork: "确认停后台?",
   actionMarkRead: "已读",
   actionMarkUnread: "标为未读",
   actionArchive: "归档",
@@ -204,15 +223,21 @@ const ZH: BoardStrings = {
   badgeSubtasksCount: (n) => `${n} 个子任务`,
   badgeBgWork: (n) => `后台 ${n}`,
   badgeWaitingBg: (n) => `等待后台 · ${n}`,
+  badgeHeartbeat: (n) => `心跳 ${n}`,
   badgeError: "出错",
   badgePermission: "等待确认",
+  badgeArchiving: "归档中…",
+  statusInitializing: "初始化中",
+  statusClosed: "已关闭",
+  detailsTabOverview: "概览",
+  detailsTabLiveChat: "实时对话",
   detailsOverviewTitle: "看板概览",
   detailsOverviewHint: "单击任意卡片查看详情，双击或按 Enter 直接进入对话",
   detailsByProject: "按项目筛选",
   detailsByProvider: "按提供方筛选",
   detailsShortcutsTitle: "快捷键",
+  detailsShortcutOpenBoard: "打开任务看板",
   detailsShortcutList: [
-    ["⌘⇧Y", "打开任务看板"],
     ["1 / 2 / 3", "极速审批（允许一次 / 始终 / 拒绝）"],
     ["D / ⌫", "快速拒绝当前待审批"],
     ["J / K / ↑ / ↓", "上下移动卡片"],
@@ -247,11 +272,20 @@ const ZH: BoardStrings = {
   detailsChildTasks: "子任务",
   detailsLoading: "正在读取对话摘要…",
   detailsNoMessages: "暂无对话内容",
+  detailsLoadFailed: (err) => `读取对话摘要失败：${err}`,
+  actionRetry: "重试",
   toastCopied: (label) => `已复制：${label}`,
   toastStopped: "已发送停止指令",
   toastStopFailed: (err) => `停止失败：${err}`,
+  toastBgWorkStopped: (count) => `已停止 ${count} 项后台任务`,
+  toastBgWorkStopFailed: (err) => `停止后台失败：${err}`,
   toastArchived: "已归档任务",
   toastUnarchived: "已恢复归档任务",
+  confirmArchiveRunningTitle: "归档正在运行的任务？",
+  confirmArchiveRunningDesc: (title) =>
+    `「${title}」仍在运行。归档会立即停止该任务（撤销或恢复归档无法续接已停止的轮次）。`,
+  confirmArchiveBtn: "停止并归档",
+  cancelBtn: "取消",
   toastActionFailed: (err) => `操作失败：${err}`,
   toastPermissionSent: "已提交审批响应",
   toastMarkedRead: "已标记为已读",
@@ -327,7 +361,7 @@ const EN: BoardStrings = {
   window7d: "7d",
   windowAll: "All",
   lanes: {
-    waiting: "Waiting",
+    waiting: "Needs Input",
     running: "Running",
     review: "To Review",
     done: "Done",
@@ -338,6 +372,8 @@ const EN: BoardStrings = {
   actionOpen: "Open",
   actionStop: "Stop",
   actionConfirmStop: "Confirm Stop?",
+  actionStopBgWork: "Stop BG",
+  actionConfirmStopBgWork: "Stop BG?",
   actionMarkRead: "Read",
   actionMarkUnread: "Mark Unread",
   actionArchive: "Archive",
@@ -358,15 +394,21 @@ const EN: BoardStrings = {
   badgeSubtasksCount: (n) => `${n} subtask${n > 1 ? "s" : ""}`,
   badgeBgWork: (n) => `BG ${n}`,
   badgeWaitingBg: (n) => `Waiting · ${n}`,
+  badgeHeartbeat: (n) => `HB ${n}`,
   badgeError: "Error",
   badgePermission: "Needs Input",
+  badgeArchiving: "Archiving…",
+  statusInitializing: "Initializing",
+  statusClosed: "Closed",
+  detailsTabOverview: "Overview",
+  detailsTabLiveChat: "Live Chat",
   detailsOverviewTitle: "Board Overview",
   detailsOverviewHint: "Click any card to inspect; double-click or press Enter to open chat",
   detailsByProject: "Quick Filter by Project",
   detailsByProvider: "Quick Filter by Provider",
   detailsShortcutsTitle: "Keyboard Shortcuts",
+  detailsShortcutOpenBoard: "Open Tasks Board",
   detailsShortcutList: [
-    ["⌘⇧Y", "Open Tasks Board"],
     ["1 / 2 / 3", "Quick Approve (Once / Always / Deny)"],
     ["D / ⌫", "Quick Deny pending permission"],
     ["J / K / ↑ / ↓", "Move up / down"],
@@ -401,11 +443,20 @@ const EN: BoardStrings = {
   detailsChildTasks: "Subtasks",
   detailsLoading: "Loading conversation summary…",
   detailsNoMessages: "No messages yet",
+  detailsLoadFailed: (err) => `Failed to load summary: ${err}`,
+  actionRetry: "Retry",
   toastCopied: (label) => `Copied: ${label}`,
   toastStopped: "Stop requested",
   toastStopFailed: (err) => `Stop failed: ${err}`,
+  toastBgWorkStopped: (count) => `Stopped ${count} background ${count === 1 ? "task" : "tasks"}`,
+  toastBgWorkStopFailed: (err) => `Failed to stop background work: ${err}`,
   toastArchived: "Task archived",
   toastUnarchived: "Task restored",
+  confirmArchiveRunningTitle: "Archive running task?",
+  confirmArchiveRunningDesc: (title) =>
+    `"${title}" is still running. Archiving will stop it immediately (Undo or Restore cannot resume a stopped turn).`,
+  confirmArchiveBtn: "Stop & Archive",
+  cancelBtn: "Cancel",
   toastActionFailed: (err) => `Action failed: ${err}`,
   toastPermissionSent: "Permission response sent",
   toastMarkedRead: "Marked as read",
@@ -435,8 +486,8 @@ const EN: BoardStrings = {
   setPlacementFooter: "Sidebar Footer",
   setPlacementHidden: "Hidden (Cmd+K / shortcut only)",
   setSidebarCountsLabel: "Sidebar Live Count Badges",
-  setCountsAll: "All (Waiting · Running · To Review)",
-  setCountsInputOnly: "Waiting for input only",
+  setCountsAll: "All (Needs Input · Running · To Review)",
+  setCountsInputOnly: "Needs input only",
   setCountsNone: "Hidden",
   setShortcutLabel: "Open Tasks Board Shortcut",
   setShortcutHint: "Defaults to Mod+Shift+Y (Cmd+Shift+Y on macOS). Rebind or clear in Paseo Settings → Shortcuts.",

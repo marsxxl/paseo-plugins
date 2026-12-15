@@ -1,8 +1,12 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { RpcInput } from "@getpaseo/plugin";
+
+const execFileAsync = promisify(execFile);
 
 type PaseoApi = PluginHandlerContext["paseo"];
 import type {
@@ -43,10 +47,30 @@ interface PaseoAgentLookup {
   workspaceName: string;
   title: string;
   provider: string;
+  status: string;
+  archivedAt: string | null;
   cwd: string;
   updatedAt: string;
   primarySessionIds: ReadonlySet<string>;
   hasSecondarySessions: boolean;
+}
+
+const ANTIGRAVITY_PROVIDER_RE = /antigravity|\bagy\b|(?:^|[_/-])agy(?:$|[_/-])/i;
+
+function isAntigravityProvider(providerId: string | null | undefined): boolean {
+  const low = (providerId ?? "").trim();
+  return low.length > 0 && ANTIGRAVITY_PROVIDER_RE.test(low);
+}
+
+/**
+ * Antigravity Safety Guard (Rule #1): never wake idle/closed/archived Antigravity
+ * runtimes via `timeline.refetch()`. Disk transcripts remain fully searchable.
+ */
+function isIdleOrArchivedAntigravity(agent: Pick<PaseoAgentLookup, "provider" | "status" | "archivedAt">): boolean {
+  return (
+    isAntigravityProvider(agent.provider) &&
+    (agent.status !== "running" || agent.archivedAt !== null)
+  );
 }
 
 interface PaseoDirectoryIndex {
@@ -61,6 +85,48 @@ interface LiveTimelineCacheEntry {
   messages: IndexedMessage[];
   approxBytes: number;
   lastAccessed: number;
+}
+
+interface SqliteScopeCacheEntry {
+  maxSeqEnd: number;
+  activeCount: number;
+  messages: IndexedMessage[];
+  firstUserText: string | null;
+  approxBytes: number;
+  lastAccessed: number;
+}
+
+interface SqliteStatementLike {
+  all(...params: unknown[]): Array<Record<string, unknown>>;
+}
+
+interface SqliteDatabaseLike {
+  prepare(sql: string): SqliteStatementLike;
+  close(): void;
+}
+
+interface NodeSqliteModuleLike {
+  DatabaseSync: new (
+    path: string,
+    options?: { readOnly?: boolean; timeout?: number },
+  ) => SqliteDatabaseLike;
+}
+
+let cachedNodeSqliteModule: NodeSqliteModuleLike | null | undefined;
+
+async function loadNodeSqliteModule(): Promise<NodeSqliteModuleLike | null> {
+  if (cachedNodeSqliteModule !== undefined) {
+    return cachedNodeSqliteModule;
+  }
+  try {
+    const specifier = "node:sqlite";
+    const mod = (await import(specifier)) as unknown as Partial<NodeSqliteModuleLike>;
+    cachedNodeSqliteModule =
+      typeof mod?.DatabaseSync === "function" ? (mod as NodeSqliteModuleLike) : null;
+  } catch {
+    cachedNodeSqliteModule = null;
+  }
+  return cachedNodeSqliteModule;
 }
 
 interface DiscoveredFile {
@@ -87,6 +153,14 @@ const LIVE_TIMELINE_MAX_AGENTS = 18;
 const LIVE_TIMELINE_TTL_MS = 25_000;
 const MAX_LIVE_CACHE_ENTRIES = 80;
 const MAX_LIVE_CACHE_BYTES = 10 * 1024 * 1024;
+const SQLITE_MAX_SCOPES = 180;
+const SQLITE_CLI_MAX_SCOPES = 60;
+const SQLITE_MAX_ROWS_PER_SCOPE = 400;
+const SQLITE_MAX_TEXT_CHUNKS_PER_SCOPE = 12_000;
+const SQLITE_CLI_TIMEOUT_MS = 1_500;
+const SQLITE_CLI_MAX_BUFFER = 6 * 1024 * 1024;
+const MAX_SQLITE_CACHE_ENTRIES = 220;
+const MAX_SQLITE_CACHE_BYTES = 18 * 1024 * 1024;
 const DISCOVERY_TTL_MS = 12_000;
 const PARTIAL_DISCOVERY_TTL_MS = 4_000;
 const DISCOVERY_DEADLINE_MS = 1_800;
@@ -1211,6 +1285,7 @@ function parseAntigravityTranscript(raw: BoundedFileText, file: DiscoveredFile):
 
     const ts =
       asString(obj.timestamp) ??
+      asString(obj.created_at) ??
       asString(obj.createdAt) ??
       asString(obj.time) ??
       fallbackIso;
@@ -1220,11 +1295,24 @@ function parseAntigravityTranscript(raw: BoundedFileText, file: DiscoveredFile):
     const roleField = String(
       obj.role ?? obj.author ?? obj.sender ?? payload.role ?? payload.author ?? "",
     ).toLowerCase();
+    const sourceField = String(obj.source ?? payload.source ?? "").toLowerCase();
+
+    // Skip tool outputs, system prompts, and generic tool events from conversation search.
+    if (
+      sourceField === "tool" ||
+      sourceField === "system" ||
+      typeRaw === "system_message" ||
+      typeRaw === "generic"
+    ) {
+      return;
+    }
 
     let role: "user" | "assistant" | null = null;
     if (
       roleField === "user" ||
+      sourceField === "user" ||
       typeRaw === "user" ||
+      typeRaw === "user_input" ||
       typeRaw === "user_message" ||
       typeRaw === "user_request"
     ) {
@@ -1232,10 +1320,13 @@ function parseAntigravityTranscript(raw: BoundedFileText, file: DiscoveredFile):
     } else if (
       roleField === "assistant" ||
       roleField === "model" ||
+      sourceField === "model" ||
+      sourceField === "assistant" ||
       typeRaw === "assistant" ||
       typeRaw === "assistant_message" ||
       typeRaw === "model" ||
-      typeRaw === "model_response"
+      typeRaw === "model_response" ||
+      typeRaw === "planner_response"
     ) {
       role = "assistant";
     }
@@ -1296,7 +1387,7 @@ function extractPaseoItemMessage(
   fallbackIso: string,
 ): { role: "user" | "assistant"; text: string; timestamp: string } | null {
   const ts = asString(obj.timestamp) ?? asString(obj.createdAt) ?? fallbackIso;
-  const item = asRecord(obj.item) ?? obj;
+  const item = asRecord(obj.item) ?? asRecord(obj.message) ?? obj;
   const type = typeof item.type === "string" ? item.type : "";
   if (type === "user_message") {
     const text = extractTextFromContent(item.text ?? item.content);
@@ -1375,9 +1466,13 @@ function parsePaseoFileTranscript(raw: BoundedFileText, file: DiscoveredFile): C
       }
       if (!rec) return;
       if (!cwd) cwd = asString(rec.cwd);
-      if (!title) title = asString(rec.title);
-      const aid = asString(rec.agentId);
+      if (!title) title = asString(rec.title) ?? asString(rec.name);
+      const recType = typeof rec.type === "string" ? rec.type : "";
+      const aid =
+        asString(rec.agentId) ??
+        (recType === "session" ? asString(rec.id) : undefined);
       if (aid) sessionId = aid;
+      if (recType === "session") return;
       const extracted = extractPaseoItemMessage(rec, fallbackIso);
       if (!extracted) return;
       if (metadataOnly) {
@@ -1533,6 +1628,8 @@ export class SearchService {
   private readonly inFlightLoads = new Map<string, Promise<CachedTranscript | null>>();
   private readonly liveTimelineCache = new Map<string, LiveTimelineCacheEntry>();
   private liveCacheBytes = 0;
+  private readonly sqliteScopeCache = new Map<string, SqliteScopeCacheEntry>();
+  private sqliteCacheBytes = 0;
   private readonly discoveryCache = new Map<
     ChatProviderSource,
     { fetchedAtMs: number; files: DiscoveredFile[]; partial: boolean; capped: boolean }
@@ -1554,6 +1651,8 @@ export class SearchService {
       this.cacheBytes = 0;
       this.liveTimelineCache.clear();
       this.liveCacheBytes = 0;
+      this.sqliteScopeCache.clear();
+      this.sqliteCacheBytes = 0;
       this.discoveryCache.clear();
       this.paseoIndexCache = null;
     }, 3 * 60 * 1000);
@@ -1571,6 +1670,8 @@ export class SearchService {
     this.inFlightLoads.clear();
     this.liveTimelineCache.clear();
     this.liveCacheBytes = 0;
+    this.sqliteScopeCache.clear();
+    this.sqliteCacheBytes = 0;
     this.discoveryCache.clear();
     this.discoveryInFlight.clear();
     this.paseoIndexCache = null;
@@ -1820,6 +1921,11 @@ export class SearchService {
           workspaceName,
           title: agent.title || workspaceName || agent.id.slice(0, 8),
           provider: agent.provider,
+          status: typeof agent.status === "string" ? agent.status : "idle",
+          archivedAt:
+            typeof agent.archivedAt === "string" && agent.archivedAt.length > 0
+              ? agent.archivedAt
+              : null,
           cwd: agent.cwd,
           updatedAt: agent.updatedAt,
           primarySessionIds,
@@ -1871,8 +1977,11 @@ export class SearchService {
   }
 
   private async discoverCodexFiles(deadlineMs?: number): Promise<DiscoveryOutcome> {
-    const root = path.join(os.homedir(), ".codex", "sessions");
-    const { files, partial, capped } = await walkFiles(root, {
+    const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
+    const activeRoot = path.join(codexHome, "sessions");
+    const archivedRoot = path.join(codexHome, "archived_sessions");
+
+    const active = await walkFiles(activeRoot, {
       maxDepth: 5,
       topK: MAX_FILES_PER_PROVIDER,
       deadlineMs,
@@ -1880,14 +1989,42 @@ export class SearchService {
       dateSharded: true,
       accept: (name) => name.endsWith(".jsonl"),
     });
-    return {
-      partial,
-      capped,
-      files: files.map((f) => ({
+
+    let archivedFiles: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
+    let archivedPartial = false;
+    let archivedCapped = false;
+    if (!this.disposed && (deadlineMs === undefined || Date.now() < deadlineMs)) {
+      const archived = await walkFiles(archivedRoot, {
+        maxDepth: 5,
+        topK: MAX_FILES_PER_PROVIDER,
+        deadlineMs,
+        isDisposed: () => this.disposed,
+        accept: (name) => name.endsWith(".jsonl"),
+      });
+      archivedFiles = archived.files;
+      archivedPartial = archived.partial;
+      archivedCapped = archived.capped;
+    } else if (!this.disposed) {
+      archivedPartial = true;
+    }
+
+    const seen = new Set<string>();
+    const merged: DiscoveredFile[] = [];
+    for (const f of [...active.files, ...archivedFiles]) {
+      if (seen.has(f.filePath)) continue;
+      seen.add(f.filePath);
+      merged.push({
         ...f,
         provider: "codex" as const,
         hintSessionId: path.basename(f.filePath, ".jsonl"),
-      })),
+      });
+    }
+    merged.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const truncatedByCap = merged.length > MAX_FILES_PER_PROVIDER;
+    return {
+      partial: active.partial || archivedPartial,
+      capped: active.capped || archivedCapped || truncatedByCap,
+      files: merged.slice(0, MAX_FILES_PER_PROVIDER),
     };
   }
 
@@ -2045,10 +2182,546 @@ export class SearchService {
     return { files: found.slice(0, MAX_FILES_PER_PROVIDER), partial, capped };
   }
 
+  private evictSqliteCacheIfNeeded(): void {
+    if (
+      this.sqliteScopeCache.size <= MAX_SQLITE_CACHE_ENTRIES &&
+      this.sqliteCacheBytes <= MAX_SQLITE_CACHE_BYTES
+    ) {
+      return;
+    }
+    const entries = [...this.sqliteScopeCache.entries()].sort(
+      (a, b) => a[1].lastAccessed - b[1].lastAccessed,
+    );
+    for (const [key, entry] of entries) {
+      if (
+        this.sqliteScopeCache.size <= MAX_SQLITE_CACHE_ENTRIES * 0.8 &&
+        this.sqliteCacheBytes <= MAX_SQLITE_CACHE_BYTES * 0.8
+      ) {
+        break;
+      }
+      this.sqliteScopeCache.delete(key);
+      this.sqliteCacheBytes = Math.max(0, this.sqliteCacheBytes - entry.approxBytes);
+    }
+  }
+
+  private putSqliteScopeCache(key: string, entry: SqliteScopeCacheEntry): void {
+    const prev = this.sqliteScopeCache.get(key);
+    if (prev) {
+      this.sqliteCacheBytes = Math.max(0, this.sqliteCacheBytes - prev.approxBytes);
+    }
+    this.sqliteScopeCache.set(key, entry);
+    this.sqliteCacheBytes += entry.approxBytes;
+    this.evictSqliteCacheIfNeeded();
+  }
+
+  private getPaseoSqlitePaths(): string[] {
+    const paths = new Set<string>();
+    const envHome = process.env.PASEO_HOME?.trim();
+    if (envHome) {
+      paths.add(path.join(envHome, "paseo.db"));
+    }
+    paths.add(path.join(os.homedir(), ".paseo", "paseo.db"));
+    return [...paths];
+  }
+
+  private parseSqliteTimelineRows(
+    rows: readonly Record<string, unknown>[],
+    chunksBySeqStart: ReadonlyMap<number, string>,
+    fallbackIso: string,
+  ): { messages: IndexedMessage[]; firstUserText: string | null } {
+    const window = new BoundedMessageWindow(MAX_MESSAGES_PER_FILE);
+    for (let i = 0; i < rows.length; i += 1) {
+      const rec = rows[i];
+      const seqStart = Number(rec.seq_start);
+      const itemType = typeof rec.item_type === "string" ? rec.item_type : "";
+      const rowJson = typeof rec.row === "string" ? rec.row : "";
+      if (!rowJson) continue;
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = asRecord(JSON.parse(rowJson));
+      } catch {
+        continue;
+      }
+      if (!parsed) continue;
+      const ts = asString(parsed.timestamp) ?? asString(parsed.createdAt) ?? fallbackIso;
+      const item = asRecord(parsed.item) ?? parsed;
+      const effectiveType = typeof item.type === "string" ? item.type : itemType;
+      if (effectiveType === "user_message") {
+        const text = extractTextFromContent(item.text ?? item.content);
+        if (text) {
+          window.append("user", text, ts);
+        }
+      } else if (effectiveType === "assistant_message") {
+        const streamedText = Number.isFinite(seqStart) ? chunksBySeqStart.get(seqStart) : undefined;
+        const text =
+          streamedText && streamedText.length > 0
+            ? streamedText
+            : extractTextFromContent(item.text ?? item.content);
+        if (text) {
+          window.append("assistant", text, ts);
+        }
+      }
+    }
+    return { messages: window.toArray(), firstUserText: window.firstUserText };
+  }
+
+  private async readPaseoSqliteViaCli(
+    dbPath: string,
+    paseoIndex: PaseoDirectoryIndex,
+    deadlineMs: number,
+  ): Promise<{
+    sessions: Array<{
+      agentId: string;
+      messages: IndexedMessage[];
+      firstUserText: string | null;
+      dbPath: string;
+    }>;
+    truncated: boolean;
+  }> {
+    const runSqlJson = async (sql: string): Promise<Array<Record<string, unknown>>> => {
+      const remaining = Math.max(250, Math.min(SQLITE_CLI_TIMEOUT_MS, deadlineMs - Date.now()));
+      const { stdout } = await execFileAsync("sqlite3", ["-readonly", "-json", dbPath, sql], {
+        timeout: remaining,
+        maxBuffer: SQLITE_CLI_MAX_BUFFER,
+      });
+      const trimmed = stdout.trim();
+      if (!trimmed) return [];
+      const parsed: unknown = JSON.parse(trimmed);
+      return Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [];
+    };
+
+    const sessions: Array<{
+      agentId: string;
+      messages: IndexedMessage[];
+      firstUserText: string | null;
+      dbPath: string;
+    }> = [];
+    let truncated = false;
+
+    try {
+      const rawScopes = await runSqlJson(
+        "SELECT id, agent_id, active_count, active_max_seq_end " +
+          "FROM timeline_scopes " +
+          "WHERE subagent_id IS NULL AND active_count > 0 " +
+          `ORDER BY id DESC LIMIT ${SQLITE_CLI_MAX_SCOPES + 1};`,
+      );
+      if (this.disposed || rawScopes.length === 0) {
+        return { sessions, truncated: this.disposed };
+      }
+      if (rawScopes.length > SQLITE_CLI_MAX_SCOPES) {
+        truncated = true;
+      }
+
+      const recentRank = new Map<string, number>();
+      for (let i = 0; i < paseoIndex.recentAgents.length; i += 1) {
+        recentRank.set(paseoIndex.recentAgents[i].agentId, i);
+      }
+
+      const scopes = rawScopes
+        .slice(0, SQLITE_CLI_MAX_SCOPES)
+        .map((r) => ({
+          id: Number(r.id),
+          agentId: typeof r.agent_id === "string" ? r.agent_id : "",
+          activeCount: Number(r.active_count) || 0,
+          maxSeqEnd: Number(r.active_max_seq_end) || 0,
+        }))
+        .filter((s) => Number.isInteger(s.id) && s.id > 0 && s.agentId.length > 0)
+        .sort((a, b) => {
+          const ra = recentRank.get(a.agentId) ?? Number.MAX_SAFE_INTEGER;
+          const rb = recentRank.get(b.agentId) ?? Number.MAX_SAFE_INTEGER;
+          if (ra !== rb) return ra - rb;
+          return b.id - a.id;
+        });
+
+      const uncachedScopes: typeof scopes = [];
+      const now = Date.now();
+      for (const scope of scopes) {
+        const cacheKey = `${dbPath}:${scope.agentId}`;
+        const cached = this.sqliteScopeCache.get(cacheKey);
+        if (
+          cached &&
+          cached.maxSeqEnd === scope.maxSeqEnd &&
+          cached.activeCount === scope.activeCount
+        ) {
+          cached.lastAccessed = now;
+          if (cached.messages.length > 0) {
+            sessions.push({
+              agentId: scope.agentId,
+              messages: cached.messages,
+              firstUserText: cached.firstUserText,
+              dbPath,
+            });
+          }
+        } else {
+          uncachedScopes.push(scope);
+        }
+      }
+
+      if (uncachedScopes.length === 0 || Date.now() >= deadlineMs || this.disposed) {
+        if (uncachedScopes.length > 0) truncated = true;
+        return { sessions, truncated };
+      }
+
+      // Query uncached scopes in small batches so global SQLite CLI row/text limits never starve
+      // later scopes, and never cache a scope that sits at or past a truncated query boundary.
+      const SQLITE_CLI_SCOPE_BATCH = 10;
+      const SQLITE_CLI_ROW_LIMIT = 2000;
+      const SQLITE_CLI_TEXT_LIMIT = 16000;
+      const fallbackIso = new Date().toISOString();
+      const emptyMap = new Map<number, string>();
+
+      for (let offset = 0; offset < uncachedScopes.length; offset += SQLITE_CLI_SCOPE_BATCH) {
+        if (Date.now() >= deadlineMs || this.disposed) {
+          truncated = true;
+          break;
+        }
+        const batch = uncachedScopes.slice(offset, offset + SQLITE_CLI_SCOPE_BATCH);
+        // Strictly validated positive integers in IN (...) clause — zero SQL injection risk.
+        const idList = batch.map((s) => Math.trunc(s.id)).join(",");
+        const [rowRecords, textRecords] = await Promise.all([
+          runSqlJson(
+            "SELECT scope_id, seq_start, item_type, row " +
+              "FROM timeline_rows " +
+              `WHERE scope_id IN (${idList}) ` +
+              "AND retired_by IS NULL " +
+              "AND item_type IN ('user_message', 'assistant_message') " +
+              `ORDER BY scope_id ASC, seq_start DESC LIMIT ${SQLITE_CLI_ROW_LIMIT};`,
+          ),
+          runSqlJson(
+            "SELECT scope_id, seq_start, text_json " +
+              "FROM timeline_text " +
+              `WHERE scope_id IN (${idList}) ` +
+              `ORDER BY scope_id ASC, seq_start ASC, seq ASC LIMIT ${SQLITE_CLI_TEXT_LIMIT};`,
+          ).catch(() => [] as Array<Record<string, unknown>>),
+        ]);
+
+        if (this.disposed) return { sessions, truncated: true };
+        const rowsTruncated = rowRecords.length >= SQLITE_CLI_ROW_LIMIT;
+        const textTruncated = textRecords.length >= SQLITE_CLI_TEXT_LIMIT;
+        if (rowsTruncated || textTruncated) {
+          truncated = true;
+        }
+
+        const rowsByScope = new Map<number, Array<Record<string, unknown>>>();
+        let maxRowScopeId = -1;
+        for (const r of rowRecords) {
+          const sid = Number(r.scope_id);
+          if (Number.isFinite(sid) && sid > maxRowScopeId) maxRowScopeId = sid;
+          let list = rowsByScope.get(sid);
+          if (!list) {
+            list = [];
+            rowsByScope.set(sid, list);
+          }
+          if (list.length < SQLITE_MAX_ROWS_PER_SCOPE) {
+            list.push(r);
+          }
+        }
+
+        const chunksByScope = new Map<number, Map<number, string>>();
+        let maxTextScopeId = -1;
+        for (const t of textRecords) {
+          const sid = Number(t.scope_id);
+          const seqStart = Number(t.seq_start);
+          const rawJson = typeof t.text_json === "string" ? t.text_json : "";
+          if (!Number.isFinite(sid) || !Number.isFinite(seqStart) || !rawJson) continue;
+          if (sid > maxTextScopeId) maxTextScopeId = sid;
+          let bySeq = chunksByScope.get(sid);
+          if (!bySeq) {
+            bySeq = new Map<number, string>();
+            chunksByScope.set(sid, bySeq);
+          }
+          const prev = bySeq.get(seqStart) ?? "";
+          if (prev.length > MAX_MESSAGE_TEXT_CHARS + 512) continue;
+          try {
+            const piece: unknown = JSON.parse(rawJson);
+            if (typeof piece === "string" && piece.length > 0) {
+              bySeq.set(seqStart, prev + piece);
+            }
+          } catch {
+            // Skip malformed chunk JSON
+          }
+        }
+
+        const safeRowCutoff = rowsTruncated ? maxRowScopeId : Number.POSITIVE_INFINITY;
+        const safeTextCutoff = textTruncated ? maxTextScopeId : Number.POSITIVE_INFINITY;
+        const safeCacheCutoff = Math.min(safeRowCutoff, safeTextCutoff);
+
+        for (const scope of batch) {
+          const descRows = rowsByScope.get(scope.id) ?? [];
+          const ascRows = descRows.slice().reverse();
+          const parsed = this.parseSqliteTimelineRows(
+            ascRows,
+            chunksByScope.get(scope.id) ?? emptyMap,
+            fallbackIso,
+          );
+          // Only cache scopes strictly before any truncation boundary so starved/partial scopes
+          // are never poisoned in cache as empty.
+          if (scope.id < safeCacheCutoff) {
+            const approxBytes = estimateMessagesBytes(parsed.messages);
+            this.putSqliteScopeCache(`${dbPath}:${scope.agentId}`, {
+              maxSeqEnd: scope.maxSeqEnd,
+              activeCount: scope.activeCount,
+              messages: parsed.messages,
+              firstUserText: parsed.firstUserText,
+              approxBytes,
+              lastAccessed: Date.now(),
+            });
+          }
+          if (parsed.messages.length > 0) {
+            sessions.push({
+              agentId: scope.agentId,
+              messages: parsed.messages,
+              firstUserText: parsed.firstUserText,
+              dbPath,
+            });
+          }
+        }
+      }
+    } catch {
+      // sqlite3 CLI missing, DB locked, or incompatible schema — caller falls back cleanly.
+    }
+
+    return { sessions, truncated };
+  }
+
+  private async loadPaseoSqliteSessions(
+    paseoIndex: PaseoDirectoryIndex,
+    deadlineMs: number,
+  ): Promise<{
+    sessions: Array<{
+      agentId: string;
+      messages: IndexedMessage[];
+      firstUserText: string | null;
+      dbPath: string;
+    }>;
+    truncated: boolean;
+  }> {
+    const dbPaths = this.getPaseoSqlitePaths();
+    const sessions: Array<{
+      agentId: string;
+      messages: IndexedMessage[];
+      firstUserText: string | null;
+      dbPath: string;
+    }> = [];
+    let truncated = false;
+
+    const sqliteMod = await loadNodeSqliteModule();
+    if (this.disposed) return { sessions, truncated: true };
+
+    const recentRank = new Map<string, number>();
+    for (let i = 0; i < paseoIndex.recentAgents.length; i += 1) {
+      recentRank.set(paseoIndex.recentAgents[i].agentId, i);
+    }
+
+    for (const dbPath of dbPaths) {
+      if (this.disposed || Date.now() >= deadlineMs) {
+        truncated = true;
+        break;
+      }
+      const stat = await fs.stat(dbPath).catch(() => null);
+      if (!stat?.isFile() || stat.size <= 0) continue;
+
+      if (!sqliteMod) {
+        const cliRes = await this.readPaseoSqliteViaCli(dbPath, paseoIndex, deadlineMs);
+        sessions.push(...cliRes.sessions);
+        if (cliRes.truncated) truncated = true;
+        continue;
+      }
+
+      let db: SqliteDatabaseLike | null = null;
+      try {
+        db = new sqliteMod.DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
+        const tables = db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('timeline_scopes', 'timeline_rows', 'timeline_text')",
+          )
+          .all();
+        const tableNames = new Set(
+          tables.map((t) => (typeof t.name === "string" ? t.name : "")),
+        );
+        if (!tableNames.has("timeline_scopes") || !tableNames.has("timeline_rows")) {
+          continue;
+        }
+        const hasTimelineText = tableNames.has("timeline_text");
+
+        const rawScopes = db
+          .prepare(
+            "SELECT id, agent_id, active_count, active_max_seq_end " +
+              "FROM timeline_scopes " +
+              "WHERE subagent_id IS NULL AND active_count > 0 " +
+              "ORDER BY id DESC LIMIT ?",
+          )
+          .all(SQLITE_MAX_SCOPES + 1);
+
+        if (rawScopes.length > SQLITE_MAX_SCOPES) {
+          truncated = true;
+        }
+
+        const scopes = rawScopes
+          .slice(0, SQLITE_MAX_SCOPES)
+          .map((r) => ({
+            id: Number(r.id),
+            agentId: typeof r.agent_id === "string" ? r.agent_id : "",
+            activeCount: Number(r.active_count) || 0,
+            maxSeqEnd: Number(r.active_max_seq_end) || 0,
+          }))
+          .filter((s) => Number.isInteger(s.id) && s.id > 0 && s.agentId.length > 0)
+          .sort((a, b) => {
+            const ra = recentRank.get(a.agentId) ?? Number.MAX_SAFE_INTEGER;
+            const rb = recentRank.get(b.agentId) ?? Number.MAX_SAFE_INTEGER;
+            if (ra !== rb) return ra - rb;
+            return b.id - a.id;
+          });
+
+        const stmtRows = db.prepare(
+          "SELECT seq_start, item_type, row " +
+            "FROM timeline_rows " +
+            "WHERE scope_id = ? " +
+            "AND retired_by IS NULL " +
+            "AND item_type IN ('user_message', 'assistant_message') " +
+            "ORDER BY seq_start DESC LIMIT ?",
+        );
+        const stmtText = hasTimelineText
+          ? db.prepare(
+              "SELECT seq_start, text_json " +
+                "FROM timeline_text " +
+                "WHERE scope_id = ? AND seq_start >= ? AND seq_start <= ? " +
+                "ORDER BY seq_start ASC, seq ASC LIMIT ?",
+            )
+          : null;
+
+        const fallbackIso = new Date(stat.mtimeMs).toISOString();
+        const emptyChunks = new Map<number, string>();
+
+        for (let i = 0; i < scopes.length; i += 1) {
+          if (this.disposed || Date.now() >= deadlineMs) {
+            truncated = true;
+            break;
+          }
+          const scope = scopes[i];
+          const cacheKey = `${dbPath}:${scope.agentId}`;
+          const cached = this.sqliteScopeCache.get(cacheKey);
+          if (
+            cached &&
+            cached.maxSeqEnd === scope.maxSeqEnd &&
+            cached.activeCount === scope.activeCount
+          ) {
+            cached.lastAccessed = Date.now();
+            if (cached.messages.length > 0) {
+              sessions.push({
+                agentId: scope.agentId,
+                messages: cached.messages,
+                firstUserText: cached.firstUserText,
+                dbPath,
+              });
+            }
+            continue;
+          }
+
+          const descRows = stmtRows.all(scope.id, SQLITE_MAX_ROWS_PER_SCOPE);
+          if (descRows.length >= SQLITE_MAX_ROWS_PER_SCOPE) {
+            truncated = true;
+          }
+          const ascRows = descRows.reverse();
+
+          let chunksBySeqStart: Map<number, string> = emptyChunks;
+          if (stmtText && ascRows.length > 0) {
+            let minAssistantSeq = Number.POSITIVE_INFINITY;
+            let maxAssistantSeq = Number.NEGATIVE_INFINITY;
+            for (let r = 0; r < ascRows.length; r += 1) {
+              if (ascRows[r].item_type === "assistant_message") {
+                const seq = Number(ascRows[r].seq_start);
+                if (Number.isFinite(seq)) {
+                  if (seq < minAssistantSeq) minAssistantSeq = seq;
+                  if (seq > maxAssistantSeq) maxAssistantSeq = seq;
+                }
+              }
+            }
+            if (minAssistantSeq <= maxAssistantSeq) {
+              const textRows = stmtText.all(
+                scope.id,
+                minAssistantSeq,
+                maxAssistantSeq,
+                SQLITE_MAX_TEXT_CHUNKS_PER_SCOPE,
+              );
+              if (textRows.length > 0) {
+                chunksBySeqStart = new Map<number, string>();
+                for (let t = 0; t < textRows.length; t += 1) {
+                  const tr = textRows[t];
+                  const seqStart = Number(tr.seq_start);
+                  const rawJson = typeof tr.text_json === "string" ? tr.text_json : "";
+                  if (!Number.isFinite(seqStart) || !rawJson) continue;
+                  const prev = chunksBySeqStart.get(seqStart) ?? "";
+                  if (prev.length > MAX_MESSAGE_TEXT_CHARS + 512) continue;
+                  try {
+                    const piece: unknown = JSON.parse(rawJson);
+                    if (typeof piece === "string" && piece.length > 0) {
+                      chunksBySeqStart.set(seqStart, prev + piece);
+                    }
+                  } catch {
+                    // Ignore malformed chunk JSON
+                  }
+                }
+              }
+            }
+          }
+
+          const parsed = this.parseSqliteTimelineRows(ascRows, chunksBySeqStart, fallbackIso);
+          const approxBytes = estimateMessagesBytes(parsed.messages);
+          this.putSqliteScopeCache(cacheKey, {
+            maxSeqEnd: scope.maxSeqEnd,
+            activeCount: scope.activeCount,
+            messages: parsed.messages,
+            firstUserText: parsed.firstUserText,
+            approxBytes,
+            lastAccessed: Date.now(),
+          });
+          if (parsed.messages.length > 0) {
+            sessions.push({
+              agentId: scope.agentId,
+              messages: parsed.messages,
+              firstUserText: parsed.firstUserText,
+              dbPath,
+            });
+          }
+        }
+      } catch {
+        // If node:sqlite fails to open this DB, try safe sqlite3 CLI read-only fallback.
+        if (!this.disposed && Date.now() < deadlineMs) {
+          const cliRes = await this.readPaseoSqliteViaCli(dbPath, paseoIndex, deadlineMs);
+          sessions.push(...cliRes.sessions);
+          if (cliRes.truncated) truncated = true;
+        }
+      } finally {
+        if (db) {
+          try {
+            db.close();
+          } catch {
+            // Ignore close error
+          }
+        }
+      }
+    }
+
+    return { sessions, truncated };
+  }
+
   private async discoverPaseoFiles(deadlineMs?: number): Promise<DiscoveryOutcome> {
-    const roots = new Set<string>([path.join(os.homedir(), ".paseo", "agents")]);
-    if (process.env.PASEO_HOME) {
-      roots.add(path.join(process.env.PASEO_HOME, "agents"));
+    const home = os.homedir();
+    const roots = new Set<string>([
+      path.join(home, ".paseo", "agents"),
+      path.join(home, ".pi", "agent", "sessions"),
+      path.join(home, ".omp", "agent", "sessions"),
+      path.join(home, ".omp", "sessions"),
+    ]);
+    if (process.env.PASEO_HOME?.trim()) {
+      roots.add(path.join(process.env.PASEO_HOME.trim(), "agents"));
+    }
+    if (process.env.PI_CODING_AGENT_DIR?.trim()) {
+      roots.add(path.join(process.env.PI_CODING_AGENT_DIR.trim(), "sessions"));
+    }
+    if (process.env.PI_CODING_AGENT_SESSION_DIR?.trim()) {
+      roots.add(process.env.PI_CODING_AGENT_SESSION_DIR.trim());
     }
 
     const found: DiscoveredFile[] = [];
@@ -2060,6 +2733,10 @@ export class SearchService {
         anyPartial = true;
         break;
       }
+      const isPiOrOmpRoot =
+        root.includes(`${path.sep}.pi${path.sep}`) ||
+        root.includes(`${path.sep}.omp${path.sep}`) ||
+        root === process.env.PI_CODING_AGENT_SESSION_DIR?.trim();
       const { files, partial, capped } = await walkFiles(root, {
         maxDepth: 4,
         topK: MAX_FILES_PER_PROVIDER,
@@ -2068,7 +2745,9 @@ export class SearchService {
         accept: (name) => {
           const lower = name.toLowerCase();
           if (lower.endsWith(".jsonl")) return true;
-          if (lower.endsWith(".json") && !NON_TIMELINE_JSON_NAMES.has(lower)) return true;
+          if (!isPiOrOmpRoot && lower.endsWith(".json") && !NON_TIMELINE_JSON_NAMES.has(lower)) {
+            return true;
+          }
           return false;
         },
       });
@@ -2084,7 +2763,10 @@ export class SearchService {
         const rel = path.relative(root, f.filePath);
         const topSegment = rel.split(path.sep)[0];
         const hintAgentId =
-          topSegment && !topSegment.endsWith(".json") && !topSegment.endsWith(".jsonl")
+          !isPiOrOmpRoot &&
+          topSegment &&
+          !topSegment.endsWith(".json") &&
+          !topSegment.endsWith(".jsonl")
             ? topSegment
             : path.basename(f.filePath).replace(/\.(jsonl|json)$/i, "");
         found.push({
@@ -2111,6 +2793,8 @@ export class SearchService {
     agent: PaseoAgentLookup,
   ): Promise<IndexedMessage[]> {
     if (this.disposed) return [];
+    // Antigravity Safety Guard (Rule #1): never wake idle/closed/archived Antigravity runtimes.
+    if (isIdleOrArchivedAntigravity(agent)) return [];
     const now = Date.now();
     const cached = this.liveTimelineCache.get(agent.agentId);
     if (
@@ -2387,6 +3071,52 @@ export class SearchService {
       }
     };
 
+    // Scan Paseo 0.21+ read-only SQLite timeline database (~/.paseo/paseo.db) first when
+    // Paseo source is enabled. Strictly local & read-only, so even archived / idle Antigravity
+    // conversations are searchable without ever waking runtimes via `timeline.refetch()`.
+    if (!this.disposed && shouldScanProvider("paseo") && Date.now() < deadline && hits.length < collectCap) {
+      const sqliteRes = await this.loadPaseoSqliteSessions(paseoIndex, deadline);
+      if (sqliteRes.truncated) {
+        truncated = true;
+      }
+      for (let s = 0; s < sqliteRes.sessions.length; s += 1) {
+        if (this.disposed || Date.now() > deadline || hits.length >= collectCap) {
+          truncated = true;
+          break;
+        }
+        const session = sqliteRes.sessions[s];
+        const linkedAgent =
+          paseoIndex.byAgentId.get(session.agentId) ??
+          paseoIndex.bySessionId.get(session.agentId);
+        scannedSessions += 1;
+        statsMap.paseo.filesScanned += 1;
+        paseoUnifiedCoveredIds.add(session.agentId);
+        coveredPaseoAgentIds.add(session.agentId);
+        if (linkedAgent) {
+          paseoUnifiedCoveredIds.add(linkedAgent.agentId);
+          coveredPaseoAgentIds.add(linkedAgent.agentId);
+        }
+        const workspaceName = linkedAgent?.workspaceName || "Paseo";
+        const sessionTitle =
+          linkedAgent?.title ||
+          makeTitleFromMessages(session.messages, workspaceName, session.firstUserText);
+        scanMessages({
+          provider: "paseo",
+          sessionId: session.agentId,
+          sessionTitle,
+          workspaceName,
+          cwd: linkedAgent?.cwd,
+          paseoAgentId: linkedAgent?.agentId ?? session.agentId,
+          paseoWorkspaceId: linkedAgent?.workspaceId || undefined,
+          sourceFile: session.dbPath,
+          messages: session.messages,
+        });
+        if (s > 0 && s % 16 === 0) {
+          await yieldEventLoop();
+        }
+      }
+    }
+
     // Scan local transcript files in bounded parallel batches, yielding between batches
     // so concurrent RPCs (e.g. bookmarks) stay responsive.
     const BATCH_SIZE = 8;
@@ -2482,7 +3212,7 @@ export class SearchService {
     // Supplement with live Paseo agent timelines not covered by plain disk JSON/JSONL files
     if (!this.disposed && shouldScanProvider("paseo")) {
       const allUncovered = paseoIndex.recentAgents.filter(
-        (a) => !coveredPaseoAgentIds.has(a.agentId),
+        (a) => !coveredPaseoAgentIds.has(a.agentId) && !isIdleOrArchivedAntigravity(a),
       );
       if (allUncovered.length > LIVE_TIMELINE_MAX_AGENTS) {
         truncated = true;

@@ -39,7 +39,7 @@ export const TasksBoardSettingsSchema = z.object({
   showArchived: z.boolean().default(true),
   showSubtasks: z.boolean().default(true),
   showDetailsPanel: z.boolean().default(true),
-  detailsWidth: z.number().int().min(260).max(520).default(340),
+  detailsWidth: z.number().int().min(260).max(640).default(340),
   sidebarPlacement: SidebarPlacementSchema.default("sidebar_header"),
   sidebarCounts: SidebarCountsModeSchema.default("all"),
   shortcut: z.string().trim().max(40).default("Mod+Shift+Y"),

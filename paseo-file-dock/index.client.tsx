@@ -90,8 +90,21 @@ export default function contribute(client: PluginClientContext) {
     const composerContext = composer.context;
     const agentIdsKey = agentRefs.map((ref) => ref.id).join("\0");
 
+    const propWorkspaceIdRef = useRef<string | null>(propWorkspaceId);
+    propWorkspaceIdRef.current = propWorkspaceId;
+    const propAgentIdRef = useRef<string | null>(propAgentId);
+    propAgentIdRef.current = propAgentId;
+
     useEffect(() => store.registerToast(toast), [toast]);
-    useEffect(() => store.registerLiveComposer(() => composerRef.current), []);
+    useEffect(
+      () =>
+        store.registerLiveComposer({
+          getComposer: () => composerRef.current,
+          getWorkspaceId: () => propWorkspaceIdRef.current,
+          getAgentId: () => propAgentIdRef.current ?? matchedAgentIdRef.current,
+        }),
+      [],
+    );
     useEffect(() => {
       if (propWorkspaceId) {
         store.markActiveWorkspace(propWorkspaceId);
@@ -188,7 +201,7 @@ export default function contribute(client: PluginClientContext) {
     id: "html-preview",
     title: "HTML Preview",
     icon: "Code",
-    files: { extensions: ["html", "htm"] },
+    files: { extensions: ["html", "htm", "xhtml"] },
     minWidth: 360,
     Component: HtmlFilePanel,
   });

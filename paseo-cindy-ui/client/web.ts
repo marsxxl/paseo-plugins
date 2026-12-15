@@ -96,6 +96,7 @@ interface WebEventLike {
   isComposing?: boolean;
   preventDefault(): void;
   stopPropagation(): void;
+  stopImmediatePropagation?(): void;
 }
 
 interface WebElementLike {
@@ -175,8 +176,8 @@ interface WebWindowLike {
   };
   requestAnimationFrame?(cb: () => void): number;
   cancelAnimationFrame?(id: number): void;
-  addEventListener(type: string, listener: (event: PointerEventLike) => void): void;
-  removeEventListener(type: string, listener: (event: PointerEventLike) => void): void;
+  addEventListener(type: string, listener: (event: WebEventLike & PointerEventLike) => void, capture?: boolean): void;
+  removeEventListener(type: string, listener: (event: WebEventLike & PointerEventLike) => void, capture?: boolean): void;
 }
 
 export interface PointerEventLike {
@@ -615,7 +616,7 @@ function openCindyFloatingMenuAt(
     menu.remove();
     doc.removeEventListener("mousedown", onDocMouseDown, true);
     doc.removeEventListener("contextmenu", onDocContextMenu, true);
-    doc.removeEventListener("keydown", onKeyDown, true);
+    win.removeEventListener("keydown", onKeyDown, true);
     doc.removeEventListener("scroll", onDocScroll, true);
     win.removeEventListener("blur", onWinDismiss);
     win.removeEventListener("resize", onWinDismiss);
@@ -1084,6 +1085,7 @@ function openCindyFloatingMenuAt(
     if (ev.key === "Escape" && !isImeComposing(ev)) {
       ev.preventDefault();
       ev.stopPropagation();
+      ev.stopImmediatePropagation?.();
       if (mode !== "menu" && (spec.initialMode ?? "menu") === "menu") {
         mode = "menu";
         render();
@@ -1093,7 +1095,16 @@ function openCindyFloatingMenuAt(
     }
   };
   const onDocScroll = (ev: WebEventLike) => {
+    if (mode !== "menu") {
+      return;
+    }
     if (ev.target && menu.contains(ev.target)) {
+      return;
+    }
+    // Only dismiss when the Cindy sidebar itself scrolls, so streaming chat auto-scroll
+    // in another pane never destroys an open context menu.
+    const targetEl = ev.target as WebElementLike | null;
+    if (!targetEl?.closest?.('[data-cindy-sidebar="1"]')) {
       return;
     }
     close();
@@ -1104,7 +1115,7 @@ function openCindyFloatingMenuAt(
 
   doc.addEventListener("mousedown", onDocMouseDown, true);
   doc.addEventListener("contextmenu", onDocContextMenu, true);
-  doc.addEventListener("keydown", onKeyDown, true);
+  win.addEventListener("keydown", onKeyDown, true);
   doc.addEventListener("scroll", onDocScroll, true);
   win.addEventListener("blur", onWinDismiss);
   win.addEventListener("resize", onWinDismiss);

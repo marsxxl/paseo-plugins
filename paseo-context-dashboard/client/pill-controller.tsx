@@ -10,7 +10,7 @@ import { ComposerPill } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { ContextTrendPoint, SessionTelemetry } from "../shared/contracts.js";
 import {
-  isAntigravityProvider,
+  normalizeFallbackUsageTokens,
   syncAgentSnapshotRpc,
   watchAgentTelemetrySub,
 } from "../shared/contracts.js";
@@ -21,7 +21,12 @@ import {
 } from "../shared/settings.js";
 import { createContextPopover } from "./context-popover.js";
 import { isRecentlyCompacted, resolveVialTone, type VialTone } from "./design.js";
-import { formatCompactTokens, formatPct, formatSpeed } from "./format.js";
+import {
+  formatCompactTokens,
+  formatPct,
+  formatSpeed,
+  resolveQuotaPrimaryDisplay,
+} from "./format.js";
 import { getStrings } from "./i18n.js";
 import { makeMiniVialSvg, makeRingSvg, SPEED_ICON, TOKEN_DB_ICON } from "./icons.js";
 import { createQuotaPopover } from "./quota-popover.js";
@@ -87,6 +92,7 @@ interface RetainedAgentEntry {
   snapshotSyncTimer: ReturnType<typeof setTimeout> | null;
   snapshotSyncLastSig: string | null;
   snapshotSyncPendingSig: string | null;
+  stoppedForInactive: boolean;
 }
 
 export function formatTokenPillLabel(data: SessionTelemetry | null, prefs: DashboardSettings): string {
@@ -103,29 +109,45 @@ export function formatTokenPillLabel(data: SessionTelemetry | null, prefs: Dashb
 export function formatQuotaPillLabel(data: SessionTelemetry | null, prefs: DashboardSettings): string {
   const q = data?.quota;
   if (!q?.available) return "--";
+  const qd = resolveQuotaPrimaryDisplay(q, prefs.language);
   const parts: string[] = [];
-  if (q.fiveHourRemainingPct !== null) {
-    parts.push(`5h ${Math.round(q.fiveHourRemainingPct)}%`);
+  if (qd.primaryPct !== null) {
+    parts.push(
+      qd.primaryWindowLabel
+        ? `${qd.primaryWindowLabel} ${Math.round(qd.primaryPct)}%`
+        : `${Math.round(qd.primaryPct)}%`,
+    );
   }
-  if (q.weeklyRemainingPct !== null) {
-    const wkLabel = prefs.language === "en" ? "wk" : "周";
-    parts.push(`${wkLabel} ${Math.round(q.weeklyRemainingPct)}%`);
+  if (qd.secondaryPct !== null) {
+    parts.push(
+      qd.secondaryWindowLabel
+        ? `${qd.secondaryWindowLabel} ${Math.round(qd.secondaryPct)}%`
+        : `${Math.round(qd.secondaryPct)}%`,
+    );
+  }
+  if (parts.length === 0 && qd.balanceSummary) {
+    parts.push(qd.balanceSummary);
   }
   return parts.length > 0 ? parts.join(" · ") : "--";
 }
 
-function formatUnifiedPillLabel(data: SessionTelemetry | null): string {
+function formatUnifiedPillLabel(data: SessionTelemetry | null, prefs?: DashboardSettings): string {
   if (!data) return "--";
   const parts: string[] = [`${Math.round(data.context.usedPct)}%`];
   if (data.tokens.totalTokens > 0) {
     parts.push(formatCompactTokens(data.tokens.totalTokens));
   }
-  if (
-    !isAntigravityProvider(data.provider) &&
-    data.quota.available &&
-    data.quota.fiveHourRemainingPct !== null
-  ) {
-    parts.push(`5h ${Math.round(data.quota.fiveHourRemainingPct)}%`);
+  if (data.quota.available) {
+    const qd = resolveQuotaPrimaryDisplay(data.quota, prefs?.language ?? "zh-CN");
+    if (qd.primaryPct !== null) {
+      parts.push(
+        qd.primaryWindowLabel
+          ? `${qd.primaryWindowLabel} ${Math.round(qd.primaryPct)}%`
+          : `${Math.round(qd.primaryPct)}%`,
+      );
+    } else if (qd.balanceSummary) {
+      parts.push(qd.balanceSummary);
+    }
   }
   const speedVal = data.speed.liveTokPerSec ?? data.speed.lastTurnTokPerSec ?? data.speed.avgTokPerSec;
   if (speedVal !== null) {
@@ -190,19 +212,26 @@ function formatTokenSummaryLabel(
 }
 
 function formatQuotaSummaryLabel(
-  quotaAvailable: boolean,
-  fiveHourRemainingPct: number | null,
-  weeklyRemainingPct: number | null,
+  summary: CachedPillSummary,
   prefs: DashboardSettings,
 ): string {
-  if (!quotaAvailable) return "--";
+  if (!summary.quotaAvailable) return "--";
   const parts: string[] = [];
-  if (fiveHourRemainingPct !== null) {
-    parts.push(`5h ${Math.round(fiveHourRemainingPct)}%`);
+  if (summary.quotaFiveRem !== null) {
+    const primaryLabel =
+      summary.primaryWindowLabel === undefined ? "5h" : (summary.primaryWindowLabel ?? "");
+    parts.push(
+      primaryLabel
+        ? `${primaryLabel} ${Math.round(summary.quotaFiveRem)}%`
+        : `${Math.round(summary.quotaFiveRem)}%`,
+    );
   }
-  if (weeklyRemainingPct !== null) {
+  if (summary.quotaWeekRem !== null) {
     const wkLabel = prefs.language === "en" ? "wk" : "周";
-    parts.push(`${wkLabel} ${Math.round(weeklyRemainingPct)}%`);
+    parts.push(`${wkLabel} ${Math.round(summary.quotaWeekRem)}%`);
+  }
+  if (parts.length === 0 && summary.balanceSummary) {
+    parts.push(summary.balanceSummary);
   }
   return parts.length > 0 ? parts.join(" · ") : "--";
 }
@@ -212,8 +241,18 @@ function formatUnifiedSummaryLabel(summary: CachedPillSummary): string {
   if (summary.totalTokens > 0) {
     parts.push(formatCompactTokens(summary.totalTokens));
   }
-  if (summary.quotaAvailable && summary.quotaFiveRem !== null) {
-    parts.push(`5h ${Math.round(summary.quotaFiveRem)}%`);
+  if (summary.quotaAvailable) {
+    if (summary.quotaFiveRem !== null) {
+      const primaryLabel =
+        summary.primaryWindowLabel === undefined ? "5h" : (summary.primaryWindowLabel ?? "");
+      parts.push(
+        primaryLabel
+          ? `${primaryLabel} ${Math.round(summary.quotaFiveRem)}%`
+          : `${Math.round(summary.quotaFiveRem)}%`,
+      );
+    } else if (summary.balanceSummary) {
+      parts.push(summary.balanceSummary);
+    }
   }
   if (summary.speedVal !== null) {
     parts.push(`${Math.round(summary.speedVal)}/s`);
@@ -233,47 +272,13 @@ function makeContextIconFromFlag(
   return makeMiniVialSvg(usedPct, tone);
 }
 
-function sanitizeSummaryForProvider(
-  summary: CachedPillSummary | null,
-  provider: string,
-): CachedPillSummary | null {
-  if (!summary) return null;
-  if (isAntigravityProvider(provider) && summary.quotaAvailable) {
-    return {
-      ...summary,
-      quotaAvailable: false,
-      quotaFiveRem: null,
-      quotaWeekRem: null,
-    };
-  }
-  return summary;
-}
-
-function sanitizeTelemetryForProvider(
-  data: SessionTelemetry | null,
-  provider: string,
-): SessionTelemetry | null {
-  if (!data) return null;
-  if ((isAntigravityProvider(provider) || isAntigravityProvider(data.provider)) && data.quota.available) {
-    return {
-      ...data,
-      quota: {
-        ...data.quota,
-        available: false,
-        fiveHourRemainingPct: null,
-        weeklyRemainingPct: null,
-      },
-    };
-  }
-  return data;
-}
-
 function buildSummaryFromTelemetry(data: SessionTelemetry): CachedPillSummary | null {
   if (data.dataSource === "empty" && data.tokens.totalTokens === 0 && data.context.usedTokens === 0) {
     return null;
   }
   const speedVal = data.speed.liveTokPerSec ?? data.speed.lastTurnTokPerSec ?? data.speed.avgTokPerSec;
-  const allowQuota = !isAntigravityProvider(data.provider) && Boolean(data.quota.available);
+  const allowQuota = Boolean(data.quota.available);
+  const qd = allowQuota ? resolveQuotaPrimaryDisplay(data.quota, "en") : null;
   return {
     speedVal: typeof speedVal === "number" && Number.isFinite(speedVal) ? speedVal : null,
     speedEstimated: Boolean(data.speed.estimated),
@@ -282,34 +287,35 @@ function buildSummaryFromTelemetry(data: SessionTelemetry): CachedPillSummary | 
     ctxUsedPct: data.context.usedPct,
     ctxCompacted: isRecentlyCompacted(data.context.trend, data.context.usedPct),
     quotaAvailable: allowQuota,
-    quotaFiveRem: allowQuota ? data.quota.fiveHourRemainingPct : null,
-    quotaWeekRem: allowQuota ? data.quota.weeklyRemainingPct : null,
+    quotaFiveRem: allowQuota ? (qd?.primaryPct ?? null) : null,
+    quotaWeekRem: allowQuota ? (qd?.secondaryPct ?? null) : null,
+    primaryWindowLabel: allowQuota ? (qd?.primaryWindowLabel ?? null) : null,
+    balanceSummary: allowQuota ? (qd?.balanceSummary ?? null) : null,
     savedAtMs: Date.now(),
   };
 }
 
 function buildFallbackSummaryFromLastUsage(
   lastUsage: Record<string, unknown> | null | undefined,
+  provider?: string | null,
 ): CachedPillSummary | null {
   if (!lastUsage || typeof lastUsage !== "object") return null;
-  const inTok = typeof lastUsage.inputTokens === "number" && Number.isFinite(lastUsage.inputTokens) ? lastUsage.inputTokens : 0;
-  const cachedTok =
-    typeof lastUsage.cachedInputTokens === "number" && Number.isFinite(lastUsage.cachedInputTokens)
-      ? lastUsage.cachedInputTokens
-      : 0;
-  const outTok = typeof lastUsage.outputTokens === "number" && Number.isFinite(lastUsage.outputTokens) ? lastUsage.outputTokens : 0;
-  const usedRaw =
-    typeof lastUsage.contextWindowUsedTokens === "number" && Number.isFinite(lastUsage.contextWindowUsedTokens)
-      ? lastUsage.contextWindowUsedTokens
-      : inTok > 0
-        ? inTok + outTok
-        : 0;
+  const normalized = normalizeFallbackUsageTokens(provider, {
+    inputTokens: typeof lastUsage.inputTokens === "number" ? lastUsage.inputTokens : null,
+    cachedInputTokens:
+      typeof lastUsage.cachedInputTokens === "number" ? lastUsage.cachedInputTokens : null,
+    outputTokens: typeof lastUsage.outputTokens === "number" ? lastUsage.outputTokens : null,
+    contextWindowUsedTokens:
+      typeof lastUsage.contextWindowUsedTokens === "number"
+        ? lastUsage.contextWindowUsedTokens
+        : null,
+  });
   const maxRaw =
     typeof lastUsage.contextWindowMaxTokens === "number" && Number.isFinite(lastUsage.contextWindowMaxTokens)
       ? lastUsage.contextWindowMaxTokens
       : 0;
-  const uncachedIn = Math.max(0, inTok - cachedTok);
-  const totalTokens = cachedTok + uncachedIn + outTok;
+  const { cachedInputTokens: cachedTok, uncachedInputTokens: uncachedIn, totalTokens, usedTokens: usedRaw } =
+    normalized;
   if (totalTokens <= 0 && usedRaw <= 0) return null;
   const ctxUsedPct = maxRaw > 0 ? Math.min(100, Math.round((usedRaw / maxRaw) * 1000) / 10) : 0;
   const cacheDenom = cachedTok + uncachedIn;
@@ -366,6 +372,7 @@ class TelemetryPillCoordinator {
   private readonly activeWorkspaceIds = new Set<string>();
   private workspaceListCleanup: (() => void) | null = null;
   private workspaceUpdateUnsub: (() => void) | null = null;
+  private workspaceHeaderPlacementGen = 0;
 
   private readonly unsubPrefs: () => void;
   private readonly unsubTelemetrySync: () => void;
@@ -381,29 +388,21 @@ class TelemetryPillCoordinator {
       this.rememberPillSummary(agentId, data);
       const entry = this.entries.get(agentId);
       if (entry) {
-        const sanitized = sanitizeTelemetryForProvider(data, entry.provider || data.provider);
-        if (entry.latest === sanitized) return;
-        entry.latest = sanitized;
+        if (entry.latest === data) return;
+        entry.latest = data;
         if (data.provider) entry.provider = data.provider;
         if (data.status) entry.status = data.status;
-        entry.cachedSummary = sanitizeSummaryForProvider(
-          this.cachedPillSummaries.get(agentId) ?? entry.cachedSummary,
-          entry.provider,
-        );
+        entry.cachedSummary = this.cachedPillSummaries.get(agentId) ?? entry.cachedSummary;
         this.rebuildEntrySnapshot(entry);
         this.emitAgent(agentId);
       } else if (this.coldSnapshots.has(agentId) || this.agentListeners.has(agentId)) {
         const provider = data.provider ?? "";
-        const sanitized = sanitizeTelemetryForProvider(data, provider);
-        const summary = sanitizeSummaryForProvider(
-          this.cachedPillSummaries.get(agentId) ?? null,
-          provider,
-        );
+        const summary = this.cachedPillSummaries.get(agentId) ?? null;
         setBoundedMap(
           this.coldSnapshots,
           agentId,
           {
-            telemetry: sanitized,
+            telemetry: data,
             cachedSummary: summary,
             provider,
             status: data.status ?? "idle",
@@ -440,6 +439,10 @@ class TelemetryPillCoordinator {
           const entry = this.entries.get(agent.id);
           if (entry) {
             const hadSynced = Boolean(entry.sub || entry.snapshotSyncLastSig);
+            entry.stoppedForInactive = true;
+            if (typeof agent.status === "string" && agent.status) {
+              entry.status = agent.status;
+            }
             this.stopEntrySubscription(entry);
             entry.latest = null;
             entry.cachedSummary = null;
@@ -460,7 +463,7 @@ class TelemetryPillCoordinator {
           return;
         }
 
-        // Update cached cold snapshot if any listener (e.g. Antigravity QuotaPill) is watching provider changes
+        // Update cached cold snapshot if any listener is watching provider/status changes
         if (this.coldSnapshots.has(agent.id) || this.agentListeners.has(agent.id)) {
           const prev = this.coldSnapshots.get(agent.id);
           const nextProvider =
@@ -471,19 +474,12 @@ class TelemetryPillCoordinator {
             typeof agent.status === "string" && agent.status
               ? agent.status
               : (prev?.status ?? "idle");
-          const prevProvider = prev?.provider ?? "";
-          if (nextProvider !== prevProvider && isAntigravityProvider(nextProvider)) {
-            this.stripAntigravityQuotaCache(agent.id);
-          }
-          const nextTelemetry = sanitizeTelemetryForProvider(
-            prev?.telemetry ?? getCachedAgentTelemetry(agent.id),
-            nextProvider,
-          );
+          const nextTelemetry = prev?.telemetry ?? getCachedAgentTelemetry(agent.id);
           const persisted = this.cachedPillSummaries.get(agent.id) ?? null;
-          const nextSummary = sanitizeSummaryForProvider(
-            persisted ?? prev?.cachedSummary ?? buildFallbackSummaryFromLastUsage(agent.lastUsage),
-            nextProvider,
-          );
+          const nextSummary =
+            persisted ??
+            prev?.cachedSummary ??
+            buildFallbackSummaryFromLastUsage(agent.lastUsage, nextProvider);
           if (
             !prev ||
             prev.provider !== nextProvider ||
@@ -515,6 +511,7 @@ class TelemetryPillCoordinator {
         const entry = this.entries.get(id);
         if (entry) {
           const hadSynced = Boolean(entry.sub || entry.snapshotSyncLastSig);
+          entry.stoppedForInactive = true;
           this.stopEntrySubscription(entry);
           entry.latest = null;
           entry.cachedSummary = null;
@@ -613,8 +610,8 @@ class TelemetryPillCoordinator {
         (typeof liveCurrent?.provider === "string" && liveCurrent.provider) || cold.provider;
       const status =
         (typeof liveCurrent?.status === "string" && liveCurrent.status) || cold.status;
-      const latest = sanitizeTelemetryForProvider(cold.telemetry, provider);
-      const cachedSummary = sanitizeSummaryForProvider(cold.cachedSummary, provider);
+      const latest = cold.telemetry;
+      const cachedSummary = cold.cachedSummary;
 
       const snapshot: AgentPillSnapshot =
         latest === cold.telemetry &&
@@ -642,6 +639,7 @@ class TelemetryPillCoordinator {
         snapshotSyncTimer: null,
         snapshotSyncLastSig: null,
         snapshotSyncPendingSig: null,
+        stoppedForInactive: false,
       };
       this.entries.set(agentId, entry);
       if (snapshot !== cold) {
@@ -719,13 +717,9 @@ class TelemetryPillCoordinator {
     const status =
       (typeof live?.status === "string" && live.status) || cachedTelemetry?.status || "idle";
     const persisted = this.cachedPillSummaries.get(agentId) ?? null;
-    const summary = sanitizeSummaryForProvider(
-      persisted ?? buildFallbackSummaryFromLastUsage(live?.lastUsage),
-      provider,
-    );
-    const telemetry = sanitizeTelemetryForProvider(cachedTelemetry, provider);
+    const summary = persisted ?? buildFallbackSummaryFromLastUsage(live?.lastUsage, provider);
     return {
-      telemetry,
+      telemetry: cachedTelemetry,
       cachedSummary: summary,
       provider,
       status,
@@ -788,25 +782,12 @@ class TelemetryPillCoordinator {
     }, PILL_CACHE_FLUSH_MS);
   }
 
-  private stripAntigravityQuotaCache(agentId: string): void {
-    const persisted = this.cachedPillSummaries.get(agentId);
-    if (persisted?.quotaAvailable) {
-      this.cachedPillSummaries.set(agentId, {
-        ...persisted,
-        quotaAvailable: false,
-        quotaFiveRem: null,
-        quotaWeekRem: null,
-      });
-      this.schedulePillSummaryCacheFlush();
-    }
-  }
-
   private rememberPillSummary(agentId: string, data: SessionTelemetry): void {
     const summary = buildSummaryFromTelemetry(data);
     if (!summary) return;
     const entry = this.entries.get(agentId);
     if (entry) {
-      entry.cachedSummary = sanitizeSummaryForProvider(summary, entry.provider || data.provider);
+      entry.cachedSummary = summary;
     }
     const prev = this.cachedPillSummaries.get(agentId);
     if (
@@ -819,7 +800,9 @@ class TelemetryPillCoordinator {
       prev.ctxCompacted === summary.ctxCompacted &&
       prev.quotaAvailable === summary.quotaAvailable &&
       prev.quotaFiveRem === summary.quotaFiveRem &&
-      prev.quotaWeekRem === summary.quotaWeekRem
+      prev.quotaWeekRem === summary.quotaWeekRem &&
+      (prev.primaryWindowLabel ?? null) === (summary.primaryWindowLabel ?? null) &&
+      (prev.balanceSummary ?? null) === (summary.balanceSummary ?? null)
     ) {
       return;
     }
@@ -899,9 +882,24 @@ class TelemetryPillCoordinator {
     }
 
     const agentId = entry.agentId;
+    const liveCurrent = this.readLiveAgent(agentId);
+    if (
+      liveCurrent &&
+      (liveCurrent.archivedAt ||
+        liveCurrent.background ||
+        !liveCurrent.workspaceId ||
+        liveCurrent.status === "closed")
+    ) {
+      entry.stoppedForInactive = true;
+      if (typeof liveCurrent.status === "string" && liveCurrent.status) {
+        entry.status = liveCurrent.status;
+      }
+      return;
+    }
+
+    entry.stoppedForInactive = false;
     setAgentControllerWatched(agentId, true);
 
-    const liveCurrent = this.readLiveAgent(agentId);
     if (liveCurrent) {
       const liveBuilt = buildClientAgentSnapshotPayload(liveCurrent);
       if (liveBuilt) {
@@ -929,14 +927,12 @@ class TelemetryPillCoordinator {
       (event) => {
         if (this.disposed || this.entries.get(agentId) !== entry) return;
         entry.reconnectAttempts = 0;
-        const effectiveProvider = event.provider || entry.provider;
-        const sanitized = sanitizeTelemetryForProvider(event, effectiveProvider) ?? event;
-        entry.latest = sanitized;
+        entry.latest = event;
         if (event.provider) entry.provider = event.provider;
         if (event.status) entry.status = event.status;
-        this.rememberPillSummary(agentId, sanitized);
+        this.rememberPillSummary(agentId, event);
         this.rebuildEntrySnapshot(entry);
-        publishAgentTelemetry(agentId, sanitized);
+        publishAgentTelemetry(agentId, event);
         this.emitAgent(agentId);
       },
       {
@@ -972,6 +968,11 @@ class TelemetryPillCoordinator {
   }
 
   private handleRetainedAgentUpdate(entry: RetainedAgentEntry, agent: RawClientAgentSnapshot): void {
+    if (agent.archivedAt || agent.background || !agent.workspaceId || agent.status === "closed") {
+      return;
+    }
+
+    const prevStatus = entry.status;
     let changed = false;
     if (typeof agent.workspaceId === "string" && agent.workspaceId) {
       entry.workspaceId = agent.workspaceId;
@@ -979,21 +980,14 @@ class TelemetryPillCoordinator {
     if (typeof agent.provider === "string" && agent.provider && agent.provider !== entry.provider) {
       entry.provider = agent.provider;
       changed = true;
-      if (isAntigravityProvider(agent.provider)) {
-        this.stripAntigravityQuotaCache(entry.agentId);
-        entry.cachedSummary = sanitizeSummaryForProvider(entry.cachedSummary, agent.provider);
-        entry.latest = sanitizeTelemetryForProvider(entry.latest, agent.provider);
-      }
     }
     if (typeof agent.status === "string" && agent.status && agent.status !== entry.status) {
       entry.status = agent.status;
       changed = true;
     }
-    if (!entry.latest && !entry.cachedSummary && agent.lastUsage) {
-      const fallback = sanitizeSummaryForProvider(
-        buildFallbackSummaryFromLastUsage(agent.lastUsage),
-        entry.provider,
-      );
+    if (!entry.latest && !entry.cachedSummary) {
+      const persisted = this.cachedPillSummaries.get(entry.agentId) ?? null;
+      const fallback = persisted ?? buildFallbackSummaryFromLastUsage(agent.lastUsage, entry.provider);
       if (fallback) {
         entry.cachedSummary = fallback;
         changed = true;
@@ -1004,6 +998,23 @@ class TelemetryPillCoordinator {
     if (built) {
       entry.rawSnapshot = built.patch;
       entry.rawSnapshotSig = built.sig;
+    }
+
+    // Recover retained tabs whose agent runtime previously slept/closed (`status === "closed"`)
+    // and just woke back into an active state (`"running"` / `"idle"` / `"initializing"`).
+    const shouldRestartSub =
+      !this.disposed &&
+      entry.refCount > 0 &&
+      !entry.sub &&
+      (entry.stoppedForInactive ||
+        prevStatus === "closed" ||
+        (!entry.reconnectTimer && (entry.reconnectAttempts === 0 || entry.status === "running")));
+
+    if (shouldRestartSub) {
+      entry.reconnectAttempts = 0;
+      entry.stoppedForInactive = false;
+      this.startEntrySubscription(entry);
+    } else if (built) {
       this.scheduleSnapshotSync(entry, built.patch, built.sig);
     }
 
@@ -1061,6 +1072,7 @@ class TelemetryPillCoordinator {
   // -------------------------------------------------------------------------
 
   private teardownWorkspaceHeaderButtons(): void {
+    this.workspaceHeaderPlacementGen += 1;
     if (this.workspaceUpdateUnsub) {
       try {
         this.workspaceUpdateUnsub();
@@ -1139,22 +1151,27 @@ class TelemetryPillCoordinator {
       if (this.disposed || this.currentPrefs.entryPlacement !== "workspace_header") return;
       const raw = update as unknown as {
         kind?: string;
-        workspace?: { id?: string; archivedAt?: string | null };
+        id?: string;
+        workspace?: { id?: string; archivingAt?: string | null; archivedAt?: string | null };
         workspaceId?: string;
       };
-      if (raw.workspace?.id) {
-        if (raw.workspace.archivedAt) {
+      if (raw.kind === "remove") {
+        const removedId = raw.id ?? raw.workspaceId ?? raw.workspace?.id;
+        if (removedId) {
+          this.activeWorkspaceIds.delete(removedId);
+          this.reconcileWorkspaceHeaderButtons();
+        }
+      } else if (raw.workspace?.id) {
+        if (raw.workspace.archivingAt || raw.workspace.archivedAt) {
           this.activeWorkspaceIds.delete(raw.workspace.id);
         } else {
           this.activeWorkspaceIds.add(raw.workspace.id);
         }
         this.reconcileWorkspaceHeaderButtons();
-      } else if (raw.kind === "remove" && raw.workspaceId) {
-        this.activeWorkspaceIds.delete(raw.workspaceId);
-        this.reconcileWorkspaceHeaderButtons();
       }
     });
 
+    const placementGen = ++this.workspaceHeaderPlacementGen;
     void this.client.paseo.workspaces
       .list({
         includeBackground: false,
@@ -1162,15 +1179,27 @@ class TelemetryPillCoordinator {
         subscribe: {},
       })
       .then((result) => {
-        if (this.disposed || this.currentPrefs.entryPlacement !== "workspace_header") {
+        if (
+          this.disposed ||
+          this.currentPrefs.entryPlacement !== "workspace_header" ||
+          placementGen !== this.workspaceHeaderPlacementGen
+        ) {
           void result.subscription?.release().catch(() => {});
           return;
         }
-        const applyEntries = (entries: ReadonlyArray<{ id?: string; archivedAt?: string | null }>) => {
-          if (this.disposed || this.currentPrefs.entryPlacement !== "workspace_header") return;
+        const applyEntries = (
+          entries: ReadonlyArray<{ id?: string; archivingAt?: string | null; archivedAt?: string | null }>,
+        ) => {
+          if (
+            this.disposed ||
+            this.currentPrefs.entryPlacement !== "workspace_header" ||
+            placementGen !== this.workspaceHeaderPlacementGen
+          ) {
+            return;
+          }
           this.activeWorkspaceIds.clear();
           for (const ws of entries) {
-            if (ws.id && !ws.archivedAt) {
+            if (ws.id && !ws.archivingAt && !ws.archivedAt) {
               this.activeWorkspaceIds.add(ws.id);
             }
           }
@@ -1312,49 +1341,52 @@ export function startPillController(
 
   function QuotaPillItem({ agentId, workspaceId, openPopover }: PluginComposerPillItemProps) {
     const prefs = useSyncExternalStore(coordinator.subscribePrefs, coordinator.getPrefs);
-    const settingEnabled = prefs.pillLayout === "separate" && prefs.showQuotaPill;
-
-    // Read cold/live snapshot first so Antigravity short-circuits BEFORE retaining any subscription.
-    const subscribeAgent = useCallback(
-      (onChange: () => void) =>
-        settingEnabled && agentId ? coordinator.subscribeAgent(agentId, onChange) : NOOP_UNSUBSCRIBE,
-      [settingEnabled, agentId],
-    );
-    const getAgentSnapshot = useCallback(
-      () => (settingEnabled && agentId ? coordinator.getSnapshot(agentId) : EMPTY_PILL_SNAPSHOT),
-      [settingEnabled, agentId],
-    );
-    const state = useSyncExternalStore(subscribeAgent, getAgentSnapshot);
-
-    // Antigravity Safety Guard (Rule #1): never subscribe, probe, or render quota for Antigravity.
-    const isAgy =
-      isAntigravityProvider(state.provider) || isAntigravityProvider(state.telemetry?.provider);
-    const shouldRetain = settingEnabled && !isAgy;
-
-    useEffect(() => {
-      if (!shouldRetain || !agentId) return;
-      return coordinator.retain(agentId, workspaceId);
-    }, [shouldRetain, agentId, workspaceId]);
+    const enabled = prefs.pillLayout === "separate" && prefs.showQuotaPill;
+    const state = useSharedPillData(coordinator, agentId, workspaceId, enabled);
 
     const handlePress = useCallback(() => {
       openPopover(QuotaPopover);
     }, [openPopover]);
 
-    if (!shouldRetain) return null;
+    if (!enabled) return null;
 
     const d = state.telemetry;
     const c = d ? null : state.cachedSummary;
+    const effectiveProvider = (d?.provider ?? state.provider ?? "").toLowerCase().trim();
+    const isKnownProvider = effectiveProvider.length > 0 && effectiveProvider !== "unknown";
     const hasQuota = Boolean(d ? d.quota.available : c?.quotaAvailable);
-    if (!hasQuota) return null;
+    if (!hasQuota && !isKnownProvider) return null;
 
-    const quotaRem = d ? d.quota.fiveHourRemainingPct : (c?.quotaFiveRem ?? null);
+    const t = getStrings(prefs.language);
+    if (!hasQuota) {
+      return (
+        <ComposerPill
+          icon={makeRingSvg(0, ringColorForRemainingPct(null))}
+          label={t.pillTabQuota}
+          title={t.quotaTitle}
+          onPress={handlePress}
+        />
+      );
+    }
+
+    const b0 = d?.quota.balances?.[0] ?? null;
+    const derivedBalanceRemPct =
+      d && d.quota.fiveHourRemainingPct === null && b0 && b0.limit !== null && b0.limit > 0
+        ? b0.remaining !== null
+          ? Math.max(0, Math.min(100, (b0.remaining / b0.limit) * 100))
+          : b0.used !== null
+            ? Math.max(0, Math.min(100, (1 - b0.used / b0.limit) * 100))
+            : null
+        : null;
+    const quotaRem = d
+      ? (d.quota.fiveHourRemainingPct ?? d.quota.weeklyRemainingPct ?? derivedBalanceRemPct)
+      : (c?.quotaFiveRem ?? c?.quotaWeekRem ?? null);
     const label = d
       ? formatQuotaPillLabel(d, prefs)
       : c
-        ? formatQuotaSummaryLabel(hasQuota, c.quotaFiveRem, c.quotaWeekRem, prefs)
+        ? formatQuotaSummaryLabel(c, prefs)
         : "--";
     const icon = makeRingSvg(quotaRem ?? 0, ringColorForRemainingPct(quotaRem));
-    const t = getStrings(prefs.language);
 
     return (
       <ComposerPill
@@ -1409,28 +1441,10 @@ export function startPillController(
 
     const d = state.telemetry;
     const c = d ? null : state.cachedSummary;
-    const allowQuota =
-      !isAntigravityProvider(state.provider) && !isAntigravityProvider(d?.provider);
     const label = d
-      ? formatUnifiedPillLabel(
-          allowQuota
-            ? d
-            : {
-                ...d,
-                quota: {
-                  ...d.quota,
-                  available: false,
-                  fiveHourRemainingPct: null,
-                  weeklyRemainingPct: null,
-                },
-              },
-        )
+      ? formatUnifiedPillLabel(d, prefs)
       : c
-        ? formatUnifiedSummaryLabel(
-            allowQuota
-              ? c
-              : { ...c, quotaAvailable: false, quotaFiveRem: null, quotaWeekRem: null },
-          )
+        ? formatUnifiedSummaryLabel(c)
         : "--";
     const ctxPct = d ? d.context.usedPct : (c?.ctxUsedPct ?? 0);
     const icon = d

@@ -1,6 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
-import { Pressable, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { Platform, Pressable, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import {
   isAntigravityProvider,
   isCompactionDrop,
@@ -8,6 +9,7 @@ import {
   type TrackedProvider,
 } from "../shared/contracts.js";
 import type { FontDensity } from "../shared/settings.js";
+import { makeVendorSvg } from "./icons.js";
 import { isWebDocumentDark } from "./web.js";
 
 /**
@@ -24,6 +26,9 @@ export const ACCENT = {
   amber: "#D97706",
   amberSoft: "rgba(217, 119, 6, 0.115)",
   amberBorder: "rgba(217, 119, 6, 0.28)",
+  claude: "#DC6B42",
+  claudeSoft: "rgba(220, 107, 66, 0.105)",
+  claudeBorder: "rgba(220, 107, 66, 0.28)",
   red: "#DC2626",
   redSoft: "rgba(220, 38, 38, 0.105)",
   redBorder: "rgba(220, 38, 38, 0.28)",
@@ -119,13 +124,22 @@ export function getTypeScale(density: FontDensity): TypeScale {
   return TYPE_SCALES[density] ?? TYPE_SCALES.compact;
 }
 
+export function normalizeTrackedProvider(provider: string | null | undefined): TrackedProvider | null {
+  if (!provider) return null;
+  if (isAntigravityProvider(provider)) return "antigravity";
+  const p = provider.toLowerCase().trim();
+  if (p === "claude" || p.includes("anthropic")) return "claude";
+  if (p === "codex" || p.includes("openai")) return "codex";
+  return null;
+}
+
 export function providerAccent(provider: string): { solid: string; soft: string; border: string; label: string } {
   if (isAntigravityProvider(provider)) {
     return { solid: ACCENT.blue, soft: ACCENT.blueSoft, border: ACCENT.blueBorder, label: "Antigravity" };
   }
   const p = provider.toLowerCase();
   if (p === "claude") {
-    return { solid: ACCENT.amber, soft: ACCENT.amberSoft, border: ACCENT.amberBorder, label: "Claude" };
+    return { solid: ACCENT.claude, soft: ACCENT.claudeSoft, border: ACCENT.claudeBorder, label: "Claude" };
   }
   if (p === "codex") {
     return { solid: ACCENT.emerald, soft: ACCENT.emeraldSoft, border: ACCENT.emeraldBorder, label: "Codex" };
@@ -370,6 +384,97 @@ export function getInstrumentWellColors(theme: PluginTheme, tone: VialTone) {
 }
 
 /**
+ * Attach web-only CSS properties (boxShadow, backdropFilter, transition, cursor) safely
+ * while keeping iOS/Android native ViewStyle 100% clean.
+ */
+export function webStyle(css: Record<string, string | number | undefined>): ViewStyle {
+  if (Platform.OS !== "web") return {};
+  return css as unknown as ViewStyle;
+}
+
+/**
+ * V5 0.75px Optical Hairline Card Surface:
+ * Combines subtle layered ambient elevation, 0.75px optical outline, and top specular inner highlight
+ * on web/Electron, falling back cleanly to 1px border on native mobile.
+ */
+export function getOpticalCardStyle(
+  theme: PluginTheme,
+  opts?: { radius?: number; borderColor?: string; elevated?: boolean },
+): ViewStyle {
+  const dark = isDarkTheme(theme);
+  const radius = opts?.radius ?? 14;
+  const customBorder = opts?.borderColor;
+  if (Platform.OS !== "web") {
+    return {
+      borderRadius: radius,
+      backgroundColor: theme.colors.surface1,
+      borderWidth: 1,
+      borderColor: customBorder ?? theme.colors.border,
+    };
+  }
+  const hairline = customBorder ?? (dark ? "rgba(218, 230, 255, 0.095)" : "rgba(23, 22, 21, 0.09)");
+  const topSpec = dark ? "rgba(255, 255, 255, 0.075)" : "rgba(255, 255, 255, 0.92)";
+  const ambient = dark
+    ? "0 1px 3px rgba(0, 0, 0, 0.26), 0 6px 16px -6px rgba(0, 0, 0, 0.36)"
+    : "0 1px 2px rgba(23, 22, 21, 0.032), 0 5px 14px -6px rgba(23, 22, 21, 0.06)";
+  const bg =
+    opts?.elevated === false
+      ? theme.colors.surface1
+      : dark
+        ? theme.colors.surface1
+        : "#FFFFFF";
+  return {
+    borderRadius: radius,
+    backgroundColor: bg,
+    borderWidth: 0,
+    ...webStyle({
+      boxShadow: `${ambient}, 0 0 0 0.75px ${hairline}, inset 0 1px 0 ${topSpec}`,
+      transition: "box-shadow 180ms ease, border-color 180ms ease",
+    }),
+  };
+}
+
+/**
+ * Subtle machined recessed inner shadow for OpticalVial instrument wells on web.
+ */
+export function getOpticalWellStyle(theme: PluginTheme): ViewStyle {
+  const dark = isDarkTheme(theme);
+  return webStyle({
+    boxShadow: dark
+      ? "inset 0 2px 6px rgba(0, 0, 0, 0.34)"
+      : "inset 0 1.5px 4px rgba(23, 22, 21, 0.065)",
+  });
+}
+
+/**
+ * Crisp elevated pill micro-shadow (for SegmentedControl active thumb & tactile chips).
+ */
+export function getOpticalPillShadow(theme: PluginTheme): ViewStyle {
+  const dark = isDarkTheme(theme);
+  return webStyle({
+    boxShadow: dark
+      ? "0 2px 6px rgba(0, 0, 0, 0.34), 0 0 0 0.5px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.11)"
+      : "0 1px 2.5px rgba(23, 22, 21, 0.085), 0 0 0 0.5px rgba(23, 22, 21, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
+  });
+}
+
+/**
+ * Progressive frosted glass veil for sticky dashboard toolbar when scrolled > 6px.
+ */
+export function getStickyToolbarStyle(theme: PluginTheme, scrolled: boolean): ViewStyle {
+  if (Platform.OS !== "web" || !scrolled) return {};
+  const dark = isDarkTheme(theme);
+  return webStyle({
+    backgroundColor: dark ? "rgba(18, 19, 23, 0.82)" : "rgba(239, 238, 233, 0.82)",
+    backdropFilter: "blur(18px) saturate(1.4)",
+    WebkitBackdropFilter: "blur(18px) saturate(1.4)",
+    boxShadow: dark
+      ? "0 8px 22px -12px rgba(0, 0, 0, 0.62), inset 0 -1px 0 rgba(218, 230, 255, 0.085)"
+      : "0 8px 20px -12px rgba(23, 22, 21, 0.18), inset 0 -1px 0 rgba(23, 22, 21, 0.085)",
+  });
+}
+
+/**
  * Tactile cross-platform button with subtle press scale and opacity feedback.
  */
 export function TactileButton({
@@ -392,15 +497,160 @@ export function TactileButton({
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
+        webStyle({
+          cursor: disabled ? "not-allowed" : "pointer",
+          transition: "transform 120ms ease, opacity 140ms ease, box-shadow 160ms ease",
+        }),
         style,
         {
-          opacity: disabled ? 0.5 : pressed ? 0.78 : 1,
-          transform: [{ scale: pressed && !disabled ? 0.98 : 1 }],
+          opacity: disabled ? 0.48 : pressed ? 0.78 : 1,
+          transform: [{ scale: pressed && !disabled ? 0.975 : 1 }],
         },
       ]}
     >
       {children}
     </Pressable>
+  );
+}
+
+/**
+ * V5 Luma-grade Geometric Vendor Micro-Badge:
+ * Crisp zero-<defs> vector logo inside a subtle specular-highlighted micro-tile.
+ */
+export function VendorBadge({
+  provider,
+  theme,
+  size = "sm",
+}: {
+  provider: TrackedProvider | string;
+  theme: PluginTheme;
+  size?: "xs" | "sm" | "md" | "lg";
+}) {
+  const tracked = normalizeTrackedProvider(provider);
+  const dark = isDarkTheme(theme);
+  const tone = providerAccent(provider);
+
+  const dims =
+    size === "lg"
+      ? { box: 32, icon: 17, radius: 10 }
+      : size === "md"
+        ? { box: 24, icon: 14, radius: 7.5 }
+        : size === "sm"
+          ? { box: 19, icon: 11.5, radius: 6 }
+          : { box: 14, icon: 12.5, radius: 4 };
+
+  if (!tracked) {
+    const trimmed = typeof provider === "string" ? provider.trim() : "";
+    if (trimmed && trimmed.toLowerCase() !== "unknown" && typeof ProviderIcon === "function") {
+      return (
+        <View
+          style={{
+            width: dims.box,
+            height: dims.box,
+            borderRadius: dims.radius,
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          <ProviderIcon provider={trimmed} size={dims.icon} color={tone.solid} />
+        </View>
+      );
+    }
+    const dotSize = size === "lg" ? 9 : size === "md" ? 7.5 : 6;
+    return (
+      <View
+        style={{
+          width: dotSize,
+          height: dotSize,
+          borderRadius: dotSize / 2,
+          backgroundColor: tone.solid,
+          flexShrink: 0,
+        }}
+      />
+    );
+  }
+
+  const fillHex =
+    tracked === "antigravity"
+      ? dark
+        ? "#60A5FA"
+        : "#2563EB"
+      : tracked === "claude"
+        ? dark
+          ? "#EE875B"
+          : "#DC6B42"
+        : dark
+          ? "#34D399"
+          : "#0E9F6E";
+
+  const svgIcon = makeVendorSvg(tracked, fillHex);
+
+  if (size === "xs") {
+    return (
+      <View
+        style={{
+          width: dims.box,
+          height: dims.box,
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+        }}
+      >
+        <Icon icon={svgIcon} size={dims.icon} color={fillHex} />
+      </View>
+    );
+  }
+
+  const tileBg =
+    tracked === "antigravity"
+      ? dark
+        ? "rgba(96, 165, 250, 0.14)"
+        : "rgba(37, 99, 235, 0.085)"
+      : tracked === "claude"
+        ? dark
+          ? "rgba(238, 135, 91, 0.15)"
+          : "rgba(220, 107, 66, 0.10)"
+        : dark
+          ? "rgba(52, 211, 153, 0.14)"
+          : "rgba(14, 159, 110, 0.095)";
+
+  const tileBorder =
+    tracked === "antigravity"
+      ? dark
+        ? "rgba(96, 165, 250, 0.30)"
+        : "rgba(37, 99, 235, 0.22)"
+      : tracked === "claude"
+        ? dark
+          ? "rgba(238, 135, 91, 0.32)"
+          : "rgba(220, 107, 66, 0.25)"
+        : dark
+          ? "rgba(52, 211, 153, 0.30)"
+          : "rgba(14, 159, 110, 0.24)";
+
+  return (
+    <View
+      style={[
+        {
+          width: dims.box,
+          height: dims.box,
+          borderRadius: dims.radius,
+          backgroundColor: tileBg,
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+          borderWidth: Platform.OS === "web" ? 0 : 1,
+          borderColor: tileBorder,
+        },
+        webStyle({
+          boxShadow: dark
+            ? `inset 0 1px 0 rgba(255,255,255,0.11), inset 0 0 0 0.75px ${tileBorder}`
+            : `inset 0 1px 0 rgba(255,255,255,0.68), inset 0 0 0 0.75px ${tileBorder}`,
+        }),
+      ]}
+    >
+      <Icon icon={svgIcon} size={dims.icon} color={fillHex} />
+    </View>
   );
 }
 
@@ -445,7 +695,7 @@ export function TintedPill({
 }
 
 /**
- * Ultra-clean V3 quiet provider indicator (tiny 6px colored dot + muted text, zero noisy background box)
+ * V5 Quiet Provider Indicator: geometric vendor vector glyph + crisp typography
  * for popover headers and frameless hero eyebrows.
  */
 export function ProviderDotLabel({
@@ -462,7 +712,7 @@ export function ProviderDotLabel({
   const tone = providerAccent(provider);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1, minWidth: 0 }}>
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tone.solid, flexShrink: 0 }} />
+      <VendorBadge provider={provider} theme={theme} size="xs" />
       <Text
         numberOfLines={1}
         style={{ fontSize, fontWeight: "500", color: theme.colors.foregroundMuted, flexShrink: 1 }}
@@ -476,7 +726,7 @@ export function ProviderDotLabel({
 export function ProviderPill({
   provider,
   theme,
-  fontSize = 10,
+  fontSize = 10.5,
 }: {
   provider: TrackedProvider | string;
   theme: PluginTheme;
@@ -488,14 +738,10 @@ export function ProviderPill({
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 4.5,
-        paddingHorizontal: 6.5,
-        paddingVertical: 2,
-        borderRadius: 99,
-        backgroundColor: tone.soft,
+        gap: 5.5,
       }}
     >
-      <View style={{ width: 5.5, height: 5.5, borderRadius: 3, backgroundColor: tone.solid }} />
+      <VendorBadge provider={provider} theme={theme} size="sm" />
       <Text style={{ fontSize, fontWeight: "600", color: theme.colors.foreground }}>
         {tone.label}
       </Text>

@@ -4,13 +4,13 @@ Tasks Board adds a multi-lane Kanban board screen to Paseo for monitoring active
 
 ## How it works
 
-The client subscribes to the selected Paseo host's agents, workspaces, projects, and providers to group conversations into five live lanes: Waiting, Running, To Review, Done, and Archived. A companion desktop keyboard handler supports lane navigation and 1/2/3 instant permission approval (Allow Once, Always Allow / Session, and Deny) with keycap indicators on cards and in the details inspector.
+The client subscribes to the selected Paseo host's agents, workspaces, projects, and providers to group conversations into five live lanes: Needs Input, Running, To Review, Done, and Archived. A companion desktop keyboard handler supports lane navigation and 1/2/3 instant permission approval (Allow Once, Always Allow / Session, and Deny) with keycap indicators on cards and in the details inspector.
 
 The daemon-side service persists read/unread marks under `<PASEO_HOME>/plugin-data/paseo-tasks-board/`, fetches recent conversation excerpts on demand for the details inspector, and delegates stop or unarchive actions through the Paseo SDK (falling back to the local `paseo` CLI when needed).
 
 ## Setup
 
-- Requires Paseo 0.18.0 or newer with plugins enabled on the target host.
+- Requires Paseo 0.21.0 or newer with plugins enabled on the target host.
 - Works on desktop, web, iOS, and Android. Keyboard navigation, 1/2/3 quick permission approval, context menus, and resizable inspector dragging apply to web and desktop clients.
 
 ## Capabilities, settings, and data

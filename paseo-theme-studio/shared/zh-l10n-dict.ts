@@ -416,6 +416,17 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   "Open image": "查看图片",
   "This plugin is not installed or listed": "该插件未安装或未上架",
 
+  // Paseo 0.21.2 Schedules & Host PR auto-archive controls (hardcoded English)
+  "Archive on finish": "完成后归档",
+  "Default mode": "默认模式",
+  "Select mode": "选择模式",
+  "No modes found": "未找到可用模式",
+  "No modes are available for this model.": "当前模型暂无可用模式。",
+  "Archive merged PR workspaces": "自动归档已合并 PR 的工作区",
+  "Automatically archive clean Paseo workspaces after their pull request is merged":
+    "在拉取请求合并后，自动归档无未提交更改的 Paseo 工作区",
+  "Unable to update workspaces": "无法更新工作区设置",
+
   // Startup / Open Project & Workspace route recovery screens
   "Add a project": "添加项目",
   "Open a folder on your machine": "打开此机器上的文件夹",
@@ -553,6 +564,7 @@ const ZH_MIXED_SAFE_PATTERNS: readonly UiPattern[] = [
   { re: /^(\d+) 个未 push 的 commit$/, replace: (_, n) => `${n} 个未推送的提交` },
   { re: /^Host 状态：([^\r\n]{1,48})$/, replace: (_, status) => `主机状态：${status}` },
   { re: /^在 ([^\r\n]{1,48}) 中打开 workspace$/, replace: (_, target) => `在 ${target} 中打开工作区` },
+  { re: /^为 ([^\r\n]{1,64}) 新建 workspace$/, replace: (_, project) => `为 ${project} 新建工作区` },
   { re: /^([^\r\n]{1,48}) Provider 详情$/, replace: (_, name) => `${name} 提供方详情` },
   {
     re: /^无法加载 daemon 日志：([^\r\n]{1,180})$/,
@@ -580,6 +592,20 @@ const ZH_MIXED_SAFE_PATTERNS: readonly UiPattern[] = [
     replace: (_, a, t, tabs) =>
       `这会归档 ${a} 个智能体，关闭 ${t} 个终端，并关闭 ${tabs} 个标签。已关闭终端中任何正在运行的进程都会立即停止。`,
   },
+  // Paseo 0.21.3–0.21.4 archive toast & running-agent confirmation templates
+  { re: /^已归档 (\d+) 个 Agent$/, replace: (_, n) => `已归档 ${n} 个智能体` },
+  {
+    re: /^将停止 (\d+) 个正在运行的 Agent（撤销无法恢复已停止的轮次）$/,
+    replace: (_, n) => `将停止 ${n} 个正在运行的智能体（撤销无法恢复已停止的轮次）`,
+  },
+  { re: /^(\d+) 个正在运行的 Agent$/, replace: (_, n) => `${n} 个正在运行的智能体` },
+  {
+    re: /^这会归档 (\d+) 个 Agent，并关闭 (\d+) 个 Terminal。已关闭 Terminal 中任何正在运行的进程都会立即停止。$/,
+    replace: (_, a, t) =>
+      `这会归档 ${a} 个智能体，并关闭 ${t} 个终端。已关闭终端中任何正在运行的进程都会立即停止。`,
+  },
+  { re: /^这会归档 (\d+) 个 Agent，并关闭 (\d+) 个标签。$/, replace: (_, a, tabs) => `这会归档 ${a} 个智能体，并关闭 ${tabs} 个标签。` },
+  { re: /^这会归档 (\d+) 个 Agent。$/, replace: (_, a) => `这会归档 ${a} 个智能体。` },
 ];
 
 // Lowercase plugin slug, owner/slug, or @scope/pkg (never matches English sentences or file paths).
@@ -810,6 +836,18 @@ export const ZH_MIXED_EXACT_MAP: Readonly<Record<string, string>> = {
   "没有已启用的可导入 Provider。": "没有已启用的可导入提供方。",
   "重新加载 Agent 以更新 skills、MCPs 或登录状态。":
     "重新加载智能体以更新技能、MCP 或登录状态。",
+  "已归档 Agent": "已归档智能体",
+  "此 Agent 已归档": "此智能体已归档",
+  "停止 Agent": "停止智能体",
+  "归档正在运行的 Agent？": "归档正在运行的智能体？",
+  "此 Agent 仍在运行。归档会停止该 Agent 并关闭标签。":
+    "此智能体仍在运行，归档会停止该智能体并关闭标签页。",
+  "正在重新加载 Agent...": "正在重新加载智能体…",
+  "已重新加载 Agent": "已重新加载智能体",
+  "重新加载 Agent 失败": "重新加载智能体失败",
+  "关闭 Agent 失败": "关闭智能体失败",
+  "已重新加载 Agent，但提供方的历史记录与此对话不一致，因此未同步":
+    "已重新加载智能体，但提供方的历史记录与此对话不一致，因此未同步",
 
   // Workspace, project, worktree, terminal & scripts
   "新建 workspace": "新建工作区",

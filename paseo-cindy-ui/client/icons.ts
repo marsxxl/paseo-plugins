@@ -158,6 +158,14 @@ export function resolveEngineGlyphKind(
   return matchModelFamilyGlyphKind(model) ?? "generic";
 }
 
+/** True when Cindy provides a dedicated brand/engine SVG rather than the generic fallback mark. */
+export function hasCustomCindyIcon(
+  provider: string | null | undefined,
+  model?: string | null,
+): boolean {
+  return resolveEngineGlyphKind(provider, model) !== "generic";
+}
+
 /**
  * Returns the provider/brand mark for model rows, rail, and composer pill
  * (e.g. Anthropic A\, OpenAI blossom, OpenCode block O, Pi π, Antigravity floating arch, Gemini 4-point star).

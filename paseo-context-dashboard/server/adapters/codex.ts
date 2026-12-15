@@ -44,6 +44,8 @@ const DIR_LIST_TTL_MS = 20_000;
 const DIRECT_MISS_REFRESH_COOLDOWN_MS = 2_500;
 const FALLBACK_PATH_TTL_MS = 10_000;
 const NEGATIVE_PATH_TTL_MS = 5_000;
+const MAX_ACTIVE_HOGS = 32;
+const KEEP_TOP_HOGS = 14;
 
 const parsedCache = new Map<string, { mtimeMs: number; size: number; parsed: ParsedSessionLog }>();
 
@@ -72,8 +74,15 @@ function isPathOwnedByOtherAgent(candidatePath: string, currentAgentId: string):
   return false;
 }
 
-export function evictCodexAgentCache(agentId: string): void {
+export function evictCodexAgentCache(
+  agentId: string,
+  options?: { invalidateParsedFile?: boolean },
+): void {
+  const existing = agentPathCache.get(agentId);
   agentPathCache.delete(agentId);
+  if (options?.invalidateParsedFile && existing?.path) {
+    parsedCache.delete(existing.path);
+  }
 }
 
 export function invalidateCodexPathCaches(): void {
@@ -500,14 +509,24 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
   const rawCat: Record<CategoryKey, number> = emptyRawCategories();
 
   const callMetaById = new Map<string, { name: string; label: string; ts: number | null }>();
-  let activeHogs: Array<{
+  interface ActiveHogCandidate {
     id: string;
     category: CategoryKey;
     toolName: string | null;
     label: string;
     tokens: number;
     step: number;
-  }> = [];
+  }
+  let activeHogs: ActiveHogCandidate[] = [];
+  const pushActiveHog = (hog: ActiveHogCandidate) => {
+    activeHogs.push(hog);
+    if (activeHogs.length > MAX_ACTIVE_HOGS) {
+      const recent = activeHogs.slice(-2);
+      const older = activeHogs.slice(0, -2);
+      older.sort((a, b) => b.tokens - a.tokens);
+      activeHogs = [...older.slice(0, KEEP_TOP_HOGS), ...recent];
+    }
+  };
 
   let pendingTurnOutFromRecords = 0;
   let pendingTurnOutFromCounts = 0;
@@ -759,7 +778,7 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
         } else if (role === "user") {
           rawCat.user += tok;
           if (tok >= 400) {
-            activeHogs.push({
+            pushActiveHog({
               id: `u-${steps}`,
               category: "user",
               toolName: null,
@@ -771,7 +790,7 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
         } else {
           rawCat.assistant += tok;
           if (tok >= 800) {
-            activeHogs.push({
+            pushActiveHog({
               id: `a-${steps}`,
               category: "assistant",
               toolName: null,
@@ -813,7 +832,7 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
           if (dt >= 40 && dt <= 120_000) observedToolMs += dt;
         }
         if (tok >= 500) {
-          activeHogs.push({
+          pushActiveHog({
             id: `to-${steps}`,
             category: "tool_io",
             toolName: meta?.name ?? "tool",

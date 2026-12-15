@@ -60,7 +60,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Warm ivory paper, deep ink & burnt-orange accent",
     taglineZh: "暖调象牙纸感底色，深墨文字与焦橙强调",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#efeee9",
       foreground: "#151314",
@@ -85,7 +85,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Pure-white canvas, neutral ink & Codex cobalt accent",
     taglineZh: "纯白极简画布、浅灰侧边栏与 Codex 蓝强调",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#ffffff",
       foreground: "#0d0d0d",
@@ -110,7 +110,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Warm alabaster paper, cream sidebar & terracotta clay",
     taglineZh: "暖白纸感画布、米白侧边栏与赤陶橙强调",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#faf9f5",
       foreground: "#141413",
@@ -135,7 +135,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Ivory paper with pure black ink for crisp reading",
     taglineZh: "象牙纸底搭配纯黑文字，阅读最锐利清晰",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#efeee9",
       foreground: "#000000",
@@ -160,7 +160,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Neutral charcoal canvas, soft dark sidebar & cobalt",
     taglineZh: "零偏色中性炭黑画布、深灰侧栏与 Codex 蓝",
     appearance: "dark",
-    syntaxSuggestion: "github-dark",
+    syntaxSuggestion: "github",
     colors: {
       background: "#181818",
       foreground: "#ffffff",
@@ -210,7 +210,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Luminous porcelain light field, mist-blue chrome & sky accent",
     taglineZh: "晴空白瓷光场、雾蓝侧边栏与克制天蓝强调",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#f6f9fd",
       foreground: "#161f2e",
@@ -235,7 +235,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Quiet obsidian porcelain, deep indigo chrome & ice-sky accent",
     taglineZh: "曜石深瓷画布、静谧靛黑侧栏与冰蓝天光强调",
     appearance: "dark",
-    syntaxSuggestion: "github-dark",
+    syntaxSuggestion: "github",
     colors: {
       background: "#121823",
       foreground: "#e6edf8",
@@ -260,7 +260,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Cool engineering paper, anodized aluminum chrome & signal orange",
     taglineZh: "冷调工程纸底、阳极铝灰侧栏与 TE 信号橙强调",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#f1f1ed",
       foreground: "#141517",
@@ -285,7 +285,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Matte anodized black chassis, machined gray chrome & instrument orange",
     taglineZh: "哑光阳极黑机身、工程灰侧栏与仪表信号橙强调",
     appearance: "dark",
-    syntaxSuggestion: "github-dark",
+    syntaxSuggestion: "github",
     colors: {
       background: "#141517",
       foreground: "#ecece8",
@@ -310,7 +310,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Silvery frost mist, specular glass rim & aurora azure accent",
     taglineZh: "银白冰雾画布、镜面折光高光边与极光水蓝强调",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#eef3f8",
       foreground: "#111822",
@@ -335,7 +335,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Midnight crystal slate, silver prism rim & glacier cyan accent",
     taglineZh: "深寒玄青棱镜、冷银折光内描边与冰晶青蓝强调",
     appearance: "dark",
-    syntaxSuggestion: "github-dark",
+    syntaxSuggestion: "github",
     colors: {
       background: "#0d131a",
       foreground: "#eaf2fa",
@@ -360,7 +360,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Soft sage washi paper, calm moss chrome & matcha pine accent",
     taglineZh: "淡鼠尾草和纸、浅苔侧边栏与沉稳松墨绿强调",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#f2f5ef",
       foreground: "#17211b",
@@ -385,7 +385,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Low-fatigue pine charcoal, moss slate chrome & bamboo jade accent",
     taglineZh: "低疲劳松墨画布、深林侧边栏与柔玉竹绿强调",
     appearance: "dark",
-    syntaxSuggestion: "github-dark",
+    syntaxSuggestion: "github",
     colors: {
       background: "#111916",
       foreground: "#e6efe9",
@@ -410,7 +410,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Stark gallery paper, razor-clean black ink & Swiss signal red",
     taglineZh: "冷白展览纸底、纯黑排印秩序与瑞士信号红点睛",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#f6f6f6",
       foreground: "#0b0b0c",
@@ -435,7 +435,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Void monochrome chassis, hairline graphite grid & Nothing signal red",
     taglineZh: "深曜单色机身、石墨细格线与 Nothing 信号红点睛",
     appearance: "dark",
-    syntaxSuggestion: "github-dark",
+    syntaxSuggestion: "github",
     colors: {
       background: "#0d0d0f",
       foreground: "#f4f4f5",
@@ -460,7 +460,7 @@ export const CURATED_PRESETS: readonly ThemePreset[] = [
     taglineEn: "Warm rose-parchment paper, soft plum ink & muted rosewood accent",
     taglineZh: "暖粉信笺纸底、深梅墨字与枯玫瑰红柔雾强调",
     appearance: "light",
-    syntaxSuggestion: "github-light",
+    syntaxSuggestion: "github",
     colors: {
       background: "#faf4ed",
       foreground: "#393552",

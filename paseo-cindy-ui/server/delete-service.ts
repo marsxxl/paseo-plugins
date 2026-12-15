@@ -11,6 +11,8 @@ import type { deleteAgentRpc, deleteWorkspaceRpc } from "../shared/contracts";
  * Antigravity Safety & Resource Notes:
  * - Zero background timers, zero lifecycle hooks, zero polling, zero quota probing.
  * - Zero `.send()`, `.run()`, `.create()`, `respondToPermission()`, `listUsage()`, or `fetch()`.
+ * - Strictly scoped to Paseo's own records (`workspaces` + `agents` + `paseo.db`); never touches
+ *   underlying Provider/Agent native sessions or storage (OpenCode, Codex, Claude, Pi, Antigravity).
  * - Every deletion executes strictly on explicit user click + confirmation, scoped to the local host.
  */
 
@@ -23,10 +25,18 @@ const DELETE_TIMEOUT_MS = 15_000;
 const VERSION_TIMEOUT_MS = 3_000;
 const MAX_CLI_CONCURRENCY = 4;
 const MAX_CLI_QUEUE = 32;
+const MAX_ERROR_DETAIL_CHARS = 320;
 const TRUNCATED_LIST_ERROR =
   "Agent list truncated after 10,000 entries; refusing partial permanent delete";
 const CLI_HOME_MISMATCH_ERROR =
   "Paseo CLI reported agent not found, but it still exists in the connected daemon (check PASEO_HOME / --home)";
+
+const FULL_PASEO_AGENT_FILTER = {
+  includeArchived: true,
+  includeBackground: true,
+  includeInternal: true,
+  excludeSubagents: false,
+} as const;
 
 interface CliCommand {
   readonly command: string;
@@ -50,6 +60,32 @@ const agentDeletesInFlight = new Map<string, Promise<AgentDeleteOutput>>();
 
 function isSafeEntityId(id: string): boolean {
   return SAFE_ID_RE.test(id) && !id.includes("..");
+}
+
+function truncateErrorText(text: string): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= MAX_ERROR_DETAIL_CHARS) return compact;
+  return `${compact.slice(0, MAX_ERROR_DETAIL_CHARS - 1)}…`;
+}
+
+function extractExecErrorMessage(err: unknown): string {
+  const parts: string[] = [];
+  if (err && typeof err === "object") {
+    const rec = err as { stderr?: unknown; stdout?: unknown; message?: unknown };
+    if (typeof rec.stderr === "string" && rec.stderr.trim()) {
+      parts.push(rec.stderr.trim());
+    }
+    if (typeof rec.stdout === "string" && rec.stdout.trim()) {
+      parts.push(rec.stdout.trim());
+    }
+    if (parts.length === 0 && typeof rec.message === "string" && rec.message.trim()) {
+      parts.push(rec.message.trim());
+    }
+  }
+  if (parts.length === 0) {
+    parts.push(err instanceof Error ? err.message : String(err));
+  }
+  return truncateErrorText(parts.join(" | "));
 }
 
 function isNotFoundError(message: string): boolean {
@@ -92,7 +128,7 @@ async function readCandidateCliVersion(candidatePath: string): Promise<string | 
   try {
     const res = await execCommand(candidatePath, ["--version"], {
       timeout: VERSION_TIMEOUT_MS,
-      env: buildCliEnv(),
+      env: buildCliEnv(candidatePath),
     });
     return parseSemverString(res.stdout) ?? parseSemverString(res.stderr);
   } catch {
@@ -119,11 +155,14 @@ async function withCliSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-function buildCliEnv(): NodeJS.ProcessEnv {
+function buildCliEnv(command?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   const paseoHome = process.env.PASEO_HOME?.trim();
   if (paseoHome) {
     env.PASEO_HOME = paseoHome;
+  }
+  if (command === process.execPath) {
+    env.ELECTRON_RUN_AS_NODE = "1";
   }
   return env;
 }
@@ -324,7 +363,10 @@ async function listWorkspaceAgentIds(
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     const res = await paseo.agents.list({
       includeBackground: true,
-      filter: { includeArchived: true },
+      filter: {
+        ...FULL_PASEO_AGENT_FILTER,
+        workspaceId,
+      },
       page: cursor ? { limit: PAGE_LIMIT, cursor } : { limit: PAGE_LIMIT },
     });
 
@@ -376,13 +418,13 @@ async function inspectAgentArchivedState(
     refreshError = err;
   }
 
-  // Fallback scan in case refresh() returned null (e.g. archived session).
+  // Fallback scan in case refresh() returned null (e.g. archived/internal/background session).
   let cursor: string | undefined;
   let truncated = false;
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     const res = await paseo.agents.list({
       includeBackground: true,
-      filter: { includeArchived: true },
+      filter: FULL_PASEO_AGENT_FILTER,
       page: cursor ? { limit: PAGE_LIMIT, cursor } : { limit: PAGE_LIMIT },
     });
     for (const entry of res.entries) {
@@ -459,7 +501,7 @@ async function preflightWorkspaceCliHomeMatch(
       }
       return null;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = extractExecErrorMessage(err);
       if (isCliSpawnError(err, msg)) {
         cachedCliPromise = null;
         return msg;
@@ -503,7 +545,7 @@ async function execDeleteAgent(
     );
     return { deleted: true, error: null };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = extractExecErrorMessage(err);
     if (isCliSpawnError(err, msg)) {
       cachedCliPromise = null;
       return { deleted: false, error: msg };
@@ -551,7 +593,8 @@ async function runDeleteWorkspace(
     };
   }
 
-  // Authoritatively enumerate agents belonging to workspaceId on the server.
+  // Authoritatively enumerate every Paseo agent belonging to workspaceId on the server
+  // (active, archived, background, internal, and subagents).
   let agentList: string[];
   try {
     agentList = await listWorkspaceAgentIds(paseo, workspaceId);
@@ -581,7 +624,7 @@ async function runDeleteWorkspace(
   }
 
   const homeArgs = getDaemonHomeArgs();
-  const env = buildCliEnv();
+  const env = buildCliEnv(cli?.command);
   if (cli && agentList.length > 0) {
     const preflightError = await preflightWorkspaceCliHomeMatch(
       paseo,
@@ -601,12 +644,54 @@ async function runDeleteWorkspace(
     }
   }
 
+  // Desensitize workspace metadata before archiving so Paseo's native Archived workspaces
+  // list no longer exposes the deleted conversation's custom title or pinned state.
+  // Snapshot original values first so we can best-effort restore them if archive() fails.
+  const workspaceRef = paseo.workspaces.ref(workspaceId);
+  let previousTitle: string | null = null;
+  let wasPinned = false;
+  try {
+    const workspaceSnap = await workspaceRef.refresh();
+    if (workspaceSnap) {
+      if (typeof workspaceSnap.title === "string" && workspaceSnap.title.length > 0) {
+        previousTitle = workspaceSnap.title;
+      }
+      wasPinned = Boolean(workspaceSnap.pinnedAt);
+    }
+  } catch (err) {
+    console.warn("[paseo-cindy-ui] failed to snapshot workspace before delete:", err);
+  }
+
+  let clearedWorkspaceTitle = false;
+  try {
+    await workspaceRef.setTitle(null);
+    clearedWorkspaceTitle = true;
+  } catch (err) {
+    console.warn(
+      "[paseo-cindy-ui] failed to clear workspace title before archive; continuing delete:",
+      err,
+    );
+  }
+
+  let clearedWorkspacePin = false;
+  if (wasPinned) {
+    try {
+      await workspaceRef.setPinned(false);
+      clearedWorkspacePin = true;
+    } catch (err) {
+      console.warn(
+        "[paseo-cindy-ui] failed to clear workspace pin before archive; continuing delete:",
+        err,
+      );
+    }
+  }
+
   // Archive the workspace BEFORE hard-deleting its agents so a failed archive
   // never leaves an open workspace with destroyed sessions.
   let archivedWorkspace = false;
   let archiveError: string | null = null;
   try {
-    const res = await paseo.workspaces.ref(workspaceId).archive();
+    const res = await workspaceRef.archive();
     if (res.error) {
       archiveError = res.error;
     } else {
@@ -617,6 +702,26 @@ async function runDeleteWorkspace(
   }
 
   if (archiveError || !archivedWorkspace) {
+    if (clearedWorkspaceTitle && previousTitle !== null) {
+      try {
+        await workspaceRef.setTitle(previousTitle);
+      } catch (restoreErr) {
+        console.warn(
+          "[paseo-cindy-ui] failed to restore workspace title after archive failure:",
+          restoreErr,
+        );
+      }
+    }
+    if (clearedWorkspacePin && wasPinned) {
+      try {
+        await workspaceRef.setPinned(true);
+      } catch (restoreErr) {
+        console.warn(
+          "[paseo-cindy-ui] failed to restore workspace pin after archive failure:",
+          restoreErr,
+        );
+      }
+    }
     return {
       ok: false,
       deletedAgentCount: 0,
@@ -724,7 +829,13 @@ async function runDeleteAgent(
     };
   }
 
-  const result = await execDeleteAgent(paseo, cli, getDaemonHomeArgs(), buildCliEnv(), agentId);
+  const result = await execDeleteAgent(
+    paseo,
+    cli,
+    getDaemonHomeArgs(),
+    buildCliEnv(cli.command),
+    agentId,
+  );
   if (result.error) {
     return { ok: false, deletedAgentCount: 0, error: result.error };
   }

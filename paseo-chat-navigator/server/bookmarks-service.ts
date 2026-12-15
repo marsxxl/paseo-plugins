@@ -345,25 +345,27 @@ export class BookmarksService {
   }
 
   async list(input: RpcInput<typeof listBookmarksRpc>): Promise<{ bookmarks: BookmarkItem[] }> {
-    let all: BookmarkItem[];
-    try {
-      const state = await this.readDiskState();
-      if (state.kind === "corrupt") {
-        // Never overwrite or poison cache on read; keep last known good cache if any.
+    return this.enqueue(async () => {
+      let all: BookmarkItem[];
+      try {
+        const state = await this.readDiskState();
+        if (state.kind === "corrupt") {
+          // Never overwrite or poison cache on read; keep last known good cache if any.
+          all = this.cache ?? [];
+        } else {
+          all = state.items;
+        }
+      } catch {
         all = this.cache ?? [];
-      } else {
-        all = state.items;
       }
-    } catch {
-      all = this.cache ?? [];
-    }
 
-    const filtered = all.filter((item) => {
-      if (input.agentId && item.agentId !== input.agentId) return false;
-      if (input.workspaceId && item.workspaceId !== input.workspaceId) return false;
-      return true;
+      const filtered = all.filter((item) => {
+        if (input.agentId && item.agentId !== input.agentId) return false;
+        if (input.workspaceId && item.workspaceId !== input.workspaceId) return false;
+        return true;
+      });
+      return { bookmarks: filtered };
     });
-    return { bookmarks: filtered };
   }
 
   async upsert(

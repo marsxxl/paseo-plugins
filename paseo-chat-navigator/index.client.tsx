@@ -1,17 +1,15 @@
-import type { PluginAgentSnapshot, PluginCleanup, PluginTimelineData } from "@getpaseo/plugin";
+import type { PluginCleanup, PluginTimelineData } from "@getpaseo/plugin";
 import {
   type PluginButtonIconProps,
   type PluginButtonRegistration,
   type PluginClientContext,
-  type PluginComposerItemProps,
-  useAgent,
-  useAgents,
-  useComposer,
-  useComposers,
+  type PluginComposerPillItemProps,
+  useSettings,
 } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import {
+  chatNavigatorSettings,
   COMPACT_TOOL_KIND,
   COMPACT_TOOL_VERSION,
   CompactToolDataSchema,
@@ -30,10 +28,6 @@ import { createSettingsScreen } from "./client/settings-screen";
 import { ChatNavigatorStore } from "./client/store";
 import { buildCompactToolData, shouldHideToolCall } from "./client/timeline-turns";
 import { installChatNavigatorWebBridge, type WebBridgeConfig } from "./client/web";
-
-const ACTIVE_AGENTS_QUERY = {
-  where: (a: PluginAgentSnapshot) => !a.background,
-};
 
 function shortHash(raw: string): string {
   let hash = 0x811c9dc5;
@@ -59,103 +53,32 @@ export default function contribute(client: PluginClientContext) {
   const store = new ChatNavigatorStore(client);
   let disposed = false;
 
-  function ActiveAgentSync({ agentId }: { agentId: string }) {
-    const workspaceId = useAgent(agentId, (a) => a.workspaceId);
-    useEffect(() => {
-      store.markActiveAgent(agentId, workspaceId ?? undefined);
-    }, [agentId, workspaceId]);
-    return null;
-  }
-
-  // Zero-UI composer bridge keeps theme, toast, and active workspace/agent synced even when header button is hidden.
-  function ComposerContextBridge(props: PluginComposerItemProps) {
+  // Zero-UI composer pill bridge receives { workspaceId, agentId, theme } directly as props
+  // without subscribing to composer text (zero per-keystroke re-renders), and hydrates host settings.
+  function ComposerContextBridge({ workspaceId, agentId, theme }: PluginComposerPillItemProps) {
     const toast = useToast();
-    const composer = useComposer();
-    const focusedComposers = useComposers({ focused: true });
-    const agentRefs = useAgents(ACTIVE_AGENTS_QUERY);
-    const [matchedAgentId, setMatchedAgentId] = useState<string | null>(null);
-    const matchedAgentIdRef = useRef<string | null>(null);
-    const composerRef = useRef(composer);
-    composerRef.current = composer;
-    const lastMissedScanKeyRef = useRef<string | null>(null);
-
-    const runtimeProps = props as PluginComposerItemProps & {
-      workspaceId?: unknown;
-      agentId?: unknown;
-    };
-    const propWorkspaceId =
-      typeof runtimeProps.workspaceId === "string" && runtimeProps.workspaceId
-        ? runtimeProps.workspaceId
-        : null;
-    const propAgentId =
-      typeof runtimeProps.agentId === "string" && runtimeProps.agentId
-        ? runtimeProps.agentId
-        : null;
-
-    const focusedComposer = focusedComposers[0] ?? null;
-    const composerContext = composer.context;
-    const agentIdsKey = agentRefs.map((ref) => ref.id).join("\0");
+    const settingsState = useSettings(chatNavigatorSettings);
 
     useEffect(() => store.registerToast(toast), [toast]);
     useEffect(() => {
-      store.registerTheme(props.theme);
-    }, [props.theme]);
+      store.registerTheme(theme);
+    }, [theme]);
 
     useEffect(() => {
-      if (propWorkspaceId) {
-        store.markActiveWorkspace(propWorkspaceId);
+      if (settingsState.status === "ready") {
+        store.syncObservedSettings(settingsState.values, settingsState.revision);
       }
-    }, [propWorkspaceId]);
+    }, [settingsState]);
 
     useEffect(() => {
-      const currentComposer = composerRef.current;
-      const target =
-        focusedComposer ??
-        (composerContext === "agent" && !store.getLastActiveAgentId() ? currentComposer : null);
-
-      if (!target || target.context !== "agent") {
-        return;
+      if (agentId) {
+        store.markActiveAgent(agentId, workspaceId || undefined);
+      } else if (workspaceId) {
+        store.markActiveWorkspace(workspaceId);
       }
+    }, [agentId, workspaceId]);
 
-      // Fast path when host supplies runtime agentId matching the target composer
-      if (target === currentComposer && propAgentId) {
-        lastMissedScanKeyRef.current = null;
-        if (matchedAgentIdRef.current !== propAgentId) {
-          matchedAgentIdRef.current = propAgentId;
-          setMatchedAgentId(propAgentId);
-        }
-        return;
-      }
-
-      // O(1) fast path on prompt keystrokes when the active agent hasn't changed
-      const prevId = matchedAgentIdRef.current;
-      if (prevId) {
-        const resolvedPrev = client.composers({ agentId: prevId });
-        if (resolvedPrev.length > 0 && resolvedPrev[0] === target) {
-          return;
-        }
-        lastMissedScanKeyRef.current = null;
-      } else {
-        // Avoid scanning all agentRefs on every prompt keystroke when no agent matched yet
-        const scanKey = `${agentIdsKey}|${composerContext}|${Boolean(focusedComposer)}|${target.agent.provider ?? ""}|${target.agent.model ?? ""}`;
-        if (lastMissedScanKeyRef.current === scanKey) {
-          return;
-        }
-        lastMissedScanKeyRef.current = scanKey;
-      }
-
-      for (const ref of agentRefs) {
-        const resolved = client.composers({ agentId: ref.id });
-        if (resolved.length > 0 && resolved[0] === target) {
-          lastMissedScanKeyRef.current = null;
-          matchedAgentIdRef.current = ref.id;
-          setMatchedAgentId(ref.id);
-          return;
-        }
-      }
-    }, [agentIdsKey, agentRefs, composerContext, focusedComposer, propAgentId]);
-
-    return matchedAgentId ? <ActiveAgentSync agentId={matchedAgentId} /> : null;
+    return null;
   }
 
   // Header button icon component tracks active workspace, active agent, theme, and live toast API
@@ -184,8 +107,9 @@ export default function contribute(client: PluginClientContext) {
   const CompactToolRow = createCompactToolRenderer(store);
   const SettingsScreen = createSettingsScreen(store);
 
-  const removeComposerBridge = client.addComposerItem({
+  const removeComposerBridge = client.addComposerPillItem({
     id: "chat-navigator-context-bridge",
+    title: initialCopy.pluginTitle,
     Component: ComposerContextBridge,
   });
 

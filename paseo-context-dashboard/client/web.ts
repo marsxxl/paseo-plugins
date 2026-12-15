@@ -20,6 +20,8 @@ export interface CachedPillSummary {
   quotaAvailable: boolean;
   quotaFiveRem: number | null;
   quotaWeekRem: number | null;
+  primaryWindowLabel?: string | null;
+  balanceSummary?: string | null;
   savedAtMs: number;
 }
 
@@ -91,6 +93,16 @@ export function readCachedPillSummaries(): Map<string, CachedPillSummary> {
           quotaAvailable: rec.quotaAvailable === true,
           quotaFiveRem: asFiniteOrNull(rec.quotaFiveRem),
           quotaWeekRem: asFiniteOrNull(rec.quotaWeekRem),
+          ...(typeof rec.primaryWindowLabel === "string"
+            ? { primaryWindowLabel: rec.primaryWindowLabel.trim() || null }
+            : rec.primaryWindowLabel === null
+              ? { primaryWindowLabel: null }
+              : {}),
+          ...(typeof rec.balanceSummary === "string"
+            ? { balanceSummary: rec.balanceSummary.trim() || null }
+            : rec.balanceSummary === null
+              ? { balanceSummary: null }
+              : {}),
           savedAtMs,
         },
       ]);
@@ -165,9 +177,11 @@ export function isWebDocumentDark(): boolean | null {
     const dataTheme = (el.getAttribute("data-theme") ?? "").toLowerCase();
     if (dataTheme.includes("dark")) return true;
     if (dataTheme.includes("light")) return false;
-    const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
-    if (/\bdark\b/.test(cls)) return true;
-    if (/\blight\b/.test(cls)) return false;
+    const cls = typeof el.className === "string" ? el.className : "";
+    if (/\b(?:dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkNikus|darkPureBlack|pluginDark)\b/i.test(cls)) {
+      return true;
+    }
+    if (/\b(?:light|pluginLight)\b/i.test(cls)) return false;
   }
 
   for (const el of [body, docEl]) {
@@ -1083,4 +1097,87 @@ export function pickLocalImageDataUrl(): Promise<string | null> {
     };
     input.click();
   });
+}
+
+interface WebDrawerKeyEvent {
+  key?: string;
+  defaultPrevented?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  target?: {
+    tagName?: string;
+    isContentEditable?: boolean;
+    closest?: (selector: string) => unknown;
+  } | null;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+  stopImmediatePropagation?: () => void;
+}
+
+interface WebDrawerKeyGlobal {
+  addEventListener?: (
+    type: string,
+    listener: (ev: WebDrawerKeyEvent) => void,
+    capture?: boolean,
+  ) => void;
+  removeEventListener?: (
+    type: string,
+    listener: (ev: WebDrawerKeyEvent) => void,
+    capture?: boolean,
+  ) => void;
+  document?: {
+    querySelector?: (selector: string) => unknown;
+  };
+}
+
+const HOST_OVERLAY_SELECTOR =
+  '[data-testid="command-center-panel"], [data-menu-surface="true"], [role="dialog"], [aria-modal="true"]';
+
+export function subscribeWebDrawerKeys(handlers: {
+  onEscape: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+}): () => void {
+  if (Platform.OS !== "web") {
+    return () => {};
+  }
+  const g = globalThis as unknown as WebDrawerKeyGlobal;
+  if (typeof g.addEventListener !== "function") {
+    return () => {};
+  }
+  const onKey = (ev: WebDrawerKeyEvent) => {
+    if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+    const target = ev.target;
+    const tag = (target?.tagName ?? "").toUpperCase();
+    if (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      target?.isContentEditable ||
+      target?.closest?.('[contenteditable="true"], [contenteditable=""], [data-testid="terminal-surface"]')
+    ) {
+      return;
+    }
+    if (g.document?.querySelector?.(HOST_OVERLAY_SELECTOR)) {
+      return;
+    }
+    if (ev.key === "Escape") {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      ev.stopImmediatePropagation?.();
+      handlers.onEscape();
+    } else if (ev.key === "ArrowLeft") {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      handlers.onPrev();
+    } else if (ev.key === "ArrowRight") {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      handlers.onNext();
+    }
+  };
+  g.addEventListener("keydown", onKey, true);
+  return () => {
+    g.removeEventListener?.("keydown", onKey, true);
+  };
 }

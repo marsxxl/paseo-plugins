@@ -20,6 +20,77 @@ export function isCompactionDrop(prevTokens: number, curTokens: number): boolean
   );
 }
 
+/**
+ * Normalizes Paseo runtime `lastUsage` token counts across provider semantics.
+ * Anthropic/Claude typically reports `inputTokens` excluding `cachedInputTokens`, whereas
+ * OpenAI/Codex/Gemini typically report `inputTokens` including `cachedInputTokens`.
+ */
+export function normalizeFallbackUsageTokens(
+  provider: string | null | undefined,
+  usage: {
+    inputTokens?: number | null;
+    cachedInputTokens?: number | null;
+    outputTokens?: number | null;
+    contextWindowUsedTokens?: number | null;
+  } | null | undefined,
+): {
+  uncachedInputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  usedTokens: number;
+} {
+  const inTok =
+    typeof usage?.inputTokens === "number" && Number.isFinite(usage.inputTokens) && usage.inputTokens > 0
+      ? usage.inputTokens
+      : 0;
+  const cachedTok =
+    typeof usage?.cachedInputTokens === "number" &&
+    Number.isFinite(usage.cachedInputTokens) &&
+    usage.cachedInputTokens > 0
+      ? usage.cachedInputTokens
+      : 0;
+  const outTok =
+    typeof usage?.outputTokens === "number" && Number.isFinite(usage.outputTokens) && usage.outputTokens > 0
+      ? usage.outputTokens
+      : 0;
+  const usedFromRuntime =
+    typeof usage?.contextWindowUsedTokens === "number" &&
+    Number.isFinite(usage.contextWindowUsedTokens) &&
+    usage.contextWindowUsedTokens > 0
+      ? usage.contextWindowUsedTokens
+      : 0;
+
+  const low = (provider ?? "").toLowerCase();
+  const isAnthropicStyle = low.includes("claude") || low.includes("anthropic");
+  let inputIncludesCached: boolean;
+  if (cachedTok <= 0) {
+    inputIncludesCached = false;
+  } else if (inTok < cachedTok) {
+    // If inputTokens < cachedInputTokens, inputTokens cannot already include cachedInputTokens.
+    inputIncludesCached = false;
+  } else if (isAnthropicStyle) {
+    // Anthropic reports non-cached input_tokens unless the runtime normalized inputTokens to total prompt tokens.
+    inputIncludesCached =
+      usedFromRuntime > 0 &&
+      inTok + cachedTok > usedFromRuntime * 1.15 &&
+      inTok <= usedFromRuntime * 1.05;
+  } else {
+    inputIncludesCached = true;
+  }
+
+  const uncachedInputTokens = inputIncludesCached ? Math.max(0, inTok - cachedTok) : inTok;
+  const totalTokens = cachedTok + uncachedInputTokens + outTok;
+  const usedTokens = usedFromRuntime > 0 ? usedFromRuntime : totalTokens;
+  return {
+    uncachedInputTokens,
+    cachedInputTokens: cachedTok,
+    outputTokens: outTok,
+    totalTokens,
+    usedTokens,
+  };
+}
+
 export const CategoryKeySchema = z.enum([
   "tool_io",
   "assistant",
@@ -69,16 +140,46 @@ export const ContextHogSummarySchema = z.object({
 });
 export type ContextHogSummary = z.infer<typeof ContextHogSummarySchema>;
 
+export const QuotaToneSchema = z.enum(["default", "ok", "warning", "danger"]);
+export type QuotaTone = z.infer<typeof QuotaToneSchema>;
+
 export const QuotaWindowItemSchema = z.object({
   id: z.string(),
   label: z.string(),
   shortLabel: z.string(),
+  summary: z.boolean().optional(),
   usedPct: z.number().nullable(),
   remainingPct: z.number().nullable(),
   resetsAt: z.string().nullable(),
-  tone: z.enum(["default", "ok", "warning", "danger"]),
+  runsOutAt: z.string().nullable().optional(),
+  shortfallPct: z.number().nullable().optional(),
+  tone: QuotaToneSchema,
 });
 export type QuotaWindowItem = z.infer<typeof QuotaWindowItemSchema>;
+
+export const QuotaBalanceUnitSchema = z.enum(["tokens", "usd", "credits", "requests"]);
+export type QuotaBalanceUnit = z.infer<typeof QuotaBalanceUnitSchema>;
+
+export const QuotaBalanceItemSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  shortLabel: z.string().optional(),
+  used: z.number().nullable(),
+  remaining: z.number().nullable(),
+  limit: z.number().nullable(),
+  unit: QuotaBalanceUnitSchema,
+  resetsAt: z.string().nullable(),
+  tone: QuotaToneSchema,
+});
+export type QuotaBalanceItem = z.infer<typeof QuotaBalanceItemSchema>;
+
+export const QuotaDetailItemSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  value: z.string(),
+  tone: QuotaToneSchema,
+});
+export type QuotaDetailItem = z.infer<typeof QuotaDetailItemSchema>;
 
 export const QuotaSnapshotSchema = z.object({
   available: z.boolean(),
@@ -92,7 +193,12 @@ export const QuotaSnapshotSchema = z.object({
   weeklyUsedPct: z.number().nullable(),
   weeklyResetsAt: z.string().nullable(),
   windows: z.array(QuotaWindowItemSchema),
+  balances: z.array(QuotaBalanceItemSchema).optional(),
+  details: z.array(QuotaDetailItemSchema).optional(),
   observedAt: z.string().nullable(),
+  stale: z.boolean().optional(),
+  staleReason: z.string().nullable().optional(),
+  retryAt: z.string().nullable().optional(),
 });
 export type QuotaSnapshot = z.infer<typeof QuotaSnapshotSchema>;
 
@@ -392,6 +498,7 @@ export const refreshTelemetryRpc = defineRpc({
   input: z.object({
     agentId: z.string().optional(),
     allowQuotaFetch: z.boolean().optional(),
+    forceHostUsageRefresh: z.boolean().optional(),
   }),
   output: z.object({
     ok: z.boolean(),

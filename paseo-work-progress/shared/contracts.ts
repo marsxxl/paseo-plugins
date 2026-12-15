@@ -40,7 +40,8 @@ export const ProgressMilestoneDataSchema = z.object({
   note: z.string().optional(),
   deltaAction: z
     .object({
-      kind: z.enum(["create", "update"]),
+      kind: z.enum(["create", "update", "delete"]),
+      taskId: z.string().optional(),
       title: z.string(),
       status: StepStatusSchema.optional(),
     })
@@ -67,6 +68,7 @@ export const WorkProgressSettingsSchema = z.object({
   showWhenIdle: z.boolean().default(true),
   showWithoutSteps: z.boolean().default(true),
   showSidebarBadge: z.boolean().default(true),
+  showChatFooter: z.boolean().default(false),
   injectGuidance: z.boolean().default(true),
   forceChineseSteps: z.boolean().default(true),
   language: LanguageModeSchema.default("auto"),
@@ -79,6 +81,7 @@ export const DEFAULT_WORK_PROGRESS_SETTINGS: WorkProgressSettingsValues = {
   showWhenIdle: true,
   showWithoutSteps: true,
   showSidebarBadge: true,
+  showChatFooter: false,
   injectGuidance: true,
   forceChineseSteps: true,
   language: "auto",

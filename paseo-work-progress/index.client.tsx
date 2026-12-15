@@ -1,40 +1,32 @@
 import type { PluginCleanup, PluginTimelineData } from "@getpaseo/plugin";
-import {
-  type PluginClientContext,
-  type PluginComposerItemProps,
-  useSettings,
-} from "@getpaseo/plugin/client";
-import { useEffect } from "react";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
 import {
   PROGRESS_MILESTONE_KIND,
   PROGRESS_MILESTONE_VERSION,
   ProgressMilestoneDataSchema,
   type TimelineDisplayMode,
-  workProgressSettings,
 } from "./shared/contracts";
+import { createWorkProgressChatFooter } from "./client/chat-footer";
 import { getCopy, resolveLocale } from "./client/i18n";
 import { clearIconCache } from "./client/icons";
 import { createMilestoneRenderer } from "./client/milestone-card";
-import { buildMilestoneDataFromToolCall } from "./client/progress-parser";
+import {
+  buildMilestoneDataFromTodoItem,
+  buildMilestoneDataFromToolCall,
+} from "./client/progress-parser";
 import { createProgressPillItem } from "./client/progress-pill";
+import { disposePopoverTickTimers } from "./client/progress-popover";
 import { WorkProgressStore } from "./client/progress-store";
 import { createSettingsScreen } from "./client/settings-screen";
 import { removeSpinnerStyles } from "./client/web";
 import { createWorkspaceProgressBadge } from "./client/workspace-badge";
 
-function createSettingsBridge(store: WorkProgressStore) {
-  return function SettingsBridge(_props: PluginComposerItemProps) {
-    const state = useSettings(workProgressSettings);
-    const readyRevision = state.status === "ready" ? state.revision : null;
-    const readyValues = state.status === "ready" ? state.values : null;
+type TransformerKind = "original" | "hidden" | "rendered";
 
-    useEffect(() => {
-      if (state.status !== "ready" || !readyValues) return;
-      store.hydrateFromSettings(readyValues);
-    }, [state.status, readyRevision, readyValues]);
-
-    return null;
-  };
+function toTransformerKind(mode: TimelineDisplayMode): TransformerKind {
+  if (mode === "original") return "original";
+  if (mode === "hidden") return "hidden";
+  return "rendered";
 }
 
 function runSafeCleanup(fn: (() => unknown) | null | undefined): void {
@@ -54,40 +46,48 @@ export default function contribute(client: PluginClientContext) {
   const copy = getCopy(resolveLocale(store.getSettings().language, client.i18n.locale));
   let disposed = false;
 
-  const SettingsBridge = createSettingsBridge(store);
   const ProgressPillItem = createProgressPillItem(client, store);
   const MilestoneCard = createMilestoneRenderer(store);
   const WorkspaceProgressBadge = createWorkspaceProgressBadge(store);
+  const ChatFooterItem = createWorkProgressChatFooter(store);
   const SettingsScreen = createSettingsScreen(store);
 
-  let removeTransformer: PluginCleanup | null = null;
-  let registeredMode: TimelineDisplayMode | null = null;
+  let removeToolTransformer: PluginCleanup | null = null;
+  let removeTodoTransformer: PluginCleanup | null = null;
+  let registeredKind: TransformerKind | null = null;
 
   const unregisterTransformer = () => {
-    if (!removeTransformer) return;
-    const cleanup = removeTransformer;
-    removeTransformer = null;
-    runSafeCleanup(cleanup);
+    if (removeToolTransformer) {
+      const cleanup = removeToolTransformer;
+      removeToolTransformer = null;
+      runSafeCleanup(cleanup);
+    }
+    if (removeTodoTransformer) {
+      const cleanup = removeTodoTransformer;
+      removeTodoTransformer = null;
+      runSafeCleanup(cleanup);
+    }
   };
 
   // Paseo caches timeline transform results until the transformer registration changes.
-  // Re-registering (or unregistering for "original") on timelineMode changes invalidates that cache.
+  // Both "milestone" and "compact" emit the identical progress-milestone payload, so only
+  // transitions to/from "original" or "hidden" need transformer re-registration.
   const syncTransformer = () => {
     if (disposed) {
       unregisterTransformer();
       return;
     }
 
-    const mode = store.getSettings().timelineMode;
-    if (mode === registeredMode) return;
-    registeredMode = mode;
+    const kind = toTransformerKind(store.getSettings().timelineMode);
+    if (kind === registeredKind) return;
+    registeredKind = kind;
 
     unregisterTransformer();
-    if (mode === "original") {
+    if (kind === "original") {
       return;
     }
 
-    removeTransformer = client.addTimelineTransformer({
+    removeToolTransformer = client.addTimelineTransformer({
       id: "work-progress-steps",
       query: { itemType: "tool_call" },
       transform({ item, phase }) {
@@ -96,7 +96,7 @@ export default function contribute(client: PluginClientContext) {
           return undefined;
         }
 
-        if (mode === "hidden") {
+        if (kind === "hidden") {
           return { items: [] };
         }
 
@@ -113,16 +113,38 @@ export default function contribute(client: PluginClientContext) {
         };
       },
     });
+
+    removeTodoTransformer = client.addTimelineTransformer({
+      id: "work-progress-todos",
+      query: { itemType: "todo" },
+      transform({ item, phase }) {
+        const data = buildMilestoneDataFromTodoItem(item, phase);
+        if (!data) {
+          return undefined;
+        }
+
+        if (kind === "hidden") {
+          return { items: [] };
+        }
+
+        return {
+          items: [
+            {
+              type: "plugin",
+              id: `work-progress-${data.callId}`,
+              kind: PROGRESS_MILESTONE_KIND,
+              version: PROGRESS_MILESTONE_VERSION,
+              data: data as unknown as PluginTimelineData,
+            },
+          ],
+        };
+      },
+    });
   };
 
   syncTransformer();
   const unsubSettings = store.subscribeSettings(() => {
     syncTransformer();
-  });
-
-  const removeSettingsBridge = client.addComposerItem({
-    id: "work-progress-settings-bridge",
-    Component: SettingsBridge,
   });
 
   const removeComposerPill = client.addComposerPillItem({
@@ -145,6 +167,14 @@ export default function contribute(client: PluginClientContext) {
     Component: WorkspaceProgressBadge,
   });
 
+  const removeChatFooter =
+    typeof client.addChatFooterItem === "function"
+      ? client.addChatFooterItem({
+          id: "work-progress-footer",
+          Component: ChatFooterItem,
+        })
+      : () => {};
+
   const removeSettingsScreen = client.addSettingsScreen({
     id: "work-progress",
     title: copy.pluginTitle,
@@ -164,12 +194,13 @@ export default function contribute(client: PluginClientContext) {
     runSafeCleanup(unsubSettings);
     runSafeCleanup(unregisterTransformer);
     runSafeCleanup(removeComposerPill);
+    runSafeCleanup(disposePopoverTickTimers);
     runSafeCleanup(() => store.dispose());
     runSafeCleanup(removeSpinnerStyles);
     runSafeCleanup(clearIconCache);
-    runSafeCleanup(removeSettingsBridge);
     runSafeCleanup(removeRenderer);
     runSafeCleanup(removeWorkspaceBadge);
+    runSafeCleanup(removeChatFooter);
     runSafeCleanup(removeSettingsScreen);
   };
 }

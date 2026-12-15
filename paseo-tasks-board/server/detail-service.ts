@@ -24,12 +24,26 @@ function trimText(raw: string | undefined | null, limit = MAX_SNIPPET_CHARS): st
   return cleaned.length > limit ? `${cleaned.slice(0, limit)}…` : cleaned;
 }
 
+function firstNonEmptyLine(raw: string | undefined | null, limit = 80): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) {
+      return trimmed.length > limit ? `${trimmed.slice(0, limit)}…` : trimmed;
+    }
+  }
+  return undefined;
+}
+
 function summarizeToolItem(item: Extract<AgentTimelineItem, { type: "tool_call" }>): {
   name: string;
   status: string;
   summary?: string;
 } {
   const detail = item.detail;
+  const mcpServer = typeof item.mcp?.server === "string" ? item.mcp.server.trim() : "";
+  const mcpTool = typeof item.mcp?.tool === "string" ? item.mcp.tool.trim() : "";
+  const displayName = mcpServer && mcpTool ? `${mcpServer}.${mcpTool}` : item.name;
   let summary: string | undefined;
   if (detail) {
     if (detail.type === "shell" && detail.command) {
@@ -43,10 +57,21 @@ function summarizeToolItem(item: Extract<AgentTimelineItem, { type: "tool_call" 
       summary = detail.query.slice(0, 80);
     } else if (detail.type === "fetch" && detail.url) {
       summary = detail.url.slice(0, 80);
+    } else if (detail.type === "sub_agent") {
+      summary = firstNonEmptyLine(
+        detail.description ?? detail.subAgentType ?? detail.childSessionId,
+        80,
+      );
+    } else if (detail.type === "worktree_setup") {
+      summary = firstNonEmptyLine(detail.branchName || detail.worktreePath, 80);
+    } else if (detail.type === "plain_text") {
+      summary = firstNonEmptyLine(detail.label ?? detail.text, 80);
+    } else if (detail.type === "plan") {
+      summary = firstNonEmptyLine(detail.text, 80);
     }
   }
   return {
-    name: item.name,
+    name: displayName,
     status: item.status,
     ...(summary ? { summary } : {}),
   };

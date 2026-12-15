@@ -1,6 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import {
+  Platform,
   Pressable,
   type StyleProp,
   Text,
@@ -9,11 +11,12 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { StepStatus } from "../shared/contracts";
+import { makeVendorSvg, type KnownVendor } from "./icons";
 import { isWebDocumentDark } from "./web";
 
 /**
- * V3 Paper Precision Instrument visual tokens — unified with paseo-context-dashboard
- * for both Paseo Light (warm stone) and Dark (neutral charcoal) themes.
+ * V5 Optical Precision visual tokens — unified verbatim with paseo-context-dashboard V5
+ * for both Paseo Light (warm stone / porcelain) and Dark (neutral charcoal / obsidian) themes.
  */
 export const ACCENT = {
   blue: "#2563EB",
@@ -21,6 +24,9 @@ export const ACCENT = {
   blueSoftStrong: "rgba(37, 99, 235, 0.13)",
   blueBorder: "rgba(37, 99, 235, 0.25)",
   blueTrack: "rgba(37, 99, 235, 0.20)",
+  claude: "#DC6B42",
+  claudeSoft: "rgba(220, 107, 66, 0.115)",
+  claudeBorder: "rgba(220, 107, 66, 0.28)",
   emerald: "#0E9F6E",
   emeraldSoft: "rgba(14, 159, 110, 0.105)",
   emeraldBorder: "rgba(14, 159, 110, 0.26)",
@@ -34,6 +40,45 @@ export const ACCENT = {
   slateMid: "#64748B",
   slateLight: "#94A3B8",
 } as const;
+
+export function webStyle(css: Record<string, string | number | undefined>): ViewStyle {
+  if (Platform.OS !== "web") return {};
+  return css as unknown as ViewStyle;
+}
+
+/**
+ * V5 0.75px Optical Hairline Card Surface with subtle ambient elevation + top specular inner rim.
+ */
+export function getOpticalCardStyle(
+  theme: PluginTheme,
+  opts?: { radius?: number; borderColor?: string; elevated?: boolean },
+): ViewStyle {
+  const dark = isDarkTheme(theme);
+  const radius = opts?.radius ?? 11;
+  const customBorder = opts?.borderColor;
+  if (Platform.OS !== "web") {
+    return {
+      borderRadius: radius,
+      backgroundColor: theme.colors.surface1,
+      borderWidth: 1,
+      borderColor: customBorder ?? theme.colors.border,
+    };
+  }
+  const hairline = customBorder ?? (dark ? "rgba(218, 230, 255, 0.095)" : "rgba(15, 23, 42, 0.09)");
+  const topSpec = dark ? "rgba(255, 255, 255, 0.075)" : "rgba(255, 255, 255, 0.90)";
+  const ambient = dark
+    ? "0 1px 3px rgba(0, 0, 0, 0.26), 0 6px 16px -6px rgba(0, 0, 0, 0.36)"
+    : "0 1px 2px rgba(15, 23, 42, 0.032), 0 5px 14px -6px rgba(15, 23, 42, 0.06)";
+  return {
+    borderRadius: radius,
+    backgroundColor: theme.colors.surface1,
+    borderWidth: 0,
+    ...webStyle({
+      boxShadow: `${ambient}, 0 0 0 0.75px ${hairline}, inset 0 1px 0 ${topSpec}`,
+      transition: "box-shadow 180ms ease, border-color 180ms ease",
+    }),
+  };
+}
 
 export const TABULAR_NUMS: TextStyle = {
   fontVariant: ["tabular-nums"],
@@ -178,11 +223,11 @@ export function getProviderAccent(provider: string): {
       label: "Antigravity",
     };
   }
-  if (p === "claude") {
+  if (p === "claude" || p.includes("anthropic")) {
     return {
-      solid: ACCENT.amber,
-      soft: ACCENT.amberSoft,
-      border: ACCENT.amberBorder,
+      solid: ACCENT.claude,
+      soft: ACCENT.claudeSoft,
+      border: ACCENT.claudeBorder,
       label: "Claude",
     };
   }
@@ -230,10 +275,14 @@ export function TactileButton({
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
+        webStyle({
+          cursor: disabled ? "not-allowed" : "pointer",
+          transition: "transform 120ms ease, opacity 140ms ease, box-shadow 160ms ease",
+        }),
         style,
         {
           opacity: disabled ? 0.5 : pressed ? 0.78 : 1,
-          transform: [{ scale: pressed && !disabled ? 0.98 : 1 }],
+          transform: [{ scale: pressed && !disabled ? 0.975 : 1 }],
         },
       ]}
     >
@@ -282,9 +331,95 @@ export function TintedStatusBadge({
   );
 }
 
+function normalizeKnownVendor(provider: string): KnownVendor | null {
+  const p = provider.trim().toLowerCase();
+  if (p === "antigravity" || p.includes("antigravity") || p === "agy") return "antigravity";
+  if (p === "claude" || p.includes("anthropic")) return "claude";
+  if (p === "codex" || p.includes("openai")) return "codex";
+  return null;
+}
+
 /**
- * Quiet V3 provider indicator (tiny 6px colored dot + muted text, zero background box)
- * matching paseo-context-dashboard's ProviderDotLabel verbatim.
+ * V5 Geometric Vendor Micro-Badge — unified verbatim with paseo-context-dashboard V5.
+ */
+export function VendorBadge({
+  provider,
+  theme,
+  size = "sm",
+}: {
+  provider: string;
+  theme: PluginTheme;
+  size?: "xs" | "sm";
+}) {
+  const known = normalizeKnownVendor(provider);
+  const dark = isDarkTheme(theme);
+  const tone = getProviderAccent(provider);
+  const dims = size === "xs" ? { box: 16, icon: 10.5, radius: 4.5 } : { box: 18, icon: 11.5, radius: 5.5 };
+
+  if (!known) {
+    const trimmed = provider.trim();
+    if (trimmed && typeof ProviderIcon === "function") {
+      return (
+        <View
+          style={{
+            width: dims.box,
+            height: dims.box,
+            borderRadius: dims.radius,
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          <ProviderIcon provider={trimmed} size={dims.icon} color={tone.solid} />
+        </View>
+      );
+    }
+    return (
+      <View
+        style={{
+          width: 6,
+          height: 6,
+          borderRadius: 3,
+          backgroundColor: tone.solid,
+          flexShrink: 0,
+        }}
+      />
+    );
+  }
+
+  const fillHex =
+    known === "antigravity"
+      ? dark ? "#60A5FA" : ACCENT.blue
+      : known === "claude"
+        ? dark ? "#EE875B" : ACCENT.claude
+        : dark ? "#34D399" : ACCENT.emerald;
+
+  return (
+    <View
+      style={[
+        {
+          width: dims.box,
+          height: dims.box,
+          borderRadius: dims.radius,
+          backgroundColor: tone.soft,
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+        },
+        Platform.OS === "web"
+          ? webStyle({
+              boxShadow: `inset 0 0 0 0.75px ${tone.border}, inset 0 1px 0 ${dark ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.65)"}`,
+            })
+          : { borderWidth: 0.75, borderColor: tone.border },
+      ]}
+    >
+      <Icon icon={makeVendorSvg(known, fillHex)} size={dims.icon} color={fillHex} />
+    </View>
+  );
+}
+
+/**
+ * V5 provider indicator with crisp zero-<defs> geometric VendorBadge + muted text.
  */
 export function ProviderDotLabel({
   provider,
@@ -303,25 +438,17 @@ export function ProviderDotLabel({
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 5,
+        gap: 5.5,
         flexShrink: 1,
         minWidth: 0,
       }}
     >
-      <View
-        style={{
-          width: 6,
-          height: 6,
-          borderRadius: 3,
-          backgroundColor: tone.solid,
-          flexShrink: 0,
-        }}
-      />
+      <VendorBadge provider={provider} theme={theme} size="xs" />
       <Text
         numberOfLines={1}
         style={{
           fontSize,
-          fontWeight: "500",
+          fontWeight: "600",
           color: theme.colors.foregroundMuted,
           flexShrink: 1,
         }}
@@ -415,14 +542,14 @@ export function HairlineMetricCell({
 }
 
 /**
- * V3 Precision Segmented Step Bar — clean surface2 track with crisp 2px gaps
- * and restrained Emerald / Cobalt / Red segments matching paseo-context-dashboard SegmentedBar.
+ * V5 Precision Recessed Segmented Step Bar — micro-well track with rounded specular segments
+ * and subtle luminous active indicator aligned with paseo-context-dashboard QuotaMeter20.
  */
 export function SegmentedStepBar({
   statuses,
   palette,
   height = 5.5,
-  gap = 2,
+  gap = 2.5,
 }: {
   statuses: readonly StepStatus[];
   palette: ProgressPalette;
@@ -430,19 +557,30 @@ export function SegmentedStepBar({
   gap?: number;
 }) {
   if (statuses.length === 0) return null;
-  const radius = Math.max(2, Math.round(height / 2));
+  const pad = height >= 5 ? 2 : 1.5;
+  const outerHeight = height + pad * 2;
+  const outerRadius = Math.ceil(outerHeight / 2);
+  const segRadius = Math.max(2, Math.round(height / 2));
 
   return (
     <View
-      style={{
-        height,
-        borderRadius: radius,
-        backgroundColor: palette.trackBg,
-        flexDirection: "row",
-        alignItems: "center",
-        overflow: "hidden",
-        gap,
-      }}
+      style={[
+        {
+          height: outerHeight,
+          borderRadius: outerRadius,
+          backgroundColor: palette.trackBg,
+          padding: pad,
+          flexDirection: "row",
+          alignItems: "center",
+          overflow: "hidden",
+          gap,
+        },
+        webStyle({
+          boxShadow: palette.dark
+            ? "inset 0 1px 2px rgba(0, 0, 0, 0.34)"
+            : "inset 0 1px 2px rgba(15, 23, 42, 0.075)",
+        }),
+      ]}
     >
       {statuses.map((status, idx) => {
         if (status === "in_progress") {
@@ -452,16 +590,23 @@ export function SegmentedStepBar({
               style={{
                 flex: 1,
                 height: "100%",
+                borderRadius: segRadius,
                 backgroundColor: palette.accentSoft,
                 overflow: "hidden",
               }}
             >
               <View
-                style={{
-                  width: "56%",
-                  height: "100%",
-                  backgroundColor: palette.accent,
-                }}
+                style={[
+                  {
+                    width: "58%",
+                    height: "100%",
+                    borderRadius: segRadius,
+                    backgroundColor: palette.accent,
+                  },
+                  webStyle({
+                    boxShadow: `0 0 8px ${palette.accentBorder}, inset 0 1px 0 rgba(255, 255, 255, 0.40)`,
+                  }),
+                ]}
               />
             </View>
           );
@@ -473,15 +618,24 @@ export function SegmentedStepBar({
               ? palette.danger
               : status === "skipped"
                 ? withAlpha(palette.success, 0.35)
-                : "transparent";
+                : withAlpha(palette.divider, palette.dark ? 0.55 : 0.72);
+        const isLit = status === "done" || status === "failed";
         return (
           <View
             key={idx}
-            style={{
-              flex: 1,
-              height: "100%",
-              backgroundColor: fillColor,
-            }}
+            style={[
+              {
+                flex: 1,
+                height: "100%",
+                borderRadius: segRadius,
+                backgroundColor: fillColor,
+              },
+              isLit
+                ? webStyle({
+                    boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.34)",
+                  })
+                : undefined,
+            ]}
           />
         );
       })}

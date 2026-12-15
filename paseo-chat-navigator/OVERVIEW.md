@@ -19,7 +19,7 @@ Chat Navigator & Search adds conversation navigation, persistent bookmarks, cros
 
 ## Setup and requirements
 
-- **Paseo version**: Requires Paseo `>=0.19.0`.
+- **Paseo version**: Requires Paseo `>=0.21.0`.
 - **Operating systems**: Works on macOS, Linux, and Windows hosts running the Paseo daemon; client surfaces run on desktop, web, iOS, and Android (DOM scroll jump and sticky prompt bar are desktop/web only).
 - **External tools or accounts**: None required. Local transcript scanning automatically skips missing or unreadable provider directories.
 
@@ -47,7 +47,7 @@ Chat Navigator & Search adds conversation navigation, persistent bookmarks, cros
 
 ### Data read, stored, and limits
 
-- **Local files read (read-only)**: Paseo agent records (`~/.paseo/agents/` and live daemon timelines via `paseo` SDK), Claude Code transcripts (`~/.claude/projects/**/*.jsonl`), Codex session rollouts (`~/.codex/sessions/**/*.jsonl`), and Antigravity transcripts (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript*.jsonl`).
+- **Local files read (read-only)**: Paseo agent records (`~/.paseo/agents/` and live daemon timelines via `paseo` SDK), Claude Code transcripts (`~/.claude/projects/**/*.jsonl`), Codex session rollouts (`~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/**/*.jsonl`), and Antigravity transcripts (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript*.jsonl`).
 - **Local files written**: `~/.paseo/plugin-data/paseo-chat-navigator/bookmarks.json` (plus `bookmarks.corrupt.<timestamp>.json` backups if corruption is detected) and Paseo host-scoped plugin settings.
 - **Network traffic**: None. All indexing, searching, and bookmark storage happen locally on the daemon host; no chat data is sent to external services.
 - **Limits**: Search prioritizes the 140 most recently modified transcript files per provider, reads a 64 KB head metadata slice (preserving line-1 metadata such as Codex `session_meta`) plus up to the 2 MB tail of oversized transcripts, retains the 800 most recent messages per file, and runs within a soft 2.4-second deadline to keep searches responsive. Progress/plan tools (`update_steps`, `TodoWrite`, `TaskCreate`, `TaskUpdate`, `update_plan`) and interactive question tools (`ask_question`, `AskUserQuestion`) are never compacted or hidden.

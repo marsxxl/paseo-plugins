@@ -1,16 +1,19 @@
 import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { Text, View } from "react-native";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
 import type { SessionTelemetry } from "../shared/contracts.js";
 import type { DashboardSettings } from "../shared/settings.js";
 import { SegmentedBar } from "./charts.js";
 import {
   ACCENT,
+  getOpticalCardStyle,
   getTypeScale,
   ProviderDotLabel,
   TABULAR_NUMS,
   TactileButton,
   TintedPill,
+  webStyle,
 } from "./design.js";
 import { formatCompactTokens, formatDurationMs, formatSpeed } from "./format.js";
 import { getStrings } from "./i18n.js";
@@ -62,12 +65,16 @@ export function SpeedPopoverView({
   const ty = getTypeScale(prefs.fontDensity);
   const isEn = prefs.language === "en";
   const isTw = prefs.language === "zh-TW";
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const sp = data?.speed;
   const ctx = data?.context;
   const tok = data?.tokens;
   const hero = sp?.liveTokPerSec ?? sp?.lastTurnTokPerSec ?? sp?.avgTokPerSec ?? null;
   const history = sp?.history ?? [];
+  const recentHistory = history.slice(-18);
+  const isScrubbing = hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < recentHistory.length;
+  const displaySpeed = isScrubbing ? (recentHistory[hoveredIdx] ?? hero) : hero;
 
   const histMin = history.length >= 2 ? Math.min(...history) : null;
   const histMax = history.length >= 2 ? Math.max(...history) : null;
@@ -75,8 +82,8 @@ export function SpeedPopoverView({
 
   const avgSpeed = sp?.avgTokPerSec ?? null;
   const deltaVsAvgPct =
-    hero !== null && avgSpeed !== null && avgSpeed > 0
-      ? Math.round(((hero - avgSpeed) / avgSpeed) * 100)
+    displaySpeed !== null && avgSpeed !== null && avgSpeed > 0
+      ? Math.round(((displaySpeed - avgSpeed) / avgSpeed) * 100)
       : null;
 
   const decodeMs = Math.max(0, sp?.totalDecodeMs ?? 0);
@@ -144,17 +151,19 @@ export function SpeedPopoverView({
   const bodySections = (
     <>
 
-      {/* Clean Full-Width Speed Hero + Inline History Bars */}
+      {/* Clean Full-Width Speed Hero + Interactive 0ms Scrub History Bars */}
       <View
-        style={{
-          borderRadius: 11,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor: sp?.isStreaming ? ACCENT.emeraldBorder : theme.colors.border,
-          paddingHorizontal: 11,
-          paddingVertical: 9,
-          gap: 6,
-        }}
+        style={[
+          getOpticalCardStyle(theme, {
+            radius: 12,
+            borderColor: sp?.isStreaming ? ACCENT.emeraldBorder : undefined,
+          }),
+          {
+            paddingHorizontal: 11,
+            paddingVertical: 9.5,
+            gap: 6,
+          },
+        ]}
       >
         <View style={{ flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", gap: 10 }}>
           <View style={{ flexShrink: 1, gap: 3 }}>
@@ -166,20 +175,20 @@ export function SpeedPopoverView({
                       fontSize: ty.hero + 4,
                       fontWeight: "700",
                       letterSpacing: -0.8,
-                      color: sp?.isStreaming ? ACCENT.emerald : theme.colors.foreground,
+                      color: sp?.isStreaming && !isScrubbing ? ACCENT.emerald : theme.colors.foreground,
                     },
                     TABULAR_NUMS,
                   ]}
                 >
-                  {formatSpeed(hero)}
+                  {formatSpeed(displaySpeed)}
                 </Text>
                 <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foregroundMuted }}>
                   tok/s{sp?.estimated ? "≈" : ""}
                 </Text>
               </View>
-              {deltaVsAvgPct !== null && Math.abs(deltaVsAvgPct) >= 5 ? (
+              {deltaVsAvgPct !== null && (isScrubbing || Math.abs(deltaVsAvgPct) >= 5) ? (
                 <TintedPill
-                  label={`${isEn ? "vs avg" : isTw ? "較均值" : "较均值"} ${deltaVsAvgPct > 0 ? "+" : ""}${deltaVsAvgPct}%`}
+                  label={`${isEn ? "vs avg" : isTw ? "較均值" : "较均值"} ${deltaVsAvgPct >= 0 ? "+" : ""}${deltaVsAvgPct}%`}
                   color={deltaVsAvgPct >= 0 ? ACCENT.emerald : ACCENT.amber}
                   backgroundColor={deltaVsAvgPct >= 0 ? ACCENT.emeraldSoft : ACCENT.amberSoft}
                   fontSize={9.5}
@@ -187,23 +196,29 @@ export function SpeedPopoverView({
               ) : null}
             </View>
             <Text numberOfLines={1} style={[{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
-              {histMin !== null && histMax !== null
-                ? `${isEn ? "Range" : isTw ? "波動區間" : "波动区间"} ${formatSpeed(histMin)} – ${formatSpeed(histMax)} tok/s`
-                : data?.modelLabel ?? "--"}
+              {isScrubbing
+                ? `${isEn ? "Sample" : isTw ? "採樣" : "采样"} #${hoveredIdx + 1}${histMin !== null && histMax !== null ? ` · ${formatSpeed(histMin)}–${formatSpeed(histMax)}` : ""}`
+                : histMin !== null && histMax !== null
+                  ? `${isEn ? "Range" : isTw ? "波動區間" : "波动区间"} ${formatSpeed(histMin)} – ${formatSpeed(histMax)} tok/s`
+                  : data?.modelLabel ?? "--"}
             </Text>
           </View>
 
-          {/* Compact Inline Speed History Bars with Average Baseline */}
-          {history.length >= 2 ? (
-            <View style={{ width: 112, gap: 2.5 }}>
+          {/* Interactive Inline Speed History Bars with 0ms Hover/Press Scrub */}
+          {recentHistory.length >= 2 ? (
+            <View style={{ width: 116, gap: 2.5 }}>
               <View
-                style={{
-                  height: 26,
-                  flexDirection: "row",
-                  alignItems: "flex-end",
-                  gap: 2,
-                  position: "relative",
-                }}
+                onPointerLeave={() => setHoveredIdx(null)}
+                style={[
+                  {
+                    height: 28,
+                    flexDirection: "row",
+                    alignItems: "flex-end",
+                    gap: 2,
+                    position: "relative",
+                  },
+                  webStyle({ cursor: "crosshair" }),
+                ]}
               >
                 {avgSpeed !== null && avgSpeed > 0 ? (
                   <View
@@ -212,28 +227,43 @@ export function SpeedPopoverView({
                       position: "absolute",
                       left: 0,
                       right: 0,
-                      bottom: Math.max(2, Math.min(24, Math.round((avgSpeed / histPeak) * 24))),
+                      bottom: Math.max(2, Math.min(25, Math.round((avgSpeed / histPeak) * 26))),
                       height: 1,
                       backgroundColor: theme.colors.foregroundMuted,
-                      opacity: 0.4,
+                      opacity: 0.42,
                     }}
                   />
                 ) : null}
-                {history.slice(-18).map((val, idx, arr) => {
+                {recentHistory.map((val, idx, arr) => {
                   const isLast = idx === arr.length - 1;
+                  const isHov = hoveredIdx === idx;
                   const hPct = Math.max(16, Math.round((val / histPeak) * 100));
                   return (
-                    <View
+                    <Pressable
                       key={idx}
+                      onPointerEnter={() => setHoveredIdx(idx)}
+                      onPress={() => setHoveredIdx((cur) => (cur === idx ? null : idx))}
                       style={{
                         flex: 1,
-                        height: `${hPct}%`,
-                        borderTopLeftRadius: 1.5,
-                        borderTopRightRadius: 1.5,
-                        backgroundColor: primaryAccent,
-                        opacity: isLast ? 1 : 0.36,
+                        height: "100%",
+                        justifyContent: "flex-end",
                       }}
-                    />
+                    >
+                      <View
+                        style={[
+                          {
+                            width: "100%",
+                            height: `${hPct}%`,
+                            borderTopLeftRadius: 2,
+                            borderTopRightRadius: 2,
+                            backgroundColor: primaryAccent,
+                            opacity: isScrubbing ? (isHov ? 1 : 0.28) : isLast ? 0.92 : 0.36,
+                            transform: [{ scaleY: isHov ? 1.07 : 1 }],
+                          },
+                          webStyle({ transition: "opacity 110ms ease, transform 110ms ease" }),
+                        ]}
+                      />
+                    </Pressable>
                   );
                 })}
               </View>
@@ -243,8 +273,16 @@ export function SpeedPopoverView({
                     ? `${isEn ? "Avg" : "均"} ${formatSpeed(avgSpeed)}/s`
                     : `${history.length}x`}
                 </Text>
-                <Text style={{ fontSize: 9, fontWeight: "600", color: primaryAccent }}>
-                  {sp?.isStreaming ? (isEn ? "Live" : "流式") : isEn ? "Latest" : "最新"}
+                <Text style={[{ fontSize: 9, fontWeight: "600", color: primaryAccent }, TABULAR_NUMS]}>
+                  {isScrubbing
+                    ? `#${hoveredIdx + 1}`
+                    : sp?.isStreaming
+                      ? isEn
+                        ? "Live"
+                        : "流式"
+                      : isEn
+                        ? "Latest"
+                        : "最新"}
                 </Text>
               </View>
             </View>
@@ -254,13 +292,10 @@ export function SpeedPopoverView({
 
       {/* Unified 2x2 Hairline Card */}
       <View
-        style={{
-          borderRadius: 10,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          overflow: "hidden",
-        }}
+        style={[
+          getOpticalCardStyle(theme, { radius: 11 }),
+          { overflow: "hidden" },
+        ]}
       >
         <View style={{ flexDirection: "row", borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
           <HairlineCell
@@ -313,15 +348,14 @@ export function SpeedPopoverView({
       {/* Timing Breakdown Visual Strip */}
       {activeTotalMs > 0 ? (
         <View
-          style={{
-            borderRadius: 9.5,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            paddingHorizontal: 10,
-            paddingVertical: 7.5,
-            gap: 5,
-          }}
+          style={[
+            getOpticalCardStyle(theme, { radius: 10.5 }),
+            {
+              paddingHorizontal: 10,
+              paddingVertical: 7.5,
+              gap: 5,
+            },
+          ]}
         >
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Text style={{ fontSize: ty.sub, fontWeight: "600", color: theme.colors.foreground }}>

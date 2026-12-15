@@ -6,6 +6,7 @@ import {
   type ShareImageSettingsValues,
 } from "../shared/contracts";
 import type { TurnTargetHint } from "./turn-matcher";
+import { isElementVisibleInDom, isWorkspaceDeckVisibleInDom } from "./web";
 
 export interface ShareAgentHint {
   readonly title?: string | null;
@@ -52,6 +53,9 @@ const REOPEN_GUARD_MS = 180;
 const FALLBACK_WATCHDOG_MS = 450;
 const PENDING_TOAST_TTL_MS = 5_000;
 const ACTIVE_AGENT_FALLBACK_LIMIT = 100;
+const WORKSPACE_AGENT_FALLBACK_LIMIT = 20;
+const WORKSPACE_FETCH_TTL_MS = 10_000;
+const MAX_WORKSPACE_FETCH_CACHE = 50;
 const MAX_KNOWN_AGENTS = 250;
 export const FALLBACK_SCREEN_ID = "share-image";
 
@@ -126,12 +130,15 @@ export class ShareModalStore {
   private lastClosedAtMs = 0;
   private confirmedOpenSeq = 0;
   private confirmedOpenHostId: symbol | null = null;
+  private confirmedModalElementId: string | null = null;
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private deferredOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private toastExpireTimer: ReturnType<typeof setTimeout> | null = null;
   private toastSeq = 0;
   private fallbackFetchPromise: Promise<void> | null = null;
   private hasLoadedActiveAgents = false;
+  private readonly workspaceFetchInFlight = new Map<string, Promise<void>>();
+  private readonly workspaceFetchTimestamps = new Map<string, number>();
   private readonly fallbackToasts = new Map<symbol, ToastApi>();
   private focusedHostId: symbol | null = null;
   private hostActivitySeq = 0;
@@ -195,6 +202,7 @@ export class ShareModalStore {
       this.lastActiveWorkspaceId = wsId;
       this.activeAgentByWorkspace.set(wsId, agentId);
     }
+    this.syncPrimaryHostWhileClosed();
   }
 
   /**
@@ -325,6 +333,71 @@ export class ShareModalStore {
   }
 
   /**
+   * On-demand workspace-scoped lookup for historical, closed, archived, or uncached workspaces.
+   * Uses bounded in-flight deduplication and short TTL caching (zero polling or eager startup work).
+   */
+  async ensureWorkspaceAgentsLoaded(workspaceId: string): Promise<void> {
+    const wsId = workspaceId.trim();
+    if (this.disposed || !wsId) return;
+    const inFlight = this.workspaceFetchInFlight.get(wsId);
+    if (inFlight) {
+      await inFlight;
+      return;
+    }
+    const lastFetched = this.workspaceFetchTimestamps.get(wsId) ?? 0;
+    if (
+      lastFetched > 0 &&
+      Date.now() - lastFetched < WORKSPACE_FETCH_TTL_MS &&
+      (this.workspaceAgents.get(wsId)?.length ?? 0) > 0
+    ) {
+      return;
+    }
+
+    const task = (async () => {
+      try {
+        const result = await this.client.paseo.agents.list({
+          filter: {
+            workspaceId: wsId,
+            includeArchived: true,
+            excludeSubagents: true,
+          },
+          page: { limit: WORKSPACE_AGENT_FALLBACK_LIMIT },
+        });
+        if (this.disposed) return;
+        this.workspaceFetchTimestamps.delete(wsId);
+        this.workspaceFetchTimestamps.set(wsId, Date.now());
+        while (this.workspaceFetchTimestamps.size > MAX_WORKSPACE_FETCH_CACHE) {
+          const oldest = this.workspaceFetchTimestamps.keys().next().value;
+          if (oldest === undefined) break;
+          this.workspaceFetchTimestamps.delete(oldest);
+        }
+        for (const entry of result.entries) {
+          const agent = entry.agent;
+          if (!agent || agent.background) continue;
+          const effectiveWsId = agent.workspaceId || wsId;
+          this.upsertKnownAgent({
+            id: agent.id,
+            workspaceId: effectiveWsId,
+            title: agent.title ?? null,
+            provider: agent.provider,
+            model: agent.model ?? null,
+            updatedAtMs: Math.max(parseIsoMs(agent.lastUserMessageAt), parseIsoMs(agent.updatedAt)),
+          });
+        }
+      } catch {
+        // Ignore if daemon is temporarily unavailable.
+      }
+    })().finally(() => {
+      if (this.workspaceFetchInFlight.get(wsId) === task) {
+        this.workspaceFetchInFlight.delete(wsId);
+      }
+    });
+
+    this.workspaceFetchInFlight.set(wsId, task);
+    await task;
+  }
+
+  /**
    * Rare on-demand single-page lookup used only when a trigger lacks authoritative
    * client-state context (never called eagerly at plugin startup).
    */
@@ -422,14 +495,83 @@ export class ShareModalStore {
     return this.workspaceAgents.get(workspaceId) ?? [];
   }
 
+  private resolveAgentFromWorkspaceLayout(
+    workspaceId: string,
+    options: { tabId?: string | null; domAgentId?: string | null; exactOnly?: boolean } = {},
+  ): WorkspaceAgentSummary | null {
+    if (this.disposed || !workspaceId || typeof this.client.workspaceLayout !== "function") {
+      return null;
+    }
+    try {
+      const layout = this.client.workspaceLayout(workspaceId).get();
+      if (!layout || !Array.isArray(layout.tabs) || layout.tabs.length === 0) {
+        return null;
+      }
+      const extractAgentId = (tab: (typeof layout.tabs)[number] | undefined): string | null => {
+        if (!tab || !tab.params) return null;
+        const raw = tab.params.agentId;
+        return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+      };
+      const byId = new Map(layout.tabs.map((t) => [t.id, t]));
+      const candidates: Array<string | null> = [];
+
+      const tabId = options.tabId?.trim() || null;
+      const domAgentId = options.domAgentId?.trim() || null;
+      if (tabId) {
+        candidates.push(extractAgentId(byId.get(tabId)));
+      }
+      if (domAgentId) {
+        candidates.push(extractAgentId(byId.get(domAgentId)));
+        const exactTab = layout.tabs.find((t) => extractAgentId(t) === domAgentId);
+        if (exactTab) {
+          candidates.push(domAgentId);
+        }
+      }
+
+      if (!options.exactOnly) {
+        if (layout.focusedTabId) {
+          candidates.push(extractAgentId(byId.get(layout.focusedTabId)));
+        }
+        if (layout.focusedPaneId) {
+          const focusedPane = layout.panes.find((p) => p.id === layout.focusedPaneId);
+          if (focusedPane?.activeTabId) {
+            candidates.push(extractAgentId(byId.get(focusedPane.activeTabId)));
+          }
+        }
+        for (const pane of layout.panes) {
+          if (pane.kind === "main" && pane.activeTabId) {
+            candidates.push(extractAgentId(byId.get(pane.activeTabId)));
+          }
+        }
+        for (const tab of layout.tabs) {
+          candidates.push(extractAgentId(tab));
+        }
+      }
+
+      for (const candidateId of candidates) {
+        if (!candidateId) continue;
+        const known = this.agentsById.get(candidateId);
+        if (known && (!known.workspaceId || known.workspaceId === workspaceId)) {
+          return known;
+        }
+        return makeSynthesizedAgentSummary(candidateId, workspaceId);
+      }
+    } catch {
+      // Ignore if host does not know this workspace or workspaceLayout is unavailable.
+    }
+    return null;
+  }
+
   resolveAgentTarget(input: {
     agentId?: string | null;
     agentIdExact?: boolean;
+    tabId?: string | null;
     workspaceId?: string | null;
   }): WorkspaceAgentSummary | null {
     if (this.disposed) return null;
 
     const domAgentId = input.agentId?.trim() || null;
+    const domTabId = input.tabId?.trim() || null;
     const explicitWsId = input.workspaceId?.trim() || null;
 
     // 1. If the DOM hint matches a verified known or currently visible agent, honor it first
@@ -440,17 +582,36 @@ export class ShareModalStore {
         return known;
       }
       if (this.isVisibleAgent(domAgentId, explicitWsId)) {
-        return known ?? makeSynthesizedAgentSummary(domAgentId, explicitWsId ?? this.visibleAgentWorkspace.get(domAgentId));
+        return (
+          known ??
+          makeSynthesizedAgentSummary(
+            domAgentId,
+            explicitWsId ?? this.visibleAgentWorkspace.get(domAgentId),
+          )
+        );
       }
     }
 
-    // 2. Prefer the authoritative focused composer host when it belongs to this workspace.
+    // 1b. Match the exact clicked tab ID against Paseo's live workspace layout (handles split panes
+    //     with opaque layout tab IDs and historical/closed tabs before pills/focus hooks populate).
+    if (explicitWsId && (domTabId || domAgentId)) {
+      const exactLayoutHit = this.resolveAgentFromWorkspaceLayout(explicitWsId, {
+        tabId: domTabId,
+        domAgentId,
+        exactOnly: true,
+      });
+      if (exactLayoutHit) {
+        return exactLayoutHit;
+      }
+    }
+
+    // 2. Prefer the authoritative focused composer host when it strictly belongs to this workspace.
     if (this.focusedHostId) {
       const focusedHost = this.hosts.find((h) => h.id === this.focusedHostId);
-      if (
-        focusedHost?.agentId &&
-        (!explicitWsId || !focusedHost.workspaceId || focusedHost.workspaceId === explicitWsId)
-      ) {
+      const workspaceMatches = explicitWsId
+        ? focusedHost?.workspaceId === explicitWsId
+        : true;
+      if (focusedHost?.agentId && workspaceMatches) {
         const known = this.agentsById.get(focusedHost.agentId);
         if (!known || !explicitWsId || !known.workspaceId || known.workspaceId === explicitWsId) {
           return (
@@ -464,8 +625,7 @@ export class ShareModalStore {
       }
     }
 
-    // 3. Prefer the authoritative visible / active agent for this workspace supplied by
-    //    SharePillItem + ComposerFocusTracker.
+    // 3. Prefer the authoritative visible / active / layout agent for this workspace.
     if (explicitWsId) {
       const activeId = this.activeAgentByWorkspace.get(explicitWsId);
       if (activeId) {
@@ -478,30 +638,36 @@ export class ShareModalStore {
       if (visibleId) {
         return this.agentsById.get(visibleId) ?? makeSynthesizedAgentSummary(visibleId, explicitWsId);
       }
+      const layoutFallback = this.resolveAgentFromWorkspaceLayout(explicitWsId, {
+        tabId: domTabId,
+        domAgentId,
+        exactOnly: false,
+      });
+      if (layoutFallback) {
+        return layoutFallback;
+      }
       const wsList = this.workspaceAgents.get(explicitWsId);
       if (wsList && wsList.length > 0) {
         return wsList[0];
       }
     }
 
-    // 4. Fall back to the most recent authoritative active agent / workspace.
-    if (this.lastActiveAgentId) {
-      const last = this.agentsById.get(this.lastActiveAgentId);
-      if (!explicitWsId || !last?.workspaceId || last.workspaceId === explicitWsId) {
+    // 4. Only fall back to global last-active workspace/agent when no explicit workspaceId was given
+    //    (prevents clicking an uncached historical workspace from silently targeting another workspace).
+    if (!explicitWsId) {
+      if (this.lastActiveAgentId) {
+        const last = this.agentsById.get(this.lastActiveAgentId);
         return (
           last ??
-          makeSynthesizedAgentSummary(
-            this.lastActiveAgentId,
-            this.lastActiveWorkspaceId ?? explicitWsId,
-          )
+          makeSynthesizedAgentSummary(this.lastActiveAgentId, this.lastActiveWorkspaceId)
         );
       }
-    }
 
-    if (this.lastActiveWorkspaceId) {
-      const wsList = this.workspaceAgents.get(this.lastActiveWorkspaceId);
-      if (wsList && wsList.length > 0) {
-        return wsList[0];
+      if (this.lastActiveWorkspaceId) {
+        const wsList = this.workspaceAgents.get(this.lastActiveWorkspaceId);
+        if (wsList && wsList.length > 0) {
+          return wsList[0];
+        }
       }
     }
 
@@ -639,6 +805,7 @@ export class ShareModalStore {
 
       if (this.confirmedOpenHostId === hostId) {
         this.confirmedOpenHostId = null;
+        this.confirmedModalElementId = null;
       }
 
       if (this.state.primaryHostId === hostId) {
@@ -695,11 +862,16 @@ export class ShareModalStore {
     }
   }
 
-  confirmModalRendered(requestSeq: number, hostId: symbol): void {
+  confirmModalRendered(
+    requestSeq: number,
+    hostId: symbol,
+    modalElementId: string | null = null,
+  ): void {
     if (this.disposed) return;
     if (this.state.open && this.state.requestSeq === requestSeq) {
       this.confirmedOpenSeq = requestSeq;
       this.confirmedOpenHostId = hostId;
+      this.confirmedModalElementId = modalElementId;
       this.clearWatchdog();
     }
   }
@@ -709,21 +881,40 @@ export class ShareModalStore {
     return this.hosts.some((h) => h.id === hostId);
   }
 
-  private pickLiveHost(agentId?: string | null, workspaceId?: string | null): symbol | null {
+  private pickLiveHost(
+    agentId?: string | null,
+    workspaceId?: string | null,
+    options: { allowHostSwitch?: boolean } = {},
+  ): symbol | null {
     const currentPrimary = this.hosts.find((h) => h.id === this.state.primaryHostId);
     // Keep the currently mounted primary host stable while the modal is open.
-    if (currentPrimary && this.state.open) {
+    if (currentPrimary && this.state.open && !options.allowHostSwitch) {
       return currentPrimary.id;
     }
     if (this.hosts.length === 0) return null;
 
     const explicitAgent = agentId?.trim() || null;
     const explicitWs = workspaceId?.trim() || null;
+    const deckVisCache = new Map<string, boolean | null>();
+    const getDeckVis = (wsId: string | null): boolean | null => {
+      if (!wsId) return null;
+      if (deckVisCache.has(wsId)) return deckVisCache.get(wsId) ?? null;
+      const vis = isWorkspaceDeckVisibleInDom(wsId);
+      deckVisCache.set(wsId, vis);
+      return vis;
+    };
+
     let best: RegisteredHost | null = null;
-    let bestScore = -1;
+    let bestScore = Number.NEGATIVE_INFINITY;
 
     for (const host of this.hosts) {
       let score = 0;
+      const deckVis = getDeckVis(host.workspaceId);
+      if (deckVis === true) {
+        score += 200;
+      } else if (deckVis === false) {
+        score -= 200;
+      }
       if (host.visible) {
         score += 100;
       }
@@ -737,7 +928,7 @@ export class ShareModalStore {
       } else if (!explicitWs && this.lastActiveWorkspaceId && host.workspaceId === this.lastActiveWorkspaceId) {
         score += 12;
       }
-      if (host.id === this.focusedHostId) {
+      if (host.id === this.focusedHostId && deckVis !== false) {
         score += 30;
       }
       if (host.persistent) {
@@ -823,13 +1014,20 @@ export class ShareModalStore {
       this.confirmedOpenSeq === this.state.requestSeq &&
       this.isHostRegistered(this.confirmedOpenHostId)
     ) {
-      return;
+      const stillVisible =
+        !this.confirmedModalElementId || isElementVisibleInDom(this.confirmedModalElementId);
+      if (stillVisible) {
+        return;
+      }
+      // Self-heal if the previously confirmed modal vanished or became hidden without closing.
+      this.confirmedOpenHostId = null;
+      this.confirmedModalElementId = null;
     }
     if (Date.now() - this.lastClosedAtMs < REOPEN_GUARD_MS) {
       return;
     }
 
-    const targetHost = this.pickLiveHost(agentId, workspaceId);
+    const targetHost = this.pickLiveHost(agentId, workspaceId, { allowHostSwitch: true });
     if (!targetHost) {
       // No mounted header/pill icon host (e.g. mobile or narrow-window overflow menu):
       // open directly as a full Paseo screen so the user is never left hanging.
@@ -839,6 +1037,7 @@ export class ShareModalStore {
 
     const nextSeq = this.state.requestSeq + 1;
     this.clearWatchdog();
+    this.confirmedModalElementId = null;
     this.state = {
       ...this.state,
       open: true,
@@ -851,12 +1050,14 @@ export class ShareModalStore {
     };
     this.emit();
 
-    // Watchdog: if the host unmounts or fails to confirm mount (e.g. overflow menu closed),
-    // automatically fall back to opening the full screen instead of silently failing.
+    // Watchdog: if the host unmounts or fails to render visibly (e.g. hidden RetainedPanel
+    // or collapsed overflow menu), reset state and fall back to opening the full screen.
     this.watchdogTimer = setTimeout(() => {
       this.watchdogTimer = null;
       if (this.disposed) return;
       if (this.state.open && this.state.requestSeq === nextSeq && this.confirmedOpenSeq !== nextSeq) {
+        this.confirmedOpenHostId = null;
+        this.confirmedModalElementId = null;
         this.state = {
           ...this.state,
           open: false,
@@ -874,6 +1075,7 @@ export class ShareModalStore {
     this.clearWatchdog();
     this.lastClosedAtMs = Date.now();
     this.confirmedOpenHostId = null;
+    this.confirmedModalElementId = null;
     this.state = {
       ...this.state,
       open: false,
@@ -890,6 +1092,10 @@ export class ShareModalStore {
       this.deferredOpenTimer = null;
     }
     this.fallbackFetchPromise = null;
+    this.workspaceFetchInFlight.clear();
+    this.workspaceFetchTimestamps.clear();
+    this.confirmedOpenHostId = null;
+    this.confirmedModalElementId = null;
     this.fallbackToasts.clear();
     this.focusedHostId = null;
     this.listeners.clear();

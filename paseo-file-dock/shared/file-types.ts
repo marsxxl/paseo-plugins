@@ -85,12 +85,52 @@ const CODE_EXTS = new Set([
   "prisma",
   "proto",
   "tf",
+  "tfvars",
   "hcl",
+  "nix",
+  "zig",
+  "scala",
+  "ex",
+  "exs",
+  "erl",
+  "clj",
+  "cljs",
+  "edn",
+  "hs",
+  "ml",
+  "mli",
+  "m",
+  "mm",
+  "pl",
+  "pm",
+  "sol",
+  "jl",
+  "glsl",
+  "wgsl",
+  "hlsl",
+  "tex",
+  "bib",
+  "rst",
+  "adoc",
+  "typ",
+  "gradle",
+  "groovy",
+  "properties",
+  "xcconfig",
+  "pbxproj",
+  "entitlements",
+  "mod",
+  "sum",
+  "gemfile",
+  "podfile",
+  "procfile",
+  "justfile",
+  "brewfile",
 ]);
 const TEXT_EXTS = new Set(["txt", "log", "out", "err", "diff", "patch", "gitignore", "editorconfig", "lock"]);
-const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]);
-const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "m4v", "ogv"]);
-const AUDIO_EXTS = new Set(["mp3", "wav", "m4a", "ogg", "flac", "aac"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif", "heic", "heif", "tiff"]);
+const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "m4v", "ogv", "mkv"]);
+const AUDIO_EXTS = new Set(["mp3", "wav", "m4a", "ogg", "flac", "aac", "opus"]);
 const PDF_EXTS = new Set(["pdf"]);
 
 export const KNOWN_FILE_EXTENSIONS = new Set<string>([
@@ -130,6 +170,11 @@ export function extractExtension(filenameOrPath: string): string {
   const lower = base.toLowerCase();
   if (lower === "dockerfile" || lower.startsWith("dockerfile.")) return "dockerfile";
   if (lower === "makefile" || lower === "gnumakefile") return "makefile";
+  if (lower === "gemfile") return "gemfile";
+  if (lower === "podfile") return "podfile";
+  if (lower === "procfile" || lower.startsWith("procfile.")) return "procfile";
+  if (lower === "justfile" || lower === ".justfile") return "justfile";
+  if (lower === "brewfile") return "brewfile";
   if (lower === ".env" || lower.startsWith(".env.")) return "env";
   if (lower === ".gitignore") return "gitignore";
   const dotIdx = lower.lastIndexOf(".");
@@ -310,9 +355,13 @@ function mapCodeLanguage(ext: string): string {
     case "conf":
     case "cfg":
     case "env":
+    case "properties":
+    case "tfvars":
+    case "xcconfig":
       return "yaml";
     case "xml":
     case "plist":
+    case "entitlements":
     case "vue":
     case "svelte":
     case "astro":

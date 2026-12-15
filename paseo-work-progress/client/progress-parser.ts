@@ -1,6 +1,7 @@
 import type {
   AgentTaskItem,
   AgentTimelineItem,
+  TodoTimelineItem,
   ToolCallTimelineItem,
 } from "./paseo-types";
 import type {
@@ -35,7 +36,7 @@ export type ActivityKind =
   | "unknown";
 
 export interface ParsedProgressUpdate {
-  kind: "replace" | "task_create" | "task_update";
+  kind: "replace" | "task_create" | "task_update" | "task_delete";
   source: ProgressSource;
   toolName: string;
   callId?: string;
@@ -190,7 +191,11 @@ export function normalizeToolName(rawName: string): string {
 
 export function normalizeStepStatus(raw: unknown, completedFlag?: boolean): StepStatus {
   if (typeof raw === "string") {
-    const value = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const value = raw
+      .trim()
+      .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+      .toLowerCase()
+      .replace(/[\s-]+/g, "_");
     if (value === "done" || value === "completed" || value === "complete" || value === "finished") {
       return "done";
     }
@@ -202,7 +207,7 @@ export function normalizeStepStatus(raw: unknown, completedFlag?: boolean): Step
     ) {
       return "in_progress";
     }
-    if (value === "failed" || value === "error" || value === "errored") {
+    if (value === "failed" || value === "error" || value === "errored" || value === "blocked") {
       return "failed";
     }
     if (value === "skipped" || value === "canceled" || value === "cancelled" || value === "deleted") {
@@ -213,6 +218,16 @@ export function normalizeStepStatus(raw: unknown, completedFlag?: boolean): Step
     }
   }
   return completedFlag ? "done" : "pending";
+}
+
+function isDeletedStatus(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const value = raw
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  return value === "deleted" || value === "removed";
 }
 
 function parseAntigravitySteps(input: Record<string, unknown>): ProgressStep[] | null {
@@ -241,7 +256,7 @@ function parseAntigravitySteps(input: Record<string, unknown>): ProgressStep[] |
 }
 
 function parseClaudeTodos(input: Record<string, unknown>): ProgressStep[] | null {
-  const rawTodos = input.todos;
+  const rawTodos = input.todos ?? input.items ?? input.tasks;
   if (!Array.isArray(rawTodos)) return null;
   const steps: ProgressStep[] = [];
   for (let i = 0; i < rawTodos.length; i += 1) {
@@ -282,9 +297,11 @@ function parseCodexPlan(input: Record<string, unknown>): {
       asNonEmptyString(entry.text);
     if (!title) continue;
     const id = asIdString(entry.id) ?? `plan-${i + 1}`;
+    const activeLabel = asNonEmptyString(entry.activeForm);
     steps.push({
       id,
       title,
+      ...(activeLabel ? { activeLabel } : {}),
       status: normalizeStepStatus(entry.status, entry.completed === true),
     });
   }
@@ -322,7 +339,7 @@ function parsePlanTextToRecord(text: string): Record<string, unknown> | null {
     const line = rawLine.trim();
     if (!line) continue;
 
-    const checkboxMatch = line.match(/^(?:[-*+]|\d+[.)])\s+\[([ xX!~-])\]\s+(.+)$/);
+    const checkboxMatch = line.match(/^(?:[-*+]|\d+[.)])\s+\[([ xX!~>/*-])\]\s+(.+)$/);
     if (checkboxMatch) {
       const mark = checkboxMatch[1];
       const title = checkboxMatch[2].trim();
@@ -330,18 +347,20 @@ function parsePlanTextToRecord(text: string): Record<string, unknown> | null {
         const status: StepStatus =
           mark === "x" || mark === "X"
             ? "done"
-            : mark === "!"
-              ? "failed"
-              : mark === "-" || mark === "~"
-                ? "skipped"
-                : "pending";
+            : mark === ">" || mark === "/" || mark === "*"
+              ? "in_progress"
+              : mark === "!"
+                ? "failed"
+                : mark === "-" || mark === "~"
+                  ? "skipped"
+                  : "pending";
         structuredSteps.push({ step: title, title, content: title, status });
       }
       continue;
     }
 
     const statusTagMatch = line.match(
-      /^(?:[-*+]|\d+[.)])?\s*\[(completed|done|in[_\s-]?progress|running|active|pending|todo|failed|error|skipped|canceled|cancelled)\]\s*:?\s+(.+)$/i,
+      /^(?:[-*+]|\d+[.)])?\s*\[(completed|done|in[_\s-]?progress|inProgress|running|active|pending|todo|not[_\s-]?started|notStarted|failed|error|blocked|skipped|canceled|cancelled)\]\s*:?\s+(.+)$/i,
     );
     if (statusTagMatch) {
       const status = normalizeStepStatus(statusTagMatch[1]);
@@ -411,13 +430,27 @@ function getToolRawInput(item: ToolCallTimelineItem): Record<string, unknown> | 
   return null;
 }
 
+export function isExternalMcpToolCall(item: Pick<ToolCallTimelineItem, "name" | "mcp">): boolean {
+  if (item.mcp) return true;
+  return /^mcp__/i.test(item.name.trim());
+}
+
 export function isProgressToolName(rawName: string): boolean {
   const norm = normalizeToolName(rawName);
   return (
     norm === "update_steps" ||
     norm === "todowrite" ||
     norm === "todo_write" ||
+    norm === "todo" ||
+    norm === "write_todos" ||
+    norm === "manage_todo_list" ||
+    norm === "todo_list" ||
+    norm === "update_todo" ||
+    norm === "update_todos" ||
     norm === "update_plan" ||
+    norm === "create_plan" ||
+    norm === "set_plan" ||
+    norm === "write_plan" ||
     norm === "taskcreate" ||
     norm === "task_create" ||
     norm === "taskupdate" ||
@@ -425,9 +458,46 @@ export function isProgressToolName(rawName: string): boolean {
   );
 }
 
+export function isProgressToolCall(
+  item: Pick<ToolCallTimelineItem, "name" | "mcp"> & { detail?: ToolCallTimelineItem["detail"] },
+): boolean {
+  if (isExternalMcpToolCall(item)) return false;
+  if (isProgressToolName(item.name)) return true;
+  if (item.detail?.type === "plan" && typeof item.detail.text === "string") {
+    return parsePlanTextToRecord(item.detail.text) !== null;
+  }
+  return false;
+}
+
 export function parseToolCallProgress(item: ToolCallTimelineItem): ParsedProgressUpdate | null {
-  if (!isProgressToolName(item.name)) return null;
+  if (isExternalMcpToolCall(item)) return null;
+
   const norm = normalizeToolName(item.name);
+
+  if (item.detail.type === "plan" && !isProgressToolName(item.name)) {
+    const planInput = getToolRawInput(item);
+    if (!planInput) return null;
+    const parsed = parseCodexPlan(planInput);
+    if (parsed) {
+      return {
+        kind: "replace",
+        source: "codex_plan",
+        toolName: item.name,
+        steps: parsed.steps,
+        note: parsed.note,
+      };
+    }
+    const fallbackSteps = parseAntigravitySteps(planInput) ?? parseClaudeTodos(planInput);
+    if (!fallbackSteps) return null;
+    return {
+      kind: "replace",
+      source: "codex_plan",
+      toolName: item.name,
+      steps: fallbackSteps,
+    };
+  }
+
+  if (!isProgressToolName(item.name)) return null;
   const input = getToolRawInput(item);
   if (!input) return null;
 
@@ -442,26 +512,52 @@ export function parseToolCallProgress(item: ToolCallTimelineItem): ParsedProgres
     };
   }
 
-  if (norm === "todowrite" || norm === "todo_write") {
-    const steps = parseClaudeTodos(input);
+  if (
+    norm === "todowrite" ||
+    norm === "todo_write" ||
+    norm === "todo" ||
+    norm === "write_todos" ||
+    norm === "manage_todo_list" ||
+    norm === "todo_list" ||
+    norm === "update_todo" ||
+    norm === "update_todos"
+  ) {
+    const steps =
+      parseClaudeTodos(input) ?? parseAntigravitySteps(input) ?? parseCodexPlan(input)?.steps ?? null;
     if (!steps) return null;
+    const source: ProgressSource =
+      norm === "todowrite" || norm === "todo_write" ? "claude_todo" : "paseo_todo";
     return {
       kind: "replace",
-      source: "claude_todo",
+      source,
       toolName: item.name,
       steps,
     };
   }
 
-  if (norm === "update_plan") {
+  if (
+    norm === "update_plan" ||
+    norm === "create_plan" ||
+    norm === "set_plan" ||
+    norm === "write_plan"
+  ) {
     const parsed = parseCodexPlan(input);
-    if (!parsed) return null;
+    if (parsed) {
+      return {
+        kind: "replace",
+        source: "codex_plan",
+        toolName: item.name,
+        steps: parsed.steps,
+        note: parsed.note,
+      };
+    }
+    const fallbackSteps = parseAntigravitySteps(input) ?? parseClaudeTodos(input);
+    if (!fallbackSteps) return null;
     return {
       kind: "replace",
       source: "codex_plan",
       toolName: item.name,
-      steps: parsed.steps,
-      note: parsed.note,
+      steps: fallbackSteps,
     };
   }
 
@@ -498,6 +594,15 @@ export function parseToolCallProgress(item: ToolCallTimelineItem): ParsedProgres
     const taskId = asIdString(input.taskId) ?? asIdString(input.id);
     if (!taskId) return null;
     const title = asNonEmptyString(input.subject) ?? asNonEmptyString(input.title);
+    if (isDeletedStatus(input.status)) {
+      return {
+        kind: "task_delete",
+        source: "claude_todo",
+        toolName: item.name,
+        taskId,
+        title,
+      };
+    }
     const activeLabel = asNonEmptyString(input.activeForm);
     const status =
       input.status !== undefined ? normalizeStepStatus(input.status, false) : undefined;
@@ -539,10 +644,52 @@ export function parseTodoTimelineItem(items: readonly AgentTaskItem[]): ParsedPr
   };
 }
 
+function stableTodoCallId(steps: readonly ProgressStep[]): string {
+  let hash = 2166136261;
+  for (const step of steps) {
+    const chunk = `${step.id}|${step.title}|${step.status}\n`;
+    for (let i = 0; i < chunk.length; i += 1) {
+      hash ^= chunk.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+  }
+  return `todo-${steps.length}-${(hash >>> 0).toString(36)}`;
+}
+
+const todoObjectSeqMap = new WeakMap<object, number>();
+let nextTodoObjectSeq = 1;
+
+function getTodoObjectSeq(item: object): number {
+  let seq = todoObjectSeqMap.get(item);
+  if (seq === undefined) {
+    seq = nextTodoObjectSeq++;
+    todoObjectSeqMap.set(item, seq);
+  }
+  return seq;
+}
+
+export function buildMilestoneDataFromTodoItem(
+  item: TodoTimelineItem,
+  phase: "streaming" | "complete",
+): ProgressMilestoneData | null {
+  const parsed = parseTodoTimelineItem(item.items);
+  if (!parsed || !parsed.steps || parsed.steps.length === 0) return null;
+  const objSeq = getTodoObjectSeq(item);
+  return {
+    callId: `${stableTodoCallId(parsed.steps)}-${objSeq.toString(36)}`,
+    toolName: "todo",
+    source: "paseo_todo",
+    phase,
+    status: phase === "streaming" ? "running" : "completed",
+    steps: parsed.steps,
+  };
+}
+
 export function buildMilestoneDataFromToolCall(
   item: ToolCallTimelineItem,
   phase: "streaming" | "complete",
 ): ProgressMilestoneData | null {
+  if (isExternalMcpToolCall(item)) return null;
   const parsed = parseToolCallProgress(item);
   if (!parsed) return null;
 
@@ -559,6 +706,7 @@ export function buildMilestoneDataFromToolCall(
   }
 
   if (parsed.kind === "task_create" && parsed.title) {
+    const taskId = parsed.taskId ?? item.callId;
     return {
       callId: item.callId,
       toolName: item.name,
@@ -567,7 +715,7 @@ export function buildMilestoneDataFromToolCall(
       status: item.status,
       steps: [
         {
-          id: parsed.taskId ?? item.callId,
+          id: taskId,
           title: parsed.title,
           ...(parsed.activeLabel ? { activeLabel: parsed.activeLabel } : {}),
           status: parsed.status ?? "pending",
@@ -575,6 +723,7 @@ export function buildMilestoneDataFromToolCall(
       ],
       deltaAction: {
         kind: "create",
+        taskId,
         title: parsed.title,
         status: parsed.status ?? "pending",
       },
@@ -592,8 +741,26 @@ export function buildMilestoneDataFromToolCall(
       steps: [],
       deltaAction: {
         kind: "update",
+        ...(parsed.taskId ? { taskId: parsed.taskId } : {}),
         title: displayTitle,
         ...(parsed.status ? { status: parsed.status } : {}),
+      },
+    };
+  }
+
+  if (parsed.kind === "task_delete") {
+    const displayTitle = parsed.title ?? `#${parsed.taskId ?? ""}`;
+    return {
+      callId: item.callId,
+      toolName: item.name,
+      source: parsed.source,
+      phase,
+      status: item.status,
+      steps: [],
+      deltaAction: {
+        kind: "delete",
+        ...(parsed.taskId ? { taskId: parsed.taskId } : {}),
+        title: displayTitle,
       },
     };
   }
@@ -684,6 +851,9 @@ export function buildMilestoneHeadline(
     const label = truncateText(data.deltaAction.title, 44);
     if (data.deltaAction.kind === "create") {
       return copy.milestoneTaskCreated(label);
+    }
+    if (data.deltaAction.kind === "delete") {
+      return copy.milestoneTaskDeleted(label);
     }
     return copy.milestoneTaskUpdated(label);
   }
@@ -805,8 +975,26 @@ function isReadOnlySearchCommand(command: string): boolean {
   );
 }
 
+function formatUnknownToolName(item: Pick<ToolCallTimelineItem, "name" | "mcp">): string {
+  const server = asNonEmptyString(item.mcp?.server);
+  const tool = asNonEmptyString(item.mcp?.tool);
+  if (server && tool) {
+    return truncateText(`${server}.${tool}`, 32);
+  }
+  const raw = item.name.trim();
+  const dunderMatch = raw.match(/^mcp__([^_].*?)__(.+)$/i);
+  if (dunderMatch) {
+    return truncateText(`${dunderMatch[1]}.${dunderMatch[2]}`, 32);
+  }
+  const singleMatch = raw.match(/^mcp_([a-z0-9-]+)_(.+)$/i);
+  if (singleMatch) {
+    return truncateText(`${singleMatch[1]}.${singleMatch[2]}`, 32);
+  }
+  return normalizeToolName(item.name);
+}
+
 export function describeToolCall(item: ToolCallTimelineItem): ActivityDescriptor | null {
-  if (isProgressToolName(item.name)) {
+  if (isProgressToolCall(item)) {
     return null;
   }
 
@@ -923,7 +1111,7 @@ export function describeToolCall(item: ToolCallTimelineItem): ActivityDescriptor
       };
     }
     case "unknown": {
-      const cleanName = normalizeToolName(item.name);
+      const cleanName = formatUnknownToolName(item);
       return {
         callId: item.callId,
         toolName: item.name,

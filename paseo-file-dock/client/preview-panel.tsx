@@ -20,6 +20,12 @@ import {
   type PreviewViewMode,
 } from "./dock-store";
 import type { DockStrings } from "./i18n";
+import {
+  getCheckerboardStageStyle,
+  getOpticalCardStyle,
+  getOpticalPillShadow,
+  webStyle,
+} from "./optical-ui";
 import { createSyntaxPalette, tokenizeLine, type SyntaxPalette, type SyntaxToken } from "./syntax-highlight";
 import { mountEmbeddedPreviewInSlot } from "./web";
 
@@ -869,17 +875,25 @@ function ToolbarButton({
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 5,
-        paddingHorizontal: compact ? 7 : 9,
-        paddingVertical: 5,
-        borderRadius: 7,
-        borderWidth: 1,
-        borderColor: primary ? theme.colors.accent : theme.colors.border,
-        backgroundColor: primary ? theme.colors.accent : theme.colors.surface1,
-      }}
+      style={[
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4.5,
+          paddingHorizontal: compact ? 7 : 9.5,
+          paddingVertical: 4.5,
+          borderRadius: 7.5,
+          borderWidth: primary ? 0 : 1,
+          borderColor: primary ? theme.colors.accent : theme.colors.border,
+          backgroundColor: primary ? theme.colors.accent : theme.colors.surface1,
+        },
+        primary
+          ? webStyle({
+              boxShadow: "0 1px 3px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22)",
+              cursor: "pointer",
+            })
+          : [getOpticalPillShadow(theme), webStyle({ cursor: "pointer" })],
+      ]}
     >
       <Icon
         name={icon}
@@ -1052,13 +1066,15 @@ function TabBody({
     }
     if (data.previewUrl) {
       return (
-        <EmbeddedMediaHost
-          slotId={slotId}
-          url={data.previewUrl}
-          kind="image"
-          altText={data.name}
-          reloadNonce={tab.reloadNonce}
-        />
+        <View style={[{ flex: 1 }, getCheckerboardStageStyle(theme)]}>
+          <EmbeddedMediaHost
+            slotId={slotId}
+            url={data.previewUrl}
+            kind="image"
+            altText={data.name}
+            reloadNonce={tab.reloadNonce}
+          />
+        </View>
       );
     }
   }
@@ -1261,17 +1277,16 @@ export function createPreviewPanel(store: FileDockStore) {
                   return (
                     <View
                       key={item.path}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        borderRadius: 9,
-                        borderWidth: 1,
-                        borderColor: theme.colors.border,
-                        backgroundColor: theme.colors.surface1,
-                        paddingHorizontal: 10,
-                        paddingVertical: 8,
-                        gap: 8,
-                      }}
+                      style={[
+                        getOpticalCardStyle(theme, { radius: 10 }),
+                        {
+                          flexDirection: "row",
+                          alignItems: "center",
+                          paddingHorizontal: 10,
+                          paddingVertical: 8,
+                          gap: 8,
+                        },
+                      ]}
                     >
                       <Pressable
                         onPress={() => void store.openFilePreview(item.path, { workspaceId })}
@@ -1341,18 +1356,21 @@ export function createPreviewPanel(store: FileDockStore) {
               return (
                 <View
                   key={tab.id}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    borderRadius: 7,
-                    borderWidth: 1,
-                    borderColor: isSelected ? theme.colors.border : "transparent",
-                    backgroundColor: isSelected ? theme.colors.surface0 : "transparent",
-                    paddingLeft: 8,
-                    paddingRight: 4,
-                    paddingVertical: 4,
-                    gap: 5,
-                  }}
+                  style={[
+                    {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      borderRadius: 7.5,
+                      borderWidth: isSelected ? 0 : 1,
+                      borderColor: "transparent",
+                      backgroundColor: isSelected ? theme.colors.surface0 : "transparent",
+                      paddingLeft: 8,
+                      paddingRight: 4,
+                      paddingVertical: 3.5,
+                      gap: 5,
+                    },
+                    isSelected ? getOpticalPillShadow(theme) : undefined,
+                  ]}
                 >
                   <Pressable
                     onPress={() => store.selectTab(tab.id)}
@@ -1409,7 +1427,7 @@ export function createPreviewPanel(store: FileDockStore) {
             flexDirection: "row",
             alignItems: "center",
             paddingHorizontal: 10,
-            paddingVertical: 6,
+            paddingVertical: 4.5,
             gap: 3,
           }}
         >
@@ -1447,7 +1465,7 @@ export function createPreviewPanel(store: FileDockStore) {
           ) : null}
         </ScrollView>
 
-        {/* Action Toolbar */}
+        {/* Action Toolbar — compact frosted bar */}
         <View
           style={{
             flexDirection: "row",
@@ -1456,7 +1474,7 @@ export function createPreviewPanel(store: FileDockStore) {
             flexWrap: "wrap",
             gap: 6,
             paddingHorizontal: 10,
-            paddingVertical: 7,
+            paddingVertical: 5.5,
             borderBottomWidth: 1,
             borderBottomColor: theme.colors.border,
             backgroundColor: theme.colors.surface1,

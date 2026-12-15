@@ -13,6 +13,7 @@ import {
 import type { ThemeLike } from "../shared/contracts";
 import { CURATED_PRESETS } from "../shared/presets";
 import type { StudioStrings } from "./i18n";
+import { FluidSegmentedControl, getOpticalCardStyle, webStyle } from "./optical-ui";
 
 interface MiniWorkbenchPreviewProps {
   hostTheme: PluginTheme;
@@ -44,17 +45,16 @@ function ContrastChip({
 
   return (
     <View
-      style={{
-        flex: 1,
-        minWidth: 105,
-        borderRadius: 8,
-        paddingHorizontal: 10,
-        paddingVertical: 7,
-        backgroundColor: hostTheme.colors.surface1,
-        borderWidth: 1,
-        borderColor: hostTheme.colors.border,
-        gap: 3,
-      }}
+      style={[
+        getOpticalCardStyle(hostTheme, { radius: 9 }),
+        {
+          flex: 1,
+          minWidth: 105,
+          paddingHorizontal: 10,
+          paddingVertical: 7.5,
+          gap: 3,
+        },
+      ]}
     >
       <Text style={{ fontSize: 11, color: hostTheme.colors.foregroundMuted }} numberOfLines={1}>
         {label}
@@ -147,74 +147,38 @@ export function MiniWorkbenchPreview({
         </View>
         <View style={{ flex: 1 }} />
         {!compact ? (
-          <View
-            style={{
-              flexDirection: "row",
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: hostTheme.colors.border,
-              backgroundColor: hostTheme.colors.surface1,
-              padding: 2,
-              gap: 2,
-            }}
-          >
-            {(
-              [
-                ["desktop", "Monitor", strings.previewDesktop],
-                ["phone", "Smartphone", strings.previewPhone],
-              ] as const
-            ).map(([mode, icon, label]) => {
-              const active = viewport === mode;
-              return (
-                <Pressable
-                  key={mode}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => setViewport(mode)}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 4,
-                    paddingHorizontal: 8,
-                    paddingVertical: 4,
-                    borderRadius: 6,
-                    backgroundColor: active ? hostTheme.colors.surface2 : "transparent",
-                  }}
-                >
-                  <Icon
-                    name={icon}
-                    size={12}
-                    color={active ? hostTheme.colors.foreground : hostTheme.colors.foregroundMuted}
-                  />
-                  <Text
-                    style={{
-                      fontSize: 11,
-                      fontWeight: active ? "600" : "400",
-                      color: active ? hostTheme.colors.foreground : hostTheme.colors.foregroundMuted,
-                    }}
-                  >
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <FluidSegmentedControl<"desktop" | "phone">
+            theme={hostTheme}
+            size="sm"
+            value={viewport}
+            onChange={setViewport}
+            options={[
+              { value: "desktop", icon: "Monitor", label: strings.previewDesktop },
+              { value: "phone", icon: "Smartphone", label: strings.previewPhone },
+            ]}
+          />
         ) : null}
       </View>
 
       {/* Authentic Mini Paseo App Window */}
       <View
-        style={{
-          alignSelf: effectivePhone && !compact ? "center" : "stretch",
-          width: effectivePhone && !compact ? 320 : "100%",
-          borderRadius: 12,
-          overflow: "hidden",
-          borderWidth: 1,
-          borderColor: c.border,
-          backgroundColor: c.background,
-          flexDirection: "row",
-          minHeight: 380,
-        }}
+        style={[
+          {
+            alignSelf: effectivePhone && !compact ? "center" : "stretch",
+            width: effectivePhone && !compact ? 320 : "100%",
+            borderRadius: 13,
+            overflow: "hidden",
+            borderWidth: 1,
+            borderColor: c.border,
+            backgroundColor: c.background,
+            flexDirection: "row",
+            minHeight: 380,
+          },
+          webStyle({
+            boxShadow:
+              "0 16px 38px -12px rgba(15, 23, 42, 0.22), 0 0 0 0.75px rgba(15, 23, 42, 0.10)",
+          }),
+        ]}
       >
         {/* Left Sidebar (Desktop only) */}
         {!effectivePhone ? (

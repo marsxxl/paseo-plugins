@@ -314,16 +314,30 @@ export default function contribute(client: PluginClientContext) {
     let target = store.resolveAgentTarget({
       agentId: payload.agentId,
       agentIdExact: payload.agentIdExact,
+      tabId: payload.tabId,
       workspaceId: payload.workspaceId,
     });
     if (!target) {
-      await store.ensureActiveAgentsLoadedOnce();
-      if (disposed) return null;
-      target = store.resolveAgentTarget({
-        agentId: payload.agentId,
-        agentIdExact: payload.agentIdExact,
-        workspaceId: payload.workspaceId,
-      });
+      if (payload.workspaceId) {
+        await store.ensureWorkspaceAgentsLoaded(payload.workspaceId);
+        if (disposed) return null;
+        target = store.resolveAgentTarget({
+          agentId: payload.agentId,
+          agentIdExact: payload.agentIdExact,
+          tabId: payload.tabId,
+          workspaceId: payload.workspaceId,
+        });
+      }
+      if (!target) {
+        await store.ensureActiveAgentsLoadedOnce();
+        if (disposed) return null;
+        target = store.resolveAgentTarget({
+          agentId: payload.agentId,
+          agentIdExact: payload.agentIdExact,
+          tabId: payload.tabId,
+          workspaceId: payload.workspaceId,
+        });
+      }
     }
     return target;
   };
@@ -333,6 +347,7 @@ export default function contribute(client: PluginClientContext) {
     const syncTarget = store.resolveAgentTarget({
       agentId: payload.agentId,
       agentIdExact: payload.agentIdExact,
+      tabId: payload.tabId,
       workspaceId: payload.workspaceId,
     });
     if (syncTarget) {

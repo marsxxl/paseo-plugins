@@ -15,6 +15,7 @@ import {
   type ThemePreset,
 } from "../shared/presets";
 import type { ResolvedLocale, StudioStrings } from "./i18n";
+import { FluidSegmentedControl, getOpticalCardStyle, webStyle } from "./optical-ui";
 import { canControlHostAppearance, type HostAppearanceSnapshot } from "./web";
 
 type GalleryFilter = "all" | "light" | "dark" | "custom";
@@ -60,13 +61,17 @@ function ThemeMiniWindow({
   colors,
   appearance,
   isActive,
+  hovered,
   activeLabel,
+  applyLabel,
   onPress,
 }: {
   colors: ThemeLike["colors"];
   appearance: "light" | "dark";
   isActive: boolean;
+  hovered: boolean;
   activeLabel: string;
+  applyLabel: string;
   onPress(): void;
 }) {
   const sidebarBg = resolveSidebarBg(colors, appearance);
@@ -274,23 +279,56 @@ function ThemeMiniWindow({
       {/* Active Pill Overlay in Preview Top-Right */}
       {isActive ? (
         <View
-          style={{
-            position: "absolute",
-            top: 8,
-            right: 8,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 3.5,
-            paddingHorizontal: 7,
-            paddingVertical: 3,
-            borderRadius: 999,
-            backgroundColor: colors.accent,
-          }}
+          style={[
+            {
+              position: "absolute",
+              top: 8,
+              right: 8,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 3.5,
+              paddingHorizontal: 7.5,
+              paddingVertical: 3,
+              borderRadius: 999,
+              backgroundColor: colors.accent,
+            },
+            webStyle({ boxShadow: "0 2px 8px rgba(0,0,0,0.22)" }),
+          ]}
         >
           <Icon name="Check" size={10} color={onAccent} />
           <Text style={{ fontSize: 10, fontWeight: "700", color: onAccent }}>
             {activeLabel}
           </Text>
+        </View>
+      ) : hovered && canControlHostAppearance ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            backgroundColor: "rgba(15, 23, 42, 0.22)",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <View
+            style={[
+              {
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                backgroundColor: "rgba(255, 255, 255, 0.94)",
+              },
+              webStyle({ boxShadow: "0 4px 12px rgba(0, 0, 0, 0.18)" }),
+            ]}
+          >
+            <Text style={{ fontSize: 11, fontWeight: "600", color: "#111827" }}>
+              {applyLabel}
+            </Text>
+          </View>
         </View>
       ) : null}
     </Pressable>
@@ -300,11 +338,11 @@ function ThemeMiniWindow({
 function PaletteDots({
   colors,
   appearance,
-  borderColor,
+  surfaceColor,
 }: {
   colors: ThemeLike["colors"];
   appearance: "light" | "dark";
-  borderColor: string;
+  surfaceColor: string;
 }) {
   const swatches = [
     colors.background,
@@ -313,18 +351,22 @@ function PaletteDots({
     colors.accent,
   ];
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+    <View style={{ flexDirection: "row", alignItems: "center" }}>
       {swatches.map((hex, idx) => (
         <View
           key={`${hex}-${idx}`}
-          style={{
-            width: 10,
-            height: 10,
-            borderRadius: 999,
-            backgroundColor: hex,
-            borderWidth: 1,
-            borderColor: withAlpha(borderColor, 0.9),
-          }}
+          style={[
+            {
+              width: 12.5,
+              height: 12.5,
+              borderRadius: 999,
+              backgroundColor: hex,
+              borderWidth: 1.5,
+              borderColor: surfaceColor,
+              marginLeft: idx === 0 ? 0 : -3.5,
+            },
+            webStyle({ boxShadow: "0 0 0 0.5px rgba(15, 23, 42, 0.20)" }),
+          ]}
         />
       ))}
     </View>
@@ -412,23 +454,32 @@ function ThemeCard({
   onDelete?: () => void;
 }) {
   const c = hostTheme.colors;
+  const [hovered, setHovered] = useState(false);
 
   return (
     <View
-      style={{
-        flex: 1,
-        borderRadius: 12,
-        overflow: "hidden",
-        backgroundColor: c.surface1,
-        borderWidth: isActive ? 1.5 : 1,
-        borderColor: isActive ? c.accent : c.border,
-      }}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      style={[
+        getOpticalCardStyle(hostTheme, {
+          radius: 13,
+          active: isActive,
+          hovered,
+          lift: true,
+        }),
+        {
+          flex: 1,
+          overflow: "hidden",
+        },
+      ]}
     >
       <ThemeMiniWindow
         colors={themeData.colors}
         appearance={themeData.appearance}
         isActive={isActive}
+        hovered={hovered}
         activeLabel={strings.badgeActive}
+        applyLabel={strings.actionApply}
         onPress={onApply}
       />
 
@@ -450,7 +501,7 @@ function ThemeCard({
             <PaletteDots
               colors={themeData.colors}
               appearance={themeData.appearance}
-              borderColor={c.border}
+              surfaceColor={c.surface1}
             />
           </View>
 
@@ -596,22 +647,28 @@ function BuiltinThemeTile({
   onFork(): void;
 }) {
   const c = hostTheme.colors;
+  const [hovered, setHovered] = useState(false);
 
   return (
     <View
-      style={{
-        flex: 1,
-        flexDirection: "row",
-        alignItems: "center",
-        borderRadius: 10,
-        backgroundColor: c.surface1,
-        borderWidth: active ? 1.5 : 1,
-        borderColor: active ? c.accent : c.border,
-        paddingLeft: 9,
-        paddingRight: 6,
-        paddingVertical: 8,
-        gap: 9,
-      }}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      style={[
+        getOpticalCardStyle(hostTheme, {
+          radius: 11,
+          active,
+          hovered,
+        }),
+        {
+          flex: 1,
+          flexDirection: "row",
+          alignItems: "center",
+          paddingLeft: 9,
+          paddingRight: 6,
+          paddingVertical: 8,
+          gap: 9,
+        },
+      ]}
     >
       <Pressable
         accessibilityRole="button"
@@ -765,52 +822,18 @@ export function GalleryTab({
     canControlHostAppearance && !hostAppearance.pluginThemeId && hostAppearance.theme === id;
 
   const filterBar = (
-    <View
-      style={{
-        flexDirection: "row",
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: c.border,
-        backgroundColor: c.surface1,
-        padding: 2.5,
-        gap: 2,
-      }}
-    >
-      {(
-        [
-          ["all", strings.filterAll],
-          ["light", strings.filterLight],
-          ["dark", strings.filterDark],
-          ["custom", `${strings.filterCustom} (${customThemes.length})`],
-        ] as const
-      ).map(([id, label]) => {
-        const active = filter === id;
-        return (
-          <Pressable
-            key={id}
-            accessibilityRole="button"
-            accessibilityState={{ selected: active }}
-            onPress={() => setFilter(id)}
-            style={{
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              borderRadius: 6,
-              backgroundColor: active ? c.surface2 : "transparent",
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 11.5,
-                fontWeight: active ? "600" : "400",
-                color: active ? c.foreground : c.foregroundMuted,
-              }}
-            >
-              {label}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
+    <FluidSegmentedControl<GalleryFilter>
+      theme={hostTheme}
+      size="sm"
+      value={filter}
+      onChange={setFilter}
+      options={[
+        { value: "all", label: strings.filterAll },
+        { value: "light", label: strings.filterLight },
+        { value: "dark", label: strings.filterDark },
+        { value: "custom", label: `${strings.filterCustom} (${customThemes.length})` },
+      ]}
+    />
   );
 
   const customRows = chunkIntoRows(visibleCustom, curatedCols);

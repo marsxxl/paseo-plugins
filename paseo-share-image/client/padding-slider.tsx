@@ -119,12 +119,17 @@ export function PaddingSlider({
       >
         <View
           pointerEvents="none"
-          style={{
-            height: 4,
-            borderRadius: 999,
-            backgroundColor: theme.colors.border,
-            overflow: "hidden",
-          }}
+          style={[
+            {
+              height: 4.5,
+              borderRadius: 999,
+              backgroundColor: theme.colors.border,
+              overflow: "hidden",
+            },
+            Platform.OS === "web"
+              ? ({ boxShadow: "inset 0 1px 2px rgba(15, 23, 42, 0.12)" } as unknown as ViewStyle)
+              : undefined,
+          ]}
         >
           <View
             style={{
@@ -137,22 +142,29 @@ export function PaddingSlider({
         </View>
         <View
           pointerEvents="none"
-          style={{
-            position: "absolute",
-            left: thumbLeft,
-            top: (28 - thumbSize) / 2,
-            width: thumbSize,
-            height: thumbSize,
-            borderRadius: thumbSize / 2,
-            backgroundColor: "#ffffff",
-            borderWidth: 1.5,
-            borderColor: theme.colors.border,
-            shadowColor: "#000000",
-            shadowOpacity: 0.16,
-            shadowRadius: 3,
-            shadowOffset: { width: 0, height: 1 },
-            elevation: 2,
-          }}
+          style={[
+            {
+              position: "absolute",
+              left: thumbLeft,
+              top: (28 - thumbSize) / 2,
+              width: thumbSize,
+              height: thumbSize,
+              borderRadius: thumbSize / 2,
+              backgroundColor: "#ffffff",
+              borderWidth: 1.75,
+              borderColor: theme.colors.accent,
+              shadowColor: "#000000",
+              shadowOpacity: 0.18,
+              shadowRadius: 4,
+              shadowOffset: { width: 0, height: 1.5 },
+              elevation: 2,
+            },
+            Platform.OS === "web"
+              ? ({
+                  boxShadow: "0 2px 6px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+                } as unknown as ViewStyle)
+              : undefined,
+          ]}
         />
       </View>
       <Text

@@ -42,14 +42,35 @@ function formatLocalMonthDayTime(iso?: string): string {
 export function demoteMarkdownHeadings(markdown: string, shift = 2): string {
   const lines = markdown.split("\n");
   let activeFence: { char: string; len: number } | null = null;
+  let inDisplayMath = false;
   const out: string[] = [];
 
   for (const line of lines) {
     if (!activeFence) {
+      if (inDisplayMath) {
+        if (/\$\$[ \t]*\r?$/.test(line)) {
+          inDisplayMath = false;
+        }
+        out.push(line);
+        continue;
+      }
+
       const openMatch = line.match(OPEN_FENCE_RE);
       if (openMatch) {
         const marker = openMatch[1];
         activeFence = { char: marker[0], len: marker.length };
+        out.push(line);
+        continue;
+      }
+
+      // Track multi-line $$ ... $$ display math blocks so lines inside formulas
+      // are never misidentified as ATX Markdown headings.
+      const mathStart = line.match(/^[ \t]*\$\$(.*)$/);
+      if (mathStart) {
+        const rest = mathStart[1].replace(/\r$/, "");
+        if (!rest.includes("$$")) {
+          inDisplayMath = true;
+        }
         out.push(line);
         continue;
       }

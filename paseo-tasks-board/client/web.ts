@@ -118,7 +118,9 @@ declare const MutationObserver:
 const CONTEXT_MENU_ID = "ptb-context-menu";
 const STYLE_ID = "ptb-board-styles";
 const QUICK_TOAST_ID = "ptb-quick-toast";
-const MAX_VISIBILITY_ANCESTOR_HOPS = 6;
+const ARCHIVE_MODAL_SELECTOR = '[data-ptb-archive-modal="1"]';
+const MAX_VISIBILITY_ANCESTOR_HOPS = 16;
+let boardStyleRefCount = 0;
 
 const BLOCKING_OVERLAY_SELECTOR = [
   '[role="dialog"]',
@@ -132,6 +134,14 @@ const BLOCKING_OVERLAY_SELECTOR = [
   '[data-testid="command-center-panel"]',
   '[data-testid="combobox-desktop-container"]',
   '[data-testid="composer-autocomplete-popover"]',
+  '[data-testid="chat-outline-preview"]',
+  '[data-testid="chat-outline-list"]',
+  '[data-testid="keyboard-shortcuts-dialog"]',
+  '[data-testid="usage-modal"]',
+  '[data-testid="agent-heartbeats-panel"]',
+  '[data-testid="background-work-panel"]',
+  '[data-testid="subagents-track-header-panel"]',
+  '[data-testid="agent-task-list-header-panel"]',
   "#paseo-cindy-ui-context-menu",
   "#pfd-context-menu",
   "#pfd-selection-toolbar",
@@ -394,9 +404,25 @@ function isInteractiveControlFocused(ev: WebEvent): boolean {
   return false;
 }
 
+function isElementInsideChatEmbed(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as Partial<WebElement>;
+  if (el.getAttribute?.("data-ptb-chat-embed") === "1") return true;
+  return Boolean(el.closest?.('[data-ptb-chat-embed="1"]'));
+}
+
+function isInsideChatEmbed(ev: WebEvent): boolean {
+  if (isElementInsideChatEmbed(ev.target)) return true;
+  const active = getDeepActiveElement();
+  if (active && isElementInsideChatEmbed(active)) return true;
+  return false;
+}
+
 export function ensureBoardStyles(): () => void {
   if (!isWebDesktop() || !document) return () => undefined;
   const doc = document;
+  boardStyleRefCount += 1;
+  let released = false;
   let styleEl = doc.getElementById(STYLE_ID);
   if (!styleEl) {
     styleEl = doc.createElement("style");
@@ -426,11 +452,11 @@ export function ensureBoardStyles(): () => void {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06);
 }
 @media (prefers-color-scheme: light) {
-  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.pluginDark) #${CONTEXT_MENU_ID} {
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.darkNikus):not(.pluginDark) #${CONTEXT_MENU_ID} {
     background-color: var(--ts-raised, var(--colors-surface1, #ffffff));
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06);
   }
-  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.pluginDark) #${CONTEXT_MENU_ID} .ptb-cm-item:hover {
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.darkNikus):not(.pluginDark) #${CONTEXT_MENU_ID} .ptb-cm-item:hover {
     background-color: var(--ts-control, var(--colors-surface2));
   }
 }
@@ -501,7 +527,11 @@ export function ensureBoardStyles(): () => void {
 }
 `;
   return () => {
+    if (released) return;
+    released = true;
+    boardStyleRefCount = Math.max(0, boardStyleRefCount - 1);
     closeBoardContextMenu();
+    if (boardStyleRefCount > 0) return;
     if (quickToastTimer) {
       clearTimeout(quickToastTimer);
       quickToastTimer = null;
@@ -576,7 +606,7 @@ export interface BoardKeyHandlers {
   onToggleRead(): void;
   onToggleDetails(): void;
   onFocusSearch(): void;
-  onEscape(): void;
+  onEscape(): boolean | void;
   onQuickPermission?: (choice: "once" | "session" | "deny") => boolean;
   onQuickDenyFocused?: () => boolean;
 }
@@ -593,11 +623,18 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
     if (!BOARD_HANDLED_KEYS.has(key)) return;
     if (!isBoardRootVisible()) return;
 
-    // Always let Escape close our own board context menu first.
+    // Always let Escape close our own board context menu or archive confirmation modal first.
     if (key === "Escape" && doc.getElementById(CONTEXT_MENU_ID)) {
       closeBoardContextMenu();
       ev.preventDefault();
       ev.stopPropagation();
+      return;
+    }
+    if (key === "Escape" && doc.querySelector(ARCHIVE_MODAL_SELECTOR)) {
+      if (handlers.onEscape()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
       return;
     }
 
@@ -605,9 +642,15 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
     if (hasVisibleOverlay()) return;
 
     if (key === "Escape") {
-      handlers.onEscape();
+      if (handlers.onEscape()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
       return;
     }
+
+    // Never hijack scrolling, copying, or interaction inside the embedded <AgentChat> Live Chat view.
+    if (isInsideChatEmbed(ev)) return;
 
     if (!ev.shiftKey && key === "1") {
       if (handlers.onQuickPermission?.("once")) {
@@ -630,7 +673,8 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
       }
       return;
     }
-    if (key === "d" || key === "D" || key === "Backspace") {
+    if ((!ev.shiftKey && (key === "d" || key === "D")) || key === "Backspace") {
+      if (isInteractiveControlFocused(ev)) return;
       if (handlers.onQuickDenyFocused?.()) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -641,16 +685,16 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
     if (key === "/") {
       ev.preventDefault();
       handlers.onFocusSearch();
-    } else if (key === "j" || key === "J" || key === "ArrowDown") {
+    } else if ((!ev.shiftKey && (key === "j" || key === "J")) || key === "ArrowDown") {
       ev.preventDefault();
       handlers.onMoveVertical(1);
-    } else if (key === "k" || key === "K" || key === "ArrowUp") {
+    } else if ((!ev.shiftKey && (key === "k" || key === "K")) || key === "ArrowUp") {
       ev.preventDefault();
       handlers.onMoveVertical(-1);
-    } else if (key === "h" || key === "H" || key === "ArrowLeft") {
+    } else if ((!ev.shiftKey && (key === "h" || key === "H")) || key === "ArrowLeft") {
       ev.preventDefault();
       handlers.onMoveHorizontal(-1);
-    } else if (key === "l" || key === "L" || key === "ArrowRight") {
+    } else if ((!ev.shiftKey && (key === "l" || key === "L")) || key === "ArrowRight") {
       ev.preventDefault();
       handlers.onMoveHorizontal(1);
     } else if (key === "Enter") {
@@ -661,10 +705,10 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
       if (isInteractiveControlFocused(ev)) return;
       ev.preventDefault();
       handlers.onInspectFocused();
-    } else if (key === "i" || key === "I") {
+    } else if (!ev.shiftKey && (key === "i" || key === "I")) {
       ev.preventDefault();
       handlers.onToggleDetails();
-    } else if (key === "r" || key === "R") {
+    } else if (!ev.shiftKey && (key === "r" || key === "R")) {
       ev.preventDefault();
       handlers.onToggleRead();
     }
@@ -674,16 +718,20 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
 }
 
 export function registerGlobalQuickApprove(
+  isEnabled: () => boolean,
   onChoice: (choice: "once" | "session" | "deny") => boolean,
 ): () => void {
   if (!isWebDesktop() || !document) return () => undefined;
   const doc = document;
   const onKeyDown = (ev: WebEvent) => {
+    // Check O(1) toggle BEFORE any DOM queries / forced reflows when disabled.
+    if (!isEnabled()) return;
     if (ev.defaultPrevented) return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return;
     const key = ev.key ?? "";
     if (key !== "1" && key !== "2" && key !== "3") return;
     if (isTypingContext(ev)) return;
+    if (isInsideChatEmbed(ev)) return;
     if (isInteractiveControlFocused(ev)) return;
     if (hasVisibleOverlay()) return;
     const choice: "once" | "session" | "deny" =

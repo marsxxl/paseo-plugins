@@ -1,5 +1,5 @@
 import { settingsRpc } from "@getpaseo/plugin";
-import type { PluginClientContext, ProjectRef } from "@getpaseo/plugin/client";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_TASKS_SETTINGS,
@@ -64,13 +64,13 @@ export interface BoardTaskItem {
   readonly workspaceId: string | null;
   readonly workspaceTitle: string;
   readonly projectId: string | null;
-  readonly projectRef: ProjectRef | null;
   readonly projectName: string;
   readonly branch: string | null;
   readonly cwd: string;
   readonly folderName: string;
   readonly labels: readonly string[];
   readonly parentAgentId: string | null;
+  readonly parentServerId: string | null;
   readonly childIds: readonly string[];
   readonly pendingPermissions: readonly AgentPermissionRequest[];
   readonly activeTurnStartedAt: string | null;
@@ -85,9 +85,11 @@ export interface BoardTaskItem {
   readonly contextMaxTokens: number | null;
   readonly contextPercent: number | null;
   readonly backgroundWorkCount: number;
+  readonly heartbeatCount: number;
   readonly waitingCount: number;
   readonly isWaitingBackground: boolean;
   readonly isPinned: boolean;
+  readonly isArchiving: boolean;
   readonly requiresAttention: boolean;
   readonly attentionReason: string | null;
   readonly isUnreadOverride: boolean;
@@ -115,18 +117,25 @@ export interface TasksBoardFilters {
   readonly label: string;
 }
 
+export interface RelatedTaskMeta {
+  readonly title: string;
+  readonly lane: TaskLane;
+}
+
 export interface TasksBoardSnapshot {
   readonly settings: TasksBoardSettings;
   readonly tasks: readonly BoardTaskItem[];
+  readonly relatedTaskMeta: ReadonlyMap<string, RelatedTaskMeta>;
   readonly counts: LaneCounts;
   readonly filters: TasksBoardFilters;
   readonly selectedTaskId: string | null;
   readonly detailState: {
     readonly loading: boolean;
     readonly data: AgentDetailOutput | null;
+    readonly error: string | null;
   };
   readonly providers: readonly { id: string; label: string }[];
-  readonly projects: readonly { id: string; name: string; ref: ProjectRef | null }[];
+  readonly projects: readonly { id: string; name: string }[];
   readonly allLabels: readonly string[];
   readonly loading: boolean;
   readonly busyAgentIds: ReadonlySet<string>;
@@ -135,7 +144,6 @@ export interface TasksBoardSnapshot {
 interface CachedTaskEntry {
   readonly agent: PaseoAgent;
   readonly ws: PaseoWorkspace | undefined;
-  readonly projectRef: ProjectRef | null;
   readonly projName: string;
   readonly providerLabel: string;
   readonly modelLabel: string | null;
@@ -158,6 +166,7 @@ const DEFAULT_FILTERS: TasksBoardFilters = {
 };
 
 const EMPTY_STRING_ARRAY: readonly string[] = [];
+const EMPTY_RELATED_META: ReadonlyMap<string, RelatedTaskMeta> = new Map();
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 20;
 const MAX_DETAIL_CACHE = 100;
@@ -167,6 +176,11 @@ const MAX_REMOVE_REFRESH_QUEUE = 64;
 const REMOVE_REFRESH_DEBOUNCE_MS = 150;
 
 const PARENT_LABEL_KEYS = ["paseo.parent-agent-id", "parentAgentId", "parent_agent_id"] as const;
+const PARENT_SERVER_LABEL_KEYS = [
+  "paseo.parent-server-id",
+  "parentServerId",
+  "parent_server_id",
+] as const;
 
 function extractParentAgentId(agent: PaseoAgent): string | null {
   const labels = agent.labels as Record<string, string> | undefined;
@@ -178,6 +192,17 @@ function extractParentAgentId(agent: PaseoAgent): string | null {
   }
   const direct = (agent as { parentAgentId?: unknown }).parentAgentId;
   return typeof direct === "string" && direct.trim() ? direct.trim() : null;
+}
+
+function extractParentServerId(agent: PaseoAgent): string | null {
+  const labels = agent.labels as Record<string, string> | undefined;
+  if (labels) {
+    for (const key of PARENT_SERVER_LABEL_KEYS) {
+      const val = labels[key];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+  }
+  return null;
 }
 
 function extractFolderName(cwd: string): string {
@@ -208,21 +233,47 @@ function extractLastErrorMessage(lastError: unknown): string | null {
   return null;
 }
 
-function extractWaitingCount(agent: PaseoAgent): number {
-  const rawWaitingOn = (agent as { waitingOn?: unknown }).waitingOn;
-  const waitingOn =
-    typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn > 0
-      ? Math.floor(rawWaitingOn)
-      : 0;
+function asNonNegativeInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
+}
+
+function isHiddenSystemAgent(agent: PaseoAgent): boolean {
+  return Boolean(agent.background || (agent as { internal?: unknown }).internal === true);
+}
+
+function extractHeartbeatCount(agent: PaseoAgent, ws?: PaseoWorkspace): number {
+  const bgWork = agent.backgroundWork as { heartbeatCount?: unknown } | undefined;
+  const agentHb = asNonNegativeInt(bgWork?.heartbeatCount);
+  if (agentHb !== null && agentHb > 0) return agentHb;
+  const wsHb = asNonNegativeInt((ws as { heartbeatCount?: unknown } | undefined)?.heartbeatCount);
+  return wsHb ?? agentHb ?? 0;
+}
+
+function extractRunningBackgroundWorkCount(agent: PaseoAgent): number {
   const bgWork = agent.backgroundWork as
-    | { count?: unknown; runningCount?: unknown }
+    | { count?: unknown; runningCount?: unknown; heartbeatCount?: unknown }
     | undefined;
-  const rawBg = bgWork?.runningCount ?? bgWork?.count;
-  const bgCount =
-    typeof rawBg === "number" && Number.isFinite(rawBg) && rawBg > 0
-      ? Math.floor(rawBg)
-      : 0;
-  return Math.max(waitingOn, bgCount);
+  const runningCount = asNonNegativeInt(bgWork?.runningCount);
+  if (runningCount !== null) {
+    return runningCount;
+  }
+  const totalCount = asNonNegativeInt(bgWork?.count);
+  if (totalCount !== null) {
+    const heartbeatCount = asNonNegativeInt(bgWork?.heartbeatCount) ?? 0;
+    return Math.max(0, totalCount - heartbeatCount);
+  }
+  return 0;
+}
+
+function extractWaitingCount(agent: PaseoAgent): number {
+  // Canonical Paseo 0.21 formula: trust waitingOn directly (including 0) when provided.
+  const rawWaitingOn = asNonNegativeInt((agent as { waitingOn?: unknown }).waitingOn);
+  if (rawWaitingOn !== null) {
+    return rawWaitingOn;
+  }
+  return extractRunningBackgroundWorkCount(agent);
 }
 
 function classifyLane(
@@ -288,10 +339,7 @@ export class TasksBoardStore {
   private readonly agents = new Map<string, PaseoAgent>();
   private readonly workspaces = new Map<string, PaseoWorkspace>();
   private readonly projects = new Map<string, PaseoProject>();
-  private readonly hostProjectRefs = new Map<string, ProjectRef>();
-  private readonly projectRefCache = new Map<string, ProjectRef>();
   private readonly providerLabels = new Map<string, string>();
-  private hostId: string | null = null;
   private readonly modelLabels = new Map<string, string>();
   // Single-slot per agentId with true LRU order.
   private readonly detailCache = new Map<string, CachedDetailEntry>();
@@ -316,6 +364,7 @@ export class TasksBoardStore {
   private filters: TasksBoardFilters = DEFAULT_FILTERS;
   private selectedTaskId: string | null = null;
   private detailLoading = false;
+  private detailError: { agentId: string; error: string } | null = null;
   private detailReqSeq = 0;
   private initialLoading = true;
   private boardShortcutActive = false;
@@ -363,10 +412,11 @@ export class TasksBoardStore {
     this.snapshot = {
       settings: this.settings,
       tasks: [],
+      relatedTaskMeta: EMPTY_RELATED_META,
       counts: initialCounts,
       filters: this.filters,
       selectedTaskId: null,
-      detailState: { loading: false, data: null },
+      detailState: { loading: false, data: null, error: null },
       providers: [],
       projects: [],
       allLabels: [],
@@ -393,70 +443,6 @@ export class TasksBoardStore {
 
   isAgentBusy(agentId: string): boolean {
     return this.busyAgentIds.has(agentId);
-  }
-
-  syncHostProjects(hostId: string, refs: readonly ProjectRef[]): void {
-    if (this.disposed) return;
-    let changed = false;
-    if (hostId && this.hostId !== hostId) {
-      this.hostId = hostId;
-      this.projectRefCache.clear();
-      changed = true;
-    }
-    const nextIds = new Set<string>();
-    for (const ref of refs) {
-      if (!ref?.id) continue;
-      nextIds.add(ref.id);
-      const prev = this.hostProjectRefs.get(ref.id);
-      if (prev !== ref) {
-        this.hostProjectRefs.set(ref.id, ref);
-        changed = true;
-      }
-    }
-    for (const id of [...this.hostProjectRefs.keys()]) {
-      if (!nextIds.has(id)) {
-        this.hostProjectRefs.delete(id);
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.emit();
-    }
-  }
-
-  private resolveProjectRef(
-    projectId: string | null,
-    ws?: PaseoWorkspace,
-  ): ProjectRef | null {
-    const wsProjectRef = (ws as { project?: ProjectRef } | undefined)?.project;
-    if (
-      wsProjectRef &&
-      wsProjectRef.kind === "project" &&
-      typeof wsProjectRef.id === "string" &&
-      typeof wsProjectRef.hostId === "string"
-    ) {
-      return wsProjectRef;
-    }
-    if (!projectId) return null;
-    const hostRef = this.hostProjectRefs.get(projectId);
-    if (hostRef) return hostRef;
-    if (!this.hostId) return null;
-    const cacheKey = `${this.hostId}\0${projectId}`;
-    let cached = this.projectRefCache.get(cacheKey);
-    if (!cached) {
-      if (this.projectRefCache.size >= 256) {
-        const oldest = this.projectRefCache.keys().next().value;
-        if (oldest !== undefined) this.projectRefCache.delete(oldest);
-      }
-      cached = Object.freeze({
-        kind: "project" as const,
-        key: JSON.stringify([this.hostId, projectId]),
-        hostId: this.hostId,
-        id: projectId,
-      });
-      this.projectRefCache.set(cacheKey, cached);
-    }
-    return cached;
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -508,7 +494,7 @@ export class TasksBoardStore {
     const now = cutoffMs !== null ? Date.now() : 0;
 
     for (const agent of this.agents.values()) {
-      if (agent.background) continue;
+      if (isHiddenSystemAgent(agent)) continue;
       if (!this.settings.showSubtasks && extractParentAgentId(agent)) continue;
       const { lane } = classifyLane(agent, this.marks);
       if (lane === "done" && cutoffMs !== null) {
@@ -582,15 +568,16 @@ export class TasksBoardStore {
   private buildOrReuseTaskItem(
     agent: PaseoAgent,
     childIds: readonly string[],
+    options?: { skipCacheWrite?: boolean },
   ): { item: BoardTaskItem; projId: string | null; projName: string } {
     const ws = agent.workspaceId ? this.workspaces.get(agent.workspaceId) : undefined;
-    const projId = ws?.projectId ?? null;
-    const projectRef = this.resolveProjectRef(projId, ws);
+    const projId = ws?.projectId?.trim() || null;
     const proj = projId ? this.projects.get(projId) : undefined;
     const projName =
-      proj?.projectCustomName ??
-      proj?.projectDisplayName ??
-      ws?.projectDisplayName ??
+      proj?.projectCustomName ||
+      proj?.projectDisplayName ||
+      ws?.projectCustomName ||
+      ws?.projectDisplayName ||
       extractFolderName(ws?.workspaceDirectory ?? agent.cwd);
 
     const providerLabel = this.providerLabels.get(agent.provider) ?? agent.provider;
@@ -608,7 +595,6 @@ export class TasksBoardStore {
       cached &&
       cached.agent === agent &&
       cached.ws === ws &&
-      cached.projectRef === projectRef &&
       cached.projName === projName &&
       cached.providerLabel === providerLabel &&
       cached.modelLabel === modelLabel &&
@@ -620,6 +606,7 @@ export class TasksBoardStore {
     }
 
     const parentAgentId = extractParentAgentId(agent);
+    const parentServerId = extractParentServerId(agent);
     const wsTitle = (ws?.title ?? ws?.name ?? "").trim();
     const rawTitle = (agent.title ?? "").trim() || wsTitle || extractFolderName(agent.cwd) || agent.id;
     const { lane, isUnreadOverride } = classifyLane(agent, this.marks);
@@ -630,7 +617,7 @@ export class TasksBoardStore {
 
     const wsLabels =
       Array.isArray(ws?.labels) && ws.labels.length > 0 ? ws.labels : EMPTY_STRING_ARRAY;
-    const branch = ws?.gitRuntime?.currentBranch ?? null;
+    const branch = ws?.gitRuntime?.currentBranch || ws?.branch || null;
 
     const usage = agent.lastUsage;
     const maxCtx =
@@ -653,11 +640,15 @@ export class TasksBoardStore {
         ? Math.min(100, Math.round((usedCtx / maxCtx) * 100))
         : null;
 
-    const bgWork = agent.backgroundWork;
+    const backgroundWorkCount = extractRunningBackgroundWorkCount(agent);
+    const heartbeatCount = extractHeartbeatCount(agent, ws);
     const waitingCount = extractWaitingCount(agent);
     const isActivelyRunning =
       agent.status === "running" || agent.status === "initializing" || Boolean(agent.activeTurn);
     const isWaitingBackground = !agent.archivedAt && waitingCount > 0 && !isActivelyRunning;
+    const effectiveThinking = (agent as { effectiveThinkingOptionId?: string | null })
+      .effectiveThinkingOptionId;
+    const isArchiving = Boolean((ws as { archivingAt?: unknown } | undefined)?.archivingAt);
     const stableChildIds =
       childIds.length === 0
         ? EMPTY_STRING_ARRAY
@@ -674,18 +665,18 @@ export class TasksBoardStore {
       providerLabel,
       model: modelId,
       modelLabel,
-      thinking: agent.thinkingOptionId ?? agent.runtimeInfo?.thinkingOptionId ?? null,
+      thinking: effectiveThinking ?? agent.thinkingOptionId ?? agent.runtimeInfo?.thinkingOptionId ?? null,
       mode: agent.currentModeId ?? agent.runtimeInfo?.modeId ?? null,
       workspaceId: agent.workspaceId ?? null,
       workspaceTitle: wsTitle || extractFolderName(agent.cwd),
       projectId: projId,
-      projectRef,
       projectName: projName,
       branch,
       cwd: agent.cwd,
       folderName: extractFolderName(agent.cwd),
       labels: wsLabels,
       parentAgentId,
+      parentServerId,
       childIds: stableChildIds,
       pendingPermissions: agent.pendingPermissions ?? [],
       activeTurnStartedAt:
@@ -700,27 +691,30 @@ export class TasksBoardStore {
       contextUsedTokens: usedCtx,
       contextMaxTokens: maxCtx,
       contextPercent: pct,
-      backgroundWorkCount: typeof bgWork?.count === "number" ? bgWork.count : 0,
+      backgroundWorkCount,
+      heartbeatCount,
       waitingCount,
       isWaitingBackground,
       isPinned: Boolean(ws?.pinnedAt),
+      isArchiving,
       requiresAttention: Boolean(agent.requiresAttention),
       attentionReason: agent.attentionReason ?? null,
       isUnreadOverride,
     };
 
-    this.taskItemCache.set(agent.id, {
-      agent,
-      ws,
-      projectRef,
-      projName,
-      providerLabel,
-      modelLabel,
-      markKind,
-      markActivityAt,
-      childIdsKey,
-      item,
-    });
+    if (!options?.skipCacheWrite) {
+      this.taskItemCache.set(agent.id, {
+        agent,
+        ws,
+        projName,
+        providerLabel,
+        modelLabel,
+        markKind,
+        markActivityAt,
+        childIdsKey,
+        item,
+      });
+    }
 
     return { item, projId, projName };
   }
@@ -728,7 +722,7 @@ export class TasksBoardStore {
   private buildSnapshot(): TasksBoardSnapshot {
     const childMap = new Map<string, string[]>();
     for (const agent of this.agents.values()) {
-      if (agent.background) continue;
+      if (isHiddenSystemAgent(agent)) continue;
       const parentId = extractParentAgentId(agent);
       if (parentId) {
         const list = childMap.get(parentId) ?? [];
@@ -751,7 +745,7 @@ export class TasksBoardStore {
     const now = cutoffMs !== null ? Date.now() : 0;
 
     for (const agent of this.agents.values()) {
-      if (agent.background) continue;
+      if (isHiddenSystemAgent(agent)) continue;
       const parentAgentId = extractParentAgentId(agent);
       if (!this.settings.showSubtasks && parentAgentId) continue;
 
@@ -820,23 +814,58 @@ export class TasksBoardStore {
       : null;
     const cachedDetail = selectedItem ? this.detailCache.get(selectedItem.id) ?? null : null;
     const detailData = cachedDetail ? cachedDetail.data : null;
+    const detailError =
+      selectedItem && !detailData && this.detailError?.agentId === selectedItem.id
+        ? this.detailError.error
+        : null;
+
+    let relatedTaskMeta: ReadonlyMap<string, RelatedTaskMeta> = EMPTY_RELATED_META;
+    if (selectedItem && (selectedItem.parentAgentId || selectedItem.childIds.length > 0)) {
+      const map = new Map<string, RelatedTaskMeta>();
+      const resolveMeta = (id: string) => {
+        const cachedEntry = this.taskItemCache.get(id);
+        if (cachedEntry && this.agents.get(id) === cachedEntry.agent) {
+          map.set(id, { title: cachedEntry.item.title, lane: cachedEntry.item.lane });
+          return;
+        }
+        const rawAgent = this.agents.get(id);
+        if (!rawAgent) return;
+        const ws = rawAgent.workspaceId ? this.workspaces.get(rawAgent.workspaceId) : undefined;
+        const wsTitle = (ws?.title ?? ws?.name ?? "").trim();
+        const title =
+          (rawAgent.title ?? "").trim() || wsTitle || extractFolderName(rawAgent.cwd) || rawAgent.id;
+        const { lane } = classifyLane(rawAgent, this.marks);
+        map.set(id, { title, lane });
+      };
+      if (selectedItem.parentAgentId) {
+        resolveMeta(selectedItem.parentAgentId);
+      }
+      for (const cid of selectedItem.childIds) {
+        resolveMeta(cid);
+      }
+      if (map.size > 0) {
+        relatedTaskMeta = map;
+      }
+    }
 
     const providers = [...usedProviderIds]
       .sort()
       .map((id) => ({ id, label: this.providerLabels.get(id) ?? id }));
     const projects = [...projectMap.entries()]
-      .map(([id, name]) => ({ id, name, ref: this.resolveProjectRef(id) }))
+      .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name));
 
     return {
       settings: this.settings,
       tasks: filtered,
+      relatedTaskMeta,
       counts,
       filters: this.filters,
       selectedTaskId: selectedItem ? selectedItem.id : null,
       detailState: {
         loading: this.detailLoading && !detailData,
         data: detailData,
+        error: detailError,
       },
       providers,
       projects,
@@ -911,12 +940,15 @@ export class TasksBoardStore {
         if (existing?.archivedAt || this.archivingAgentIds.has(update.agentId)) {
           return;
         }
+        // If archived lane is enabled and loaded, defer deletion until refresh confirms whether
+        // this was an external archive (preserving inspector selection & avoiding card flicker)
+        // or a permanent delete.
+        if (this.settings.showArchived && this.archivedLoaded && existing) {
+          this.enqueueRemovedAgentRefresh(update.agentId);
+          return;
+        }
         this.deleteAgentState(update.agentId);
         this.emit();
-        // If archived lane is enabled and loaded, check whether this removal was an external archive (debounced & capped).
-        if (this.settings.showArchived && this.archivedLoaded) {
-          this.enqueueRemovedAgentRefresh(update.agentId);
-        }
       } else if (update.kind === "upsert" && update.agent) {
         this.pendingRemovedAgentIds.delete(update.agent.id);
         const prev = this.agents.get(update.agent.id);
@@ -970,12 +1002,21 @@ export class TasksBoardStore {
         .refresh()
         .then((refreshed) => {
           if (this.isLiveSubGenStale(capturedGen)) return;
-          if (refreshed?.agent?.archivedAt && !this.agents.has(refreshed.agent.id)) {
+          if (refreshed?.agent?.archivedAt) {
             this.agents.set(refreshed.agent.id, refreshed.agent);
+            this.emit();
+          } else if (this.agents.has(nextId)) {
+            this.deleteAgentState(nextId);
             this.emit();
           }
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (this.isLiveSubGenStale(capturedGen)) return;
+          if (this.agents.has(nextId)) {
+            this.deleteAgentState(nextId);
+            this.emit();
+          }
+        })
         .finally(() => {
           this.removedRefreshActiveIds.delete(nextId);
           this.removedRefreshInFlight = Math.max(0, this.removedRefreshInFlight - 1);
@@ -994,6 +1035,9 @@ export class TasksBoardStore {
     this.agents.delete(agentId);
     this.lastRunningDetailFetchAt.delete(agentId);
     this.detailCache.delete(agentId);
+    if (this.detailError?.agentId === agentId) {
+      this.detailError = null;
+    }
     this.taskItemCache.delete(agentId);
   }
 
@@ -1390,7 +1434,10 @@ export class TasksBoardStore {
   private async fetchRemainingAgentPages(
     initialEntries: readonly PaseoAgentEntry[],
     initialPageInfo: PaseoAgentPageInfo | undefined,
-    includeArchived: boolean,
+    listOptions: {
+      filter?: { includeArchived?: boolean; archivedOnly?: boolean };
+      sort?: Array<{ key: "archived_at"; direction: "desc" }>;
+    },
     subGen?: number,
   ): Promise<PaseoAgentEntry[]> {
     const all = [...initialEntries];
@@ -1409,7 +1456,8 @@ export class TasksBoardStore {
       const cursor = pageInfo.nextCursor;
       seenCursors.add(cursor);
       const res = await this.client.paseo.agents.list({
-        ...(includeArchived ? { filter: { includeArchived: true } } : {}),
+        ...(listOptions.filter ? { filter: listOptions.filter } : {}),
+        ...(listOptions.sort ? { sort: listOptions.sort } : {}),
         page: { limit: PAGE_LIMIT, cursor },
       });
       all.push(...res.entries);
@@ -1447,7 +1495,7 @@ export class TasksBoardStore {
                 this.emit();
                 return;
               }
-              void this.fetchRemainingAgentPages(next.entries, next.pageInfo, false, subGen)
+              void this.fetchRemainingAgentPages(next.entries, next.pageInfo, {}, subGen)
                 .then((full) => {
                   if (this.isLiveSubGenStale(subGen) || snapSeq !== this.agentSnapshotSeq) return;
                   this.applyActiveAgentEntries(full);
@@ -1465,7 +1513,7 @@ export class TasksBoardStore {
         const allEntries = await this.fetchRemainingAgentPages(
           res.entries,
           res.pageInfo,
-          false,
+          {},
           subGen,
         );
         if (this.isLiveSubGenStale(subGen)) return true;
@@ -1488,7 +1536,7 @@ export class TasksBoardStore {
             const allEntries = await this.fetchRemainingAgentPages(
               res.entries,
               res.pageInfo,
-              false,
+              {},
               subGen,
             );
             if (!this.isLiveSubGenStale(subGen)) {
@@ -1528,39 +1576,61 @@ export class TasksBoardStore {
 
   private async refreshArchivedAgents(subGen: number): Promise<boolean> {
     if (this.isLiveSubGenStale(subGen)) return false;
+    let allEntries: PaseoAgentEntry[];
     try {
+      const opts = {
+        filter: { archivedOnly: true },
+        sort: [{ key: "archived_at" as const, direction: "desc" as const }],
+      };
       const firstPage = await this.client.paseo.agents.list({
-        filter: { includeArchived: true },
+        ...opts,
         page: { limit: PAGE_LIMIT },
       });
       if (this.isLiveSubGenStale(subGen)) return false;
-      const allEntries = await this.fetchRemainingAgentPages(
+      allEntries = await this.fetchRemainingAgentPages(
         firstPage.entries,
         firstPage.pageInfo,
-        true,
+        opts,
         subGen,
       );
-      if (this.isLiveSubGenStale(subGen)) return false;
-
-      const seenArchived = new Set<string>();
-      for (const entry of allEntries) {
-        if (entry.agent.archivedAt) {
-          seenArchived.add(entry.agent.id);
-          this.agents.set(entry.agent.id, entry.agent);
-        } else if (this.agents.get(entry.agent.id)?.archivedAt) {
-          // Previously archived agent has been unarchived elsewhere; refresh it in-place.
-          this.agents.set(entry.agent.id, entry.agent);
-        }
-      }
-      for (const [id, existing] of [...this.agents.entries()]) {
-        if (existing.archivedAt && !this.archivingAgentIds.has(id) && !seenArchived.has(id)) {
-          this.deleteAgentState(id);
-        }
-      }
-      return true;
     } catch {
-      return false;
+      // Fallback for older Paseo hosts that predate archivedOnly / archived_at sort.
+      if (this.isLiveSubGenStale(subGen)) return false;
+      try {
+        const fallbackOpts = { filter: { includeArchived: true } };
+        const firstPage = await this.client.paseo.agents.list({
+          ...fallbackOpts,
+          page: { limit: PAGE_LIMIT },
+        });
+        if (this.isLiveSubGenStale(subGen)) return false;
+        allEntries = await this.fetchRemainingAgentPages(
+          firstPage.entries,
+          firstPage.pageInfo,
+          fallbackOpts,
+          subGen,
+        );
+      } catch {
+        return false;
+      }
     }
+    if (this.isLiveSubGenStale(subGen)) return false;
+
+    const seenArchived = new Set<string>();
+    for (const entry of allEntries) {
+      if (entry.agent.archivedAt) {
+        seenArchived.add(entry.agent.id);
+        this.agents.set(entry.agent.id, entry.agent);
+      } else if (this.agents.get(entry.agent.id)?.archivedAt) {
+        // Previously archived agent has been unarchived elsewhere; refresh it in-place.
+        this.agents.set(entry.agent.id, entry.agent);
+      }
+    }
+    for (const [id, existing] of [...this.agents.entries()]) {
+      if (existing.archivedAt && !this.archivingAgentIds.has(id) && !seenArchived.has(id)) {
+        this.deleteAgentState(id);
+      }
+    }
+    return true;
   }
 
   async refreshAll(): Promise<void> {
@@ -1594,7 +1664,7 @@ export class TasksBoardStore {
         ? this.loadAgents(subGen).then(() => null)
         : this.client.paseo.agents
             .list({ page: { limit: PAGE_LIMIT } })
-            .then((res) => this.fetchRemainingAgentPages(res.entries, res.pageInfo, false, subGen))
+            .then((res) => this.fetchRemainingAgentPages(res.entries, res.pageInfo, {}, subGen))
             .catch(() => null);
 
       const [wsEntries, agEntries, projRes, marksRes] = await Promise.all([
@@ -1701,14 +1771,16 @@ export class TasksBoardStore {
       }
       return;
     }
-    if (this.boardActive && this.selectedTaskId) {
+    if (this.boardActive && this.boardVisible && this.selectedTaskId) {
       void this.loadAgentDetail(this.selectedTaskId);
     }
   }
 
   updateSettingsLocal(next: TasksBoardSettings, revision?: string | null): void {
     this.settings = next;
-    if (typeof revision === "string" && revision) {
+    if (revision === null) {
+      this.settingsRevision = null;
+    } else if (typeof revision === "string" && revision) {
       this.settingsRevision = revision;
       this.settingsHydrated = true;
     }
@@ -1869,6 +1941,9 @@ export class TasksBoardStore {
     this.selectedTaskId = agentId;
     this.detailReqSeq += 1;
     this.detailLoading = false;
+    if (this.detailError && this.detailError.agentId !== agentId) {
+      this.detailError = null;
+    }
     if (this.detailThrottleTimer) {
       clearTimeout(this.detailThrottleTimer);
       this.detailThrottleTimer = null;
@@ -1970,6 +2045,9 @@ export class TasksBoardStore {
       // Refresh true LRU order on hit.
       this.detailCache.delete(agentId);
       this.detailCache.set(agentId, cached);
+      if (this.detailError?.agentId === agentId) {
+        this.detailError = null;
+      }
       this.detailLoading = false;
       this.emit();
       return;
@@ -1998,6 +2076,9 @@ export class TasksBoardStore {
 
     const req = ++this.detailReqSeq;
     this.detailLoading = true;
+    if (this.detailError?.agentId === agentId) {
+      this.detailError = null;
+    }
     this.recordRunningDetailFetchAt(agentId, Date.now());
     this.emit();
     const task = (async () => {
@@ -2005,10 +2086,24 @@ export class TasksBoardStore {
         const res = await this.client.rpc(tasksAgentDetailRpc, { agentId, activityKey });
         if (this.disposed) return;
         if (res.ok) {
+          if (this.detailError?.agentId === agentId) {
+            this.detailError = null;
+          }
           this.setClientDetailCache(agentId, activityKey, res);
+        } else if (this.selectedTaskId === agentId) {
+          this.detailError = {
+            agentId,
+            error: res.error || "Failed to load conversation summary",
+          };
         }
-      } catch {
-        // Never cache failed RPC responses.
+      } catch (err) {
+        // Never cache failed RPC responses; surface error to Details Inspector.
+        if (!this.disposed && this.selectedTaskId === agentId) {
+          this.detailError = {
+            agentId,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
       } finally {
         this.detailInFlight.delete(cacheKey);
         if (!this.disposed && req === this.detailReqSeq) {
@@ -2047,6 +2142,59 @@ export class TasksBoardStore {
       return res;
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      this.setBusy(agentId, false);
+    }
+  }
+
+  async stopBackgroundWork(
+    agentId: string,
+  ): Promise<{ ok: boolean; stopped: number; error: string | null }> {
+    this.setBusy(agentId, true);
+    try {
+      const handle = this.client.paseo.agents.ref(agentId);
+      const items = await handle.backgroundWork.list();
+      const stoppable = items.filter(
+        (item) =>
+          item.canStop === true &&
+          Boolean(item.stopToken) &&
+          item.kind.toLowerCase() !== "heartbeat",
+      );
+      if (stoppable.length === 0) {
+        return {
+          ok: false,
+          stopped: 0,
+          error:
+            items.length === 0
+              ? "No stoppable background work found"
+              : "No stoppable background work items",
+        };
+      }
+      let stopped = 0;
+      let lastError: string | null = null;
+      for (const item of stoppable) {
+        try {
+          await handle.backgroundWork.stop(item);
+          stopped += 1;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      void handle
+        .refresh()
+        .then((refreshed) => {
+          if (refreshed?.agent && !this.disposed) {
+            this.agents.set(refreshed.agent.id, refreshed.agent);
+            this.emit();
+          }
+        })
+        .catch(() => undefined);
+      if (stopped === 0) {
+        return { ok: false, stopped: 0, error: lastError ?? "Failed to stop background work" };
+      }
+      return { ok: true, stopped, error: lastError };
+    } catch (err) {
+      return { ok: false, stopped: 0, error: err instanceof Error ? err.message : String(err) };
     } finally {
       this.setBusy(agentId, false);
     }
@@ -2172,14 +2320,16 @@ export class TasksBoardStore {
     if (options?.unfiltered) {
       if (preferredTaskId) {
         const preferred = this.agents.get(preferredTaskId);
-        if (preferred && !preferred.background && !preferred.archivedAt) {
+        if (preferred && !isHiddenSystemAgent(preferred) && !preferred.archivedAt) {
           const provLabel = this.providerLabels.get(preferred.provider) ?? preferred.provider;
           if (!isAntigravityProvider(preferred.provider, provLabel)) {
             const perm = (preferred.pendingPermissions ?? []).find((p) =>
               isQuickApprovablePermission(p),
             );
             if (perm) {
-              const { item } = this.buildOrReuseTaskItem(preferred, EMPTY_STRING_ARRAY);
+              const { item } = this.buildOrReuseTaskItem(preferred, EMPTY_STRING_ARRAY, {
+                skipCacheWrite: true,
+              });
               return { task: item, permission: perm };
             }
           }
@@ -2192,7 +2342,7 @@ export class TasksBoardStore {
         activityMs: number;
       }> = [];
       for (const agent of this.agents.values()) {
-        if (agent.background || agent.archivedAt) continue;
+        if (isHiddenSystemAgent(agent) || agent.archivedAt) continue;
         const provLabel = this.providerLabels.get(agent.provider) ?? agent.provider;
         if (isAntigravityProvider(agent.provider, provLabel)) continue;
         const perm = (agent.pendingPermissions ?? []).find((p) => isQuickApprovablePermission(p));
@@ -2206,7 +2356,9 @@ export class TasksBoardStore {
       if (candidates.length === 0) return null;
       candidates.sort((a, b) => b.activityMs - a.activityMs);
       const top = candidates[0];
-      const { item } = this.buildOrReuseTaskItem(top.agent, EMPTY_STRING_ARRAY);
+      const { item } = this.buildOrReuseTaskItem(top.agent, EMPTY_STRING_ARRAY, {
+        skipCacheWrite: true,
+      });
       return { task: item, permission: top.permission };
     }
 
@@ -2231,7 +2383,7 @@ export class TasksBoardStore {
     return null;
   }
 
-  async respondPermission(
+  private async respondPermission(
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
@@ -2368,9 +2520,10 @@ export class TasksBoardStore {
     this.agents.clear();
     this.workspaces.clear();
     this.projects.clear();
-    this.hostProjectRefs.clear();
-    this.projectRefCache.clear();
+    this.providerLabels.clear();
+    this.modelLabels.clear();
     this.detailCache.clear();
+    this.detailError = null;
     this.detailInFlight.clear();
     this.lastRunningDetailFetchAt.clear();
     this.taskItemCache.clear();

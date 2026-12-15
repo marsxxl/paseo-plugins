@@ -152,8 +152,26 @@ async function fetchJsonWithTimeout(
   }
 }
 
+const HTML_ENTITY_MAP: Record<string, string> = {
+  "&#39;": "'",
+  "&#x27;": "'",
+  "&apos;": "'",
+  "&quot;": '"',
+  "&lt;": "<",
+  "&gt;": ">",
+  "&amp;": "&",
+};
+
+function decodeCommonHtmlEntities(text: string): string {
+  return text.replace(
+    /&(?:#39|#x27|apos|quot|lt|gt|amp);/gi,
+    (entity) => HTML_ENTITY_MAP[entity.toLowerCase()] ?? entity,
+  );
+}
+
 function normalizeTranslation(raw: string, targetLang: string): string {
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const decoded = decodeCommonHtmlEntities(raw);
+  const lines = decoded.replace(/\r\n/g, "\n").split("\n");
   const cleaned = lines.map((line) => {
     if (targetLang === "zh-CN") {
       return line
@@ -330,7 +348,11 @@ export async function translateSelectionText(input: {
   const { sourceLang, targetLang } = detectTargetLang(cleaned, input.targetLang ?? "auto");
   const cacheKey = `${sourceLang}:${targetLang}::${cleaned}`;
   const cached = cache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    cache.delete(cacheKey);
+    cache.set(cacheKey, cached);
+    return cached;
+  }
 
   const existingFlight = inFlight.get(cacheKey);
   if (existingFlight) return await existingFlight;

@@ -11,19 +11,29 @@ export type RawTimelineEntry = TimelinePagePayload["entries"][number];
 
 type CompactToolDetail =
   | { type: "search"; toolName?: string }
-  | { type: string; toolName?: undefined };
+  | { type: "plain_text"; label?: string }
+  | { type: "worktree_setup" }
+  | { type: string; toolName?: undefined; label?: undefined };
 
 type CompactToolCallItem = {
   type: "tool_call";
   callId: string;
   name: string;
+  mcp?: { server: string; tool: string };
   status?: string;
   phase?: string;
   detail: CompactToolDetail;
 };
 
 type CompactTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      imageCount?: number;
+      attachmentCount?: number;
+      attachmentNames?: string[];
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | CompactToolCallItem
@@ -74,10 +84,31 @@ function compactTimelineEntry(entry: RawTimelineEntry, epoch?: string): CompactT
   let compactItem: CompactTimelineItem;
 
   if (item.type === "user_message") {
+    const imageCount = Array.isArray(item.images) ? item.images.length : 0;
+    const rawAttachments = (item as { attachments?: unknown }).attachments;
+    const attachmentsArr = Array.isArray(rawAttachments) ? rawAttachments : [];
+    const attachmentCount = attachmentsArr.length;
+    const attachmentNames: string[] = [];
+    for (let ai = 0; ai < attachmentsArr.length && attachmentNames.length < 4; ai += 1) {
+      const att = attachmentsArr[ai];
+      if (!att || typeof att !== "object") continue;
+      const rec = att as Record<string, unknown>;
+      const candidate =
+        rec.title ?? rec.name ?? rec.filename ?? rec.fileName ?? rec.identifier ?? rec.label;
+      if (typeof candidate === "string") {
+        const cleaned = candidate.replace(/\s+/g, " ").trim();
+        if (cleaned) {
+          attachmentNames.push(truncateCodePoints(cleaned, 36));
+        }
+      }
+    }
     compactItem = {
       type: "user_message",
       text: item.text,
       ...(item.messageId ? { messageId: item.messageId } : {}),
+      ...(imageCount > 0 ? { imageCount } : {}),
+      ...(attachmentCount > 0 ? { attachmentCount } : {}),
+      ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
     };
   } else if (item.type === "assistant_message") {
     compactItem = {
@@ -95,13 +126,26 @@ function compactTimelineEntry(entry: RawTimelineEntry, epoch?: string): CompactT
     const detail: CompactToolDetail =
       rawDetail.type === "search"
         ? { type: "search", ...(rawDetail.toolName ? { toolName: rawDetail.toolName } : {}) }
-        : { type: rawDetail.type };
+        : rawDetail.type === "plain_text"
+          ? { type: "plain_text", ...(rawDetail.label ? { label: rawDetail.label } : {}) }
+          : rawDetail.type === "worktree_setup"
+            ? { type: "worktree_setup" }
+            : { type: rawDetail.type };
+    const mcp =
+      item.mcp &&
+      typeof item.mcp.server === "string" &&
+      typeof item.mcp.tool === "string" &&
+      item.mcp.server.trim() &&
+      item.mcp.tool.trim()
+        ? { server: item.mcp.server.trim(), tool: item.mcp.tool.trim() }
+        : undefined;
     const status = "status" in item && typeof item.status === "string" ? item.status : undefined;
     const phase = "phase" in item && typeof item.phase === "string" ? item.phase : undefined;
     compactItem = {
       type: "tool_call",
       callId: item.callId,
       name: item.name,
+      ...(mcp ? { mcp } : {}),
       ...(status !== undefined ? { status } : {}),
       ...(phase !== undefined ? { phase } : {}),
       detail,
@@ -120,6 +164,9 @@ function compactTimelineEntry(entry: RawTimelineEntry, epoch?: string): CompactT
 }
 
 function summarizeToolName(item: CompactToolCallItem): string {
+  if (item.mcp) {
+    return `${item.mcp.server}/${item.mcp.tool}`;
+  }
   const detail = item.detail;
   switch (detail.type) {
     case "read":
@@ -136,6 +183,10 @@ function summarizeToolName(item: CompactToolCallItem): string {
       return "Fetch";
     case "sub_agent":
       return "Subagent";
+    case "plain_text":
+      return detail.label?.trim() || item.name || "Tool";
+    case "worktree_setup":
+      return "Worktree";
     case "plan":
       return "Plan";
     default:
@@ -209,8 +260,8 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
       countsByName[name] = (countsByName[name] ?? 0) + 1;
     }
     const names = Object.keys(countsByName);
-    const shownNames = names.slice(0, 4).join("、");
-    const extra = names.length > 4 ? " 等" : "";
+    const shownNames = names.slice(0, 8).join("、");
+    const extra = names.length > 8 ? " 等" : "";
     const text = `执行了 ${pendingTools.length} 次工具调用（${shownNames}${extra}）`;
     const currentTurn = Math.max(0, turnIndex);
     const turnKey = currentTurnKey || `idx:${currentTurn}`;
@@ -244,7 +295,31 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
       // Always advance turnIndex before skipping empty/attachment-only user prompts
       // so the subsequent assistant turn never merges into the previous turn.
       startTurn(entry);
-      const text = item.text.trim();
+      const rawText = item.text.trim();
+      const imageCount = item.imageCount ?? 0;
+      const attachmentCount = item.attachmentCount ?? 0;
+      const attachmentNames = item.attachmentNames ?? [];
+      const mediaMarkers: string[] = [];
+      if (imageCount > 0) {
+        mediaMarkers.push(imageCount > 1 ? `[${imageCount} 张图片]` : "[图片]");
+      }
+      if (attachmentCount > 0) {
+        if (attachmentNames.length > 0) {
+          const shown = attachmentNames.slice(0, 3).join(", ");
+          const suffix =
+            attachmentCount > Math.min(attachmentNames.length, 3)
+              ? ` 等 ${attachmentCount} 个`
+              : "";
+          mediaMarkers.push(`[附件: ${shown}${suffix}]`);
+        } else {
+          mediaMarkers.push(attachmentCount > 1 ? `[${attachmentCount} 个附件]` : "[附件]");
+        }
+      }
+      const markerLine = mediaMarkers.join(" · ");
+      const text =
+        rawText && markerLine
+          ? `${rawText}\n\n${markerLine}`
+          : rawText || markerLine;
       if (!text) continue;
       messages.push({
         id: makeUniqueId(
@@ -351,8 +426,11 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
 function hasNonEmptyChatMessage(entries: readonly CompactTimelineEntry[]): boolean {
   return entries.some(
     (e) =>
-      (e.item.type === "user_message" || e.item.type === "assistant_message") &&
-      e.item.text.trim().length > 0,
+      (e.item.type === "user_message" &&
+        (e.item.text.trim().length > 0 ||
+          (e.item.imageCount ?? 0) > 0 ||
+          (e.item.attachmentCount ?? 0) > 0)) ||
+      (e.item.type === "assistant_message" && e.item.text.trim().length > 0),
   );
 }
 

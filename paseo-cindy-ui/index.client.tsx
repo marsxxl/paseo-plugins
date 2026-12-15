@@ -6,6 +6,7 @@ import {
 import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { Platform, View, type ViewProps } from "react-native";
 import { getStrings, resolveLocale } from "./client/i18n";
+import { clearModelPickerControlsCache } from "./client/model-picker-popover";
 import { createCindyModelPillItem } from "./client/model-pill";
 import { CindyRuntimeStore } from "./client/runtime-store";
 import { createCindySettingsScreen } from "./client/settings-screen";
@@ -222,6 +223,7 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     removeModelPill();
     store.dispose();
+    clearModelPickerControlsCache();
     disposeCindySidebarClocks();
     disposeAllCindyWebResources();
     removeSlash();

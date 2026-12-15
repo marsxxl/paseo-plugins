@@ -8,7 +8,7 @@ The plugin runs in pure-client zero-subprocess mode (no daemon worker process, n
 
 Setup
 
-Requires Paseo 0.19.0 or later. No accounts, tokens, or external tools are required.
+Requires Paseo 0.21.0 or later. No accounts, tokens, or external tools are required.
 
 Capabilities and settings
 

@@ -111,9 +111,15 @@ interface WebMutationObserver {
   disconnect(): void;
 }
 
+interface WebComputedStyle {
+  readonly display?: string;
+  readonly visibility?: string;
+}
+
 interface WebWindow {
   requestAnimationFrame?(cb: () => void): number;
   cancelAnimationFrame?(id: number): void;
+  getComputedStyle?(el: WebElement): WebComputedStyle | null;
 }
 
 declare const Blob: {
@@ -147,6 +153,114 @@ const pendingRevokeTimers = new Map<ReturnType<typeof setTimeout>, string>();
 
 export function isWebPlatform(): boolean {
   return Platform.OS === "web";
+}
+
+function isElementHiddenOrCollapsed(el: WebElement): boolean {
+  if (el.isConnected === false) return true;
+  let cur: WebElement | null = el;
+  let depth = 0;
+  while (cur && depth < 16) {
+    if (cur.getAttribute("hidden") !== null || cur.getAttribute("aria-hidden") === "true") {
+      return true;
+    }
+    const rawStyle = cur.getAttribute("style");
+    if (
+      rawStyle &&
+      (/(?:^|;)\s*display\s*:\s*none\b/i.test(rawStyle) ||
+        /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(rawStyle))
+    ) {
+      return true;
+    }
+    cur = cur.parentElement;
+    depth += 1;
+  }
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden")) {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width <= 0 || rect.height <= 0;
+}
+
+/**
+ * Checks whether a workspace's RetainedPanel deck entry is currently visible on screen.
+ * Returns `null` on native or when no matching deck entry exists in the DOM.
+ */
+export function isWorkspaceDeckVisibleInDom(
+  workspaceId: string | null | undefined,
+): boolean | null {
+  if (Platform.OS !== "web" || !workspaceId || typeof document === "undefined" || !document) {
+    return null;
+  }
+  const targetWsId = workspaceId.trim();
+  if (!targetWsId) return null;
+  const decks = Array.from(document.querySelectorAll(DECK_SELECTOR));
+  if (decks.length === 0) return null;
+  let foundAny = false;
+  for (const deck of decks) {
+    if (parseWorkspaceIdFromDeck(deck) === targetWsId) {
+      foundAny = true;
+      if (!isElementHiddenOrCollapsed(deck)) {
+        return true;
+      }
+    }
+  }
+  return foundAny ? false : null;
+}
+
+/**
+ * Checks whether an element with the given DOM id (`nativeID` in React Native Web)
+ * is currently mounted and visibly laid out on screen. Always returns `true` on native.
+ */
+export function isElementVisibleInDom(elementId: string | null | undefined): boolean {
+  if (Platform.OS !== "web") return true;
+  if (!elementId || typeof document === "undefined" || !document) return false;
+  const el = document.getElementById(elementId);
+  if (!el) return false;
+  return !isElementHiddenOrCollapsed(el);
+}
+
+/**
+ * Schedules a callback after two animation frames (after React commit + layout paint),
+ * returning a cancel handle.
+ */
+export function scheduleAfterPaint(cb: () => void): () => void {
+  if (Platform.OS !== "web" || typeof window === "undefined" || !window.requestAnimationFrame) {
+    const timer = setTimeout(cb, 16);
+    return () => clearTimeout(timer);
+  }
+  let raf1: number | null = null;
+  let raf2: number | null = null;
+  let canceled = false;
+  raf1 = window.requestAnimationFrame(() => {
+    raf1 = null;
+    if (canceled) return;
+    if (window.requestAnimationFrame) {
+      raf2 = window.requestAnimationFrame(() => {
+        raf2 = null;
+        if (!canceled) cb();
+      });
+    } else {
+      cb();
+    }
+  });
+  return () => {
+    canceled = true;
+    if (raf1 !== null && window.cancelAnimationFrame) {
+      window.cancelAnimationFrame(raf1);
+      raf1 = null;
+    }
+    if (raf2 !== null && window.cancelAnimationFrame) {
+      window.cancelAnimationFrame(raf2);
+      raf2 = null;
+    }
+  };
 }
 
 export function createPngObjectUrl(bytes: Uint8Array): string | null {
@@ -380,6 +494,8 @@ const SUBAGENT_PANEL_SELECTOR = '[data-testid="provider-subagent-panel"]';
 const EXCLUDED_SCROLL_ANCESTOR_SELECTOR = [
   SUBAGENT_PANEL_SELECTOR,
   '[data-testid*="subagent"]',
+  '[data-ptb-chat-embed="1"]',
+  "[data-ptb-root]",
   '[role="dialog"]',
   '[aria-modal="true"]',
   '[role="menu"]',
@@ -393,7 +509,10 @@ const EXCLUDED_NESTED_IN_CHAT_SELECTOR = [
   EXCLUDED_SCROLL_ANCESTOR_SELECTOR,
   '[data-testid*="drawer"]',
 ].join(", ");
-const SELECTED_WORKSPACE_TAB_SELECTOR = '[data-testid^="workspace-tab-"][aria-selected="true"]';
+const SELECTED_WORKSPACE_TAB_SELECTOR = [
+  '[data-testid^="workspace-tab-"]:not([data-testid^="workspace-tab-modified-"])[aria-selected="true"]',
+  '[data-testid^="workspace-tab-"]:not([data-testid^="workspace-tab-modified-"])[data-state="active"]',
+].join(", ");
 const AGENT_TAB_EXACT_PREFIX = "workspace-tab-agent_";
 const WORKSPACE_TAB_PREFIX = "workspace-tab-";
 const NON_AGENT_TAB_PREFIX_RE =
@@ -423,6 +542,7 @@ export interface TurnFooterThemeColors {
 export interface TurnFooterActionPayload {
   readonly agentId: string | null;
   readonly agentIdExact?: boolean;
+  readonly tabId?: string | null;
   readonly workspaceId: string | null;
   readonly targetTurn: TurnTargetHint;
 }
@@ -629,7 +749,7 @@ function isIgnoredNode(node: WebNode | null | undefined, body: WebElement | null
 }
 
 const PROSE_NOISE_SELECTOR =
-  '.enrm-text, [data-bcblock], pre, code, [data-testid="terminal-surface"], [data-testid^="sidebar-"], [data-testid="workspace-explorer-sidebar"]';
+  '.enrm-text, [data-bcblock], pre, code, [data-testid="terminal-surface"], [data-testid^="sidebar-"], [data-testid="workspace-explorer-sidebar"], [data-testid^="chat-outline-"], [role="dialog"], [aria-modal="true"], [data-testid="app-toast-message"]';
 const RELEVANT_CHAT_NODE_SELECTOR = `${CHAT_SCROLL_SELECTOR}, ${TURN_FOOTER_SELECTOR}, ${WORKING_INDICATOR_SELECTOR}, ${DECK_SELECTOR}`;
 
 function isRelevantElementForFooters(node: WebNode): boolean {
@@ -688,10 +808,10 @@ function parseWorkspaceIdFromDeck(deck: WebElement | null): string | null {
   if (!deck) return null;
   const testId = deck.getAttribute("data-testid") ?? "";
   if (!testId.startsWith(DECK_PREFIX)) return null;
-  const rest = testId.slice(DECK_PREFIX.length);
+  const rest = testId.slice(DECK_PREFIX.length).trim();
+  if (!rest) return null;
   const colonIdx = rest.indexOf(":");
-  if (colonIdx < 0) return null;
-  const wsId = rest.slice(colonIdx + 1).trim();
+  const wsId = colonIdx >= 0 ? rest.slice(colonIdx + 1).trim() : rest;
   return wsId || null;
 }
 
@@ -720,22 +840,24 @@ function belongsDirectlyToChatScroll(el: WebElement, chatScroll: WebElement): bo
 
 interface ParsedTabAgentId {
   readonly agentId: string;
+  readonly tabId: string;
   readonly exact: boolean;
 }
 
 function parseAgentIdFromTabTestId(testId: string): ParsedTabAgentId | null {
   if (!testId.startsWith(WORKSPACE_TAB_PREFIX)) return null;
+  const rawSuffix = testId.slice(WORKSPACE_TAB_PREFIX.length).trim();
+  if (!rawSuffix) return null;
   if (testId.startsWith(AGENT_TAB_EXACT_PREFIX)) {
     const id = testId.slice(AGENT_TAB_EXACT_PREFIX.length).trim();
-    return id ? { agentId: id, exact: true } : null;
+    return id ? { agentId: id, tabId: rawSuffix, exact: true } : null;
   }
-  const rest = testId.slice(WORKSPACE_TAB_PREFIX.length).trim();
-  if (!rest || NON_AGENT_TAB_PREFIX_RE.test(rest)) return null;
-  if (rest.startsWith("agent:") || rest.startsWith("agent-")) {
-    const stripped = rest.slice(6).trim();
-    return stripped ? { agentId: stripped, exact: true } : null;
+  if (NON_AGENT_TAB_PREFIX_RE.test(rawSuffix)) return null;
+  if (rawSuffix.startsWith("agent:") || rawSuffix.startsWith("agent-")) {
+    const stripped = rawSuffix.slice(6).trim();
+    return stripped ? { agentId: stripped, tabId: rawSuffix, exact: true } : null;
   }
-  return { agentId: rest, exact: false };
+  return { agentId: rawSuffix, tabId: rawSuffix, exact: false };
 }
 
 function resolveAgentIdForChatScroll(
@@ -878,7 +1000,17 @@ const BLOCK_TEXT_TAGS = new Set([
   "UL",
 ]);
 
-const SKIP_TEXT_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "PATH", "TEMPLATE"]);
+const SKIP_TEXT_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "SVG",
+  "PATH",
+  "TEMPLATE",
+  "MATH",
+  "ANNOTATION",
+  "ANNOTATION-XML",
+]);
 
 const SKIP_TEXT_TESTIDS = new Set([
   "turn-footer",
@@ -898,6 +1030,9 @@ const MAX_EXTRACTED_DOM_DEPTH = 64;
  */
 function isExcludedNestedElement(el: WebElement, testId: string): boolean {
   if (el.getAttribute("aria-modal") === "true") return true;
+  if (el.getAttribute("data-ptb-chat-embed") === "1" || el.getAttribute("data-ptb-root") !== null) {
+    return true;
+  }
   const role = el.getAttribute("role");
   if (role === "dialog" || role === "menu" || role === "listbox") return true;
   if (testId) {
@@ -975,6 +1110,15 @@ function extractStructuredElementText(
     const el = node as unknown as WebElement;
     const tag = (el.tagName || "").toUpperCase();
     if (SKIP_TEXT_TAGS.has(tag)) return;
+    const cls = el.getAttribute("class") ?? "";
+    if (/\bkatex-mathml\b/.test(cls)) return;
+    if (el.getAttribute("role") === "math") {
+      const mathSource = (el.getAttribute("data-math-source") ?? "").trim();
+      if (mathSource) {
+        pushText(mathSource);
+        return;
+      }
+    }
     if (el.getAttribute("aria-hidden") === "true") return;
     if (isInjectedPluginOverlayElement(el)) return;
 
@@ -1085,13 +1229,6 @@ function measureScrollState(chatScroll: WebElement): {
   }
 
   return { isAtBottom: true, scrollRatio: 1 };
-}
-
-function readClosestTurnId(el: WebElement | null, chatScroll: WebElement): string | null {
-  if (!el) return null;
-  const row = el.closest("[data-turn-id]");
-  if (!row || !chatScroll.contains?.(row)) return null;
-  return row.getAttribute("data-turn-id")?.trim() || null;
 }
 
 function extractTurnTargetHint(chatScroll: WebElement, footer: WebElement): TurnTargetHint {
@@ -1226,15 +1363,7 @@ function extractTurnTargetHint(chatScroll: WebElement, footer: WebElement): Turn
       }
     }
 
-    const turnId =
-      kind === "current"
-        ? (readClosestTurnId(entry.el, chatScroll) ??
-            readClosestTurnId(lastAssistantEl, chatScroll) ??
-            readClosestTurnId(turnUserEl, chatScroll))
-        : null;
-
     return {
-      turnId,
       assistantMessageId,
       userMessageId,
       firstAssistantHeadSnippet,
@@ -1252,8 +1381,11 @@ function extractTurnTargetHint(chatScroll: WebElement, footer: WebElement): Turn
       ? extractSliceAtFooterIndex(myIdx + 1, "next")
       : null;
 
+  const domTurnId =
+    footer.closest("[data-turn-id]")?.getAttribute("data-turn-id")?.trim() || null;
+
   return {
-    turnId: currentSlice?.turnId ?? readClosestTurnId(footer, chatScroll),
+    turnId: domTurnId,
     assistantMessageId: currentSlice?.assistantMessageId ?? null,
     userMessageId: currentSlice?.userMessageId ?? null,
     firstAssistantHeadSnippet: currentSlice?.firstAssistantHeadSnippet ?? null,
@@ -1312,11 +1444,12 @@ function isUnsafeActionContainer(el: WebElement | null): boolean {
 }
 
 function resolveTurnFooterActionContainer(footer: WebElement): WebElement | null {
-  const buttons = Array.from(footer.querySelectorAll("button"));
+  const buttons = Array.from(footer.querySelectorAll('button, [role="button"]'));
   const nativeButtons: WebElement[] = [];
   for (const btn of buttons) {
     if (btn.getAttribute(TURN_ACTION_BTN_ATTR)) continue;
     if (btn.closest(`[${TURN_ACTIONS_ATTR}="1"]`)) continue;
+    if (btn.querySelector(TIMING_LABEL_SELECTOR)) continue;
     nativeButtons.push(btn);
   }
 
@@ -1369,8 +1502,29 @@ function injectIntoTurnFooter(
     return;
   }
 
+  // Fast path: if a single injected action group is already in place inside a valid
+  // non-button container and correctly ordered before any timing label, skip container resolution.
+  const existingWrappers = Array.from(footer.querySelectorAll(`[${TURN_ACTIONS_ATTR}="1"]`));
+  if (existingWrappers.length === 1) {
+    const existing = existingWrappers[0];
+    const parent = existing.parentElement;
+    if (parent && parent !== footer && !isUnsafeActionContainer(parent)) {
+      const parentTiming = parent.querySelector(TIMING_LABEL_SELECTOR);
+      if (!parentTiming) {
+        return;
+      }
+      let timingChild: WebElement | null = parentTiming;
+      while (timingChild && timingChild.parentElement !== parent) {
+        timingChild = timingChild.parentElement;
+      }
+      if (timingChild && existing.nextElementSibling === timingChild) {
+        return;
+      }
+    }
+  }
+
   const container = resolveTurnFooterActionContainer(footer);
-  if (!container || container.children.length === 0) {
+  if (!container) {
     return;
   }
 
@@ -1464,7 +1618,12 @@ export function installTurnFooterActionsBridge(
     if (disposed || !config.enabled) return;
     const scrolls = Array.from(doc.querySelectorAll(CHAT_SCROLL_SELECTOR));
     for (const chatScroll of scrolls) {
-      if (isExcludedChatScroll(chatScroll)) {
+      const deck = chatScroll.closest(DECK_SELECTOR);
+      const workspaceId = parseWorkspaceIdFromDeck(deck);
+      const hasOwningContext =
+        Boolean(workspaceId) ||
+        Boolean(resolveAgentIdForChatScroll(chatScroll, deck, doc.body)?.agentId);
+      if (isExcludedChatScroll(chatScroll) || !hasOwningContext) {
         const stale = Array.from(chatScroll.querySelectorAll(`[${TURN_ACTIONS_ATTR}="1"]`));
         for (const node of stale) node.remove();
         continue;
@@ -1521,10 +1680,14 @@ export function installTurnFooterActionsBridge(
     const deck = chatScroll.closest(DECK_SELECTOR);
     const workspaceId = parseWorkspaceIdFromDeck(deck);
     const domAgent = resolveAgentIdForChatScroll(chatScroll, deck, doc.body);
+    if (!workspaceId && !domAgent?.agentId) {
+      return;
+    }
     const targetTurn = extractTurnTargetHint(chatScroll, footer);
     const payload: TurnFooterActionPayload = {
       agentId: domAgent?.agentId ?? null,
       agentIdExact: domAgent?.exact ?? false,
+      tabId: domAgent?.tabId ?? null,
       workspaceId,
       targetTurn,
     };
@@ -1534,11 +1697,13 @@ export function installTurnFooterActionsBridge(
       const pending = callbacks.onShareTurnImage(payload);
       if (pending && typeof (pending as Promise<void>).then === "function") {
         btn.setAttribute("data-busy", "1");
-        void (pending as Promise<void>).finally(() => {
-          if (!disposed) {
-            btn.removeAttribute("data-busy");
-          }
-        });
+        void (pending as Promise<void>)
+          .catch(() => undefined)
+          .finally(() => {
+            if (!disposed) {
+              btn.removeAttribute("data-busy");
+            }
+          });
       }
       return;
     }

@@ -30,8 +30,8 @@ export const CINDY_COLORS = {
   favoriteStarLight: "#D99A06",
   favoriteStarDark: "#E8B425",
   fastAccent: "#3B9EFF",
-  engineClaude: "#D97757",
-  engineClaudeDark: "#E58D6E",
+  engineClaude: "#DC6B42",
+  engineClaudeDark: "#EE875B",
   engineCodex: "#5B8DEF",
   engineCodexDark: "#7DA6FF",
   engineOpenCode: "#211E1E",
@@ -262,6 +262,8 @@ export interface CindySurfaceTokens {
   cardBg: string;
   hoverBg: string;
   selectedBg: string;
+  selectedAccentBg: string;
+  selectedAccentBorder: string;
   chipBg: string;
   border: string;
   borderStrong: string;
@@ -284,11 +286,13 @@ export function deriveCindySurfaceTokens(theme: PluginTheme): CindySurfaceTokens
   const fg = theme.colors.foreground;
   return {
     dark,
-    sidebarBg: theme.colors.surface0,
+    sidebarBg: "transparent",
     panelBg: theme.colors.surface1,
     cardBg: theme.colors.surface2,
     hoverBg: withAlpha(fg, dark ? 0.065 : 0.05),
     selectedBg: withAlpha(fg, dark ? 0.11 : 0.08),
+    selectedAccentBg: withAlpha(theme.colors.accent, dark ? 0.14 : 0.088),
+    selectedAccentBorder: withAlpha(theme.colors.accent, dark ? 0.34 : 0.26),
     chipBg: withAlpha(fg, dark ? 0.075 : 0.055),
     border: theme.colors.border,
     borderStrong: withAlpha(fg, dark ? 0.16 : 0.13),

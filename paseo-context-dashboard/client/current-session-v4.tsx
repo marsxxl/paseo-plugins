@@ -12,13 +12,19 @@ import {
   type ContextInspectorItem,
 } from "../shared/contracts.js";
 import { SegmentedBar, SegmentedControl } from "./charts.js";
-import { SquarifiedTreemap, StackedContextChart } from "./context-charts.js";
+import {
+  SquarifiedTreemap,
+  StackedContextChart,
+  type StackedChartLegendLabels,
+} from "./context-charts.js";
 import {
   ACCENT,
   cacheHitTone,
   contextHealthTone,
   detectCompactionIndices,
   getInstrumentWellColors,
+  getOpticalCardStyle,
+  getOpticalWellStyle,
   getTypeScale,
   isRecentlyCompacted,
   ProviderDotLabel,
@@ -35,6 +41,7 @@ import {
   formatMoney,
   formatPct,
   formatSpeed,
+  resolveQuotaPrimaryDisplay,
 } from "./format.js";
 import { CATEGORY_COLORS, getStrings } from "./i18n.js";
 import { normalizeScaleCapacity, OpticalVial } from "./optical-vial.js";
@@ -88,7 +95,7 @@ export function CurrentSessionV4({
   theme: PluginTheme;
   compact: boolean;
 }) {
-  const { data, loading, refresh } = useAgentTelemetry(agentId);
+  const { data, loading, refresh } = useAgentTelemetry(agentId, { allowInitialQuotaFetch: true });
   const {
     data: inspector,
     loading: inspectorLoading,
@@ -139,6 +146,29 @@ export function CurrentSessionV4({
   const isEn = prefs.language === "en";
   const isTw = prefs.language === "zh-TW";
   const cacheWord = isEn ? "Hit" : isTw ? "快取" : "缓存";
+  const legendLabels = useMemo<StackedChartLegendLabels>(
+    () =>
+      isEn
+        ? { tool: "Tool", assistant: "Asst", user: "User", overhead: "Fixed" }
+        : isTw
+          ? { tool: "工具", assistant: "助手", user: "用戶", overhead: "固定開銷" }
+          : { tool: "工具", assistant: "助手", user: "用户", overhead: "固定开销" },
+    [isEn, isTw],
+  );
+  const compactLegendLabels = useMemo<StackedChartLegendLabels>(
+    () =>
+      isEn
+        ? { tool: "Tool", assistant: "Asst", user: "User", overhead: "Fixed" }
+        : isTw
+          ? { tool: "工具", assistant: "助手", user: "用戶", overhead: "固定" }
+          : { tool: "工具", assistant: "助手", user: "用户", overhead: "固定" },
+    [isEn, isTw],
+  );
+  const formatRestLabel = useCallback(
+    (count: number) =>
+      isEn ? `+${count} more` : isTw ? `其餘 ${count} 項` : `其余 ${count} 项`,
+    [isEn, isTw],
+  );
 
   const ctx = data?.context;
   const tok = data?.tokens;
@@ -179,7 +209,8 @@ export function CurrentSessionV4({
           ? t.cacheHitGood
           : t.cacheHitLow;
 
-  const quotaReset = formatCountdown(quota?.fiveHourResetsAt ?? null);
+  const quotaDisplay = resolveQuotaPrimaryDisplay(quota, prefs.language);
+  const quotaReset = formatCountdown(quotaDisplay.primaryResetsAt);
   const isAntigravity = isAntigravityProvider(data?.provider);
   const runway = ctx?.estimatedTurnsRemaining ?? null;
   const compCount = inspector?.compactions.length ?? ctx?.compactionCount ?? compactionIndices.length;
@@ -534,14 +565,13 @@ export function CurrentSessionV4({
 
       {/* 2. 4-Column Hairline Overview Strip */}
       <View
-        style={{
-          borderRadius: 13,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          flexDirection: compact ? "column" : "row",
-          paddingVertical: compact ? 8 : 12,
-        }}
+        style={[
+          getOpticalCardStyle(theme, { radius: 14 }),
+          {
+            flexDirection: compact ? "column" : "row",
+            paddingVertical: compact ? 8 : 12,
+          },
+        ]}
       >
         <View
           style={{
@@ -624,9 +654,13 @@ export function CurrentSessionV4({
             gap: 3.5,
           }}
         >
-          <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 6 }}>
             <Text style={{ fontSize: ty.sub, color: theme.colors.foregroundMuted }}>{t.quotaTitle}</Text>
-            <Text style={{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted }}>5h</Text>
+            {quotaDisplay.headerTag ? (
+              <Text numberOfLines={1} style={{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted }}>
+                {quotaDisplay.headerTag}
+              </Text>
+            ) : null}
           </View>
           <Text
             style={[
@@ -638,13 +672,31 @@ export function CurrentSessionV4({
               TABULAR_NUMS,
             ]}
           >
-            {quota?.available ? formatPct(quota.fiveHourRemainingPct, 0) : "--"}
+            {quota?.available
+              ? quotaDisplay.primaryPct !== null
+                ? formatPct(quotaDisplay.primaryPct, 0)
+                : (quotaDisplay.balanceSummary ?? "--")
+              : "--"}
           </Text>
           <Text numberOfLines={1} style={[{ fontSize: ty.sub, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
             {quota?.available
-              ? `${quota.weeklyRemainingPct !== null ? `${isEn ? "wk" : "周"} ${Math.round(quota.weeklyRemainingPct)}%` : ""}${quotaReset ? ` · ${quotaReset}` : ""}`
+              ? (() => {
+                  const subParts: string[] = [];
+                  if (quotaDisplay.primaryPct !== null && quotaDisplay.secondaryPct !== null) {
+                    const secLbl = quotaDisplay.secondaryWindowLabel ?? (isEn ? "wk" : "周");
+                    subParts.push(`${secLbl} ${Math.round(quotaDisplay.secondaryPct)}%`);
+                  } else if (quotaDisplay.primaryPct === null && quotaDisplay.balanceSubtitle) {
+                    subParts.push(quotaDisplay.balanceSubtitle);
+                  } else if (quota.planLabel) {
+                    subParts.push(quota.planLabel);
+                  }
+                  if (quotaReset) {
+                    subParts.push(quotaReset);
+                  }
+                  return subParts.length > 0 ? subParts.join(" · ") : (quota.providerLabel || "--");
+                })()
               : isAntigravity
-                ? t.quotaDisabledAgy
+                ? t.quotaAgyPendingHost
                 : quota?.providerLabel ?? "--"}
           </Text>
         </View>
@@ -683,20 +735,20 @@ export function CurrentSessionV4({
 
       {/* 3. ROW A: Main Optical Shallow-Water Vial Audit Card + Semantic Breakdown + Smart Diagnostic */}
       <View
-        style={{
-          borderRadius: 14,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor:
-            vialTone === "crit"
-              ? ACCENT.redBorder
-              : vialTone === "warn"
-                ? ACCENT.amberBorder
-                : vialTone === "compacted"
-                  ? ACCENT.emeraldBorder
-                  : theme.colors.border,
-          overflow: "hidden",
-        }}
+        style={[
+          getOpticalCardStyle(theme, {
+            radius: 14,
+            borderColor:
+              vialTone === "crit"
+                ? ACCENT.redBorder
+                : vialTone === "warn"
+                  ? ACCENT.amberBorder
+                  : vialTone === "compacted"
+                    ? ACCENT.emeraldBorder
+                    : undefined,
+          }),
+          { overflow: "hidden" },
+        ]}
       >
         <View
           style={{
@@ -735,17 +787,20 @@ export function CurrentSessionV4({
         <View style={{ flexDirection: compact ? "column" : "row" }}>
           {/* Left Recessed Optical Vial Well + Runway & Headroom KV */}
           <View
-            style={{
-              width: compact ? "100%" : 220,
-              padding: 15,
-              backgroundColor: well.wellBg,
-              borderRightWidth: compact ? 0 : 1,
-              borderBottomWidth: compact ? 1 : 0,
-              borderColor: well.wellBorder,
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-            }}
+            style={[
+              {
+                width: compact ? "100%" : 220,
+                padding: 15,
+                backgroundColor: well.wellBg,
+                borderRightWidth: compact ? 0 : 1,
+                borderBottomWidth: compact ? 1 : 0,
+                borderColor: well.wellBorder,
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+              },
+              getOpticalWellStyle(theme),
+            ]}
           >
             <View style={{ width: "100%", flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
               <Text style={[{ fontSize: 11.5, fontWeight: "500", color: well.labelMuted }, TABULAR_NUMS]}>
@@ -981,6 +1036,7 @@ export function CurrentSessionV4({
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "space-between",
+                  flexWrap: "wrap",
                   gap: 10,
                   paddingHorizontal: 11,
                   paddingVertical: 8,
@@ -1057,14 +1113,13 @@ export function CurrentSessionV4({
       <View style={{ flexDirection: compact ? "column" : "row", gap: 14, alignItems: "stretch" }}>
         {/* LEFT COLUMN: Interactive Context Browser (Accordion / Treemap + On-Demand 2KB Preview) */}
         <View
-          style={{
-            flex: compact ? undefined : 1.18,
-            borderRadius: 14,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            overflow: "hidden",
-          }}
+          style={[
+            getOpticalCardStyle(theme, { radius: 14 }),
+            {
+              flex: compact ? undefined : 1.18,
+              overflow: "hidden",
+            },
+          ]}
         >
           <View
             style={{
@@ -1095,7 +1150,7 @@ export function CurrentSessionV4({
               ) : null}
             </View>
 
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
               <SegmentedControl<BrowserViewMode>
                 options={[
                   { value: "list", label: isEn ? "Groups" : isTw ? "分組列表" : "分组列表" },
@@ -1216,6 +1271,7 @@ export function CurrentSessionV4({
                   selectedItemId={previewItemId}
                   onPickItem={openItemPreview}
                   onPickCategory={handlePickCategory}
+                  formatRestLabel={formatRestLabel}
                   theme={theme}
                 />
                 <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
@@ -1512,7 +1568,7 @@ export function CurrentSessionV4({
                   <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: "600", color: theme.colors.foreground, flex: 1 }}>
                     {preview.title}
                   </Text>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
                     {preview.excerpt ? (
                       <TactileButton
                         onPress={() => {
@@ -1601,13 +1657,10 @@ export function CurrentSessionV4({
         <View style={{ flex: compact ? undefined : 1, gap: 14 }}>
           {/* Card 1: Stacked Context Evolution */}
           <View
-            style={{
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              { overflow: "hidden" },
+            ]}
           >
             <View
               style={{
@@ -1662,6 +1715,7 @@ export function CurrentSessionV4({
                 mode={timelineMode}
                 height={102}
                 cacheLabel={cacheWord}
+                legendLabels={legendLabels}
                 selectedCompactionStep={selectedCompaction?.step ?? null}
                 onSelectCompaction={setSelectedCompaction}
                 theme={theme}
@@ -1680,12 +1734,14 @@ export function CurrentSessionV4({
                   }}
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
                       <Icon name="Scissors" size={12} color={ACCENT.amber} />
                       <Text style={{ fontSize: 11.5, fontWeight: "700", color: theme.colors.foreground }}>
                         {isEn
                           ? `Compaction #${selectedCompaction.step} Slimming`
-                          : `压缩对比 (#${selectedCompaction.step})`}
+                          : isTw
+                            ? `壓縮對比 (#${selectedCompaction.step})`
+                            : `压缩对比 (#${selectedCompaction.step})`}
                       </Text>
                       <TintedPill
                         label={`-${formatCompactTokens(selectedCompaction.savedTokens)} (-${selectedCompaction.dropPct}%)`}
@@ -1700,16 +1756,18 @@ export function CurrentSessionV4({
                   </View>
 
                   <CompactionCompareRow
-                    label={isEn ? "Before" : "压缩前"}
+                    label={isEn ? "Before" : isTw ? "壓縮前" : "压缩前"}
                     total={selectedCompaction.beforeTokens}
                     split={selectedCompaction.before}
+                    legendLabels={compactLegendLabels}
                     theme={theme}
                   />
                   <CompactionCompareRow
-                    label={isEn ? "After" : "压缩后"}
+                    label={isEn ? "After" : isTw ? "壓縮後" : "压缩后"}
                     total={selectedCompaction.afterTokens}
                     split={selectedCompaction.after}
                     accentColor={ACCENT.emerald}
+                    legendLabels={compactLegendLabels}
                     theme={theme}
                   />
                 </View>
@@ -1732,7 +1790,9 @@ export function CurrentSessionV4({
                   <Text style={[{ fontSize: 10.5, fontWeight: "600", color: ACCENT.amber }, TABULAR_NUMS]}>
                     {isEn
                       ? `${inspector.compactions.length} compaction(s) recorded — tap to inspect slimming diff`
-                      : `已记录 ${inspector.compactions.length} 次压缩（最近 -${lastDropPct ?? 0}%），点击查看压缩前后对比 →`}
+                      : isTw
+                        ? `已記錄 ${inspector.compactions.length} 次壓縮（最近 -${lastDropPct ?? 0}%），點擊查看壓縮前後對比 →`
+                        : `已记录 ${inspector.compactions.length} 次压缩（最近 -${lastDropPct ?? 0}%），点击查看压缩前后对比 →`}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1741,14 +1801,13 @@ export function CurrentSessionV4({
 
           {/* Card 2: 4-Tab Context Activity Profile (Files / Tools / Commands / Events) */}
           <View
-            style={{
-              flex: 1,
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              {
+                flex: 1,
+                overflow: "hidden",
+              },
+            ]}
           >
             <View
               style={{
@@ -1784,12 +1843,29 @@ export function CurrentSessionV4({
               {activityTab === "files" ? (
                 (inspector?.files.length ?? 0) === 0 ? (
                   <Text style={{ fontSize: 11.5, color: theme.colors.foregroundMuted, paddingVertical: 12 }}>
-                    {isEn ? "No file read/write activity recorded yet" : "本会话暂未记录到文件读写/搜索活动"}
+                    {isEn
+                      ? "No file read/write activity recorded yet"
+                      : isTw
+                        ? "本會話暫未記錄到檔案讀寫/搜尋活動"
+                        : "本会话暂未记录到文件读写/搜索活动"}
                   </Text>
                 ) : (
                   inspector!.files.slice(0, 8).map((f) => {
                     const primaryOp = f.writes > 0 ? "W" : f.reads > 0 ? "R" : "S";
-                    const opLabel = primaryOp === "W" ? "改" : primaryOp === "R" ? "读" : "搜";
+                    const opLabel =
+                      primaryOp === "W"
+                        ? isEn
+                          ? "W"
+                          : "改"
+                        : primaryOp === "R"
+                          ? isEn
+                            ? "R"
+                            : isTw
+                              ? "讀"
+                              : "读"
+                          : isEn
+                            ? "S"
+                            : "搜";
                     const opCol = primaryOp === "W" ? ACCENT.emerald : primaryOp === "R" ? ACCENT.blue : ACCENT.purple;
                     const opBg = primaryOp === "W" ? ACCENT.emeraldSoft : primaryOp === "R" ? ACCENT.blueSoft : ACCENT.purpleSoft;
                     return (
@@ -2030,7 +2106,7 @@ export function CurrentSessionV4({
                       }}
                     >
                       <View style={{ flex: 1, minWidth: 0, gap: 1.5 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
                           <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: evColor }} />
                           <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: "600", color: theme.colors.foreground }}>
                             {ev.label}
@@ -2111,12 +2187,14 @@ function CompactionCompareRow({
   total,
   split,
   accentColor,
+  legendLabels,
   theme,
 }: {
   label: string;
   total: number;
   split: { tool: number; assistant: number; user: number; overhead: number };
   accentColor?: string;
+  legendLabels: StackedChartLegendLabels;
   theme: PluginTheme;
 }) {
   const segments = useMemo(
@@ -2130,13 +2208,15 @@ function CompactionCompareRow({
   );
   return (
     <View style={{ gap: 3 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
         <Text style={{ fontSize: 10.5, fontWeight: "600", color: accentColor ?? theme.colors.foregroundMuted }}>
           {label} · {formatCompactTokens(total)}
         </Text>
         <Text style={[{ fontSize: 10, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
-          工具 {formatCompactTokens(split.tool)} · 助手 {formatCompactTokens(split.assistant)} · 用户{" "}
-          {formatCompactTokens(split.user)} · 固定 {formatCompactTokens(split.overhead)}
+          {legendLabels.tool} {formatCompactTokens(split.tool)} · {legendLabels.assistant}{" "}
+          {formatCompactTokens(split.assistant)} · {legendLabels.user}{" "}
+          {formatCompactTokens(split.user)} · {legendLabels.overhead}{" "}
+          {formatCompactTokens(split.overhead)}
         </Text>
       </View>
       <SegmentedBar

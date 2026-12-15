@@ -8,6 +8,7 @@ import {
   resolveVialTone,
   TABULAR_NUMS,
   VIAL_PALETTES,
+  webStyle,
   type VialTone,
 } from "./design.js";
 
@@ -247,6 +248,30 @@ export const OpticalVial = memo(function OpticalVial({
         backgroundColor: shellBg,
         overflow: "hidden" as const,
         position: "relative" as const,
+        ...webStyle({
+          boxShadow: isDark
+            ? "inset 0 1px 2px rgba(255,255,255,0.16), 0 4px 12px -4px rgba(0,0,0,0.45)"
+            : "inset 0 1px 2px rgba(255,255,255,0.72), 0 3px 8px -3px rgba(23,22,21,0.12)",
+        }),
+      },
+      topDomeGlint: {
+        position: "absolute" as const,
+        top: size === "sm" ? 4.5 : 6,
+        left: Math.round(innerW * 0.24),
+        right: Math.round(innerW * 0.24),
+        height: size === "lg" ? 4.5 : 3.5,
+        borderRadius: 999,
+        backgroundColor: isDark ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.58)",
+      },
+      bottomCaustic: {
+        position: "absolute" as const,
+        bottom: size === "sm" ? 3 : 4.5,
+        left: Math.round(innerW * 0.16),
+        right: Math.round(innerW * 0.16),
+        height: size === "lg" ? 12 : 9,
+        borderRadius: 999,
+        backgroundColor: palette.top,
+        opacity: isDark ? 0.34 : 0.24,
       },
       leftSpecular: {
         position: "absolute" as const,
@@ -267,7 +292,7 @@ export const OpticalVial = memo(function OpticalVial({
         backgroundColor: isDark ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.28)",
       },
     }),
-    [tubeW, tubeH, tubeR, isDark, shellBorder, shellBg, specLeft, specW, size],
+    [tubeW, tubeH, tubeR, innerW, isDark, shellBorder, shellBg, specLeft, specW, size, palette.top],
   );
 
   const majorTicks = useMemo(() => {
@@ -466,7 +491,11 @@ export const OpticalVial = memo(function OpticalVial({
             ) : null}
           </Animated.View>
 
-          {/* Delicate Cylindrical Glass Specular Highlights (recessed inside rounded wall) */}
+          {/* Subtle Bottom Optical Refraction Caustic (visible when fluid fills the lower dome) */}
+          {clampedPct >= 6 ? <View pointerEvents="none" style={cachedStyles.bottomCaustic} /> : null}
+
+          {/* Top Glass Dome Specular Glint + Delicate Cylindrical Side Reflections */}
+          <View pointerEvents="none" style={cachedStyles.topDomeGlint} />
           <View pointerEvents="none" style={cachedStyles.leftSpecular} />
           <View pointerEvents="none" style={cachedStyles.rightSpecular} />
         </View>

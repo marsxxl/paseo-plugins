@@ -27,6 +27,7 @@ import {
   type TitleDetailId,
 } from "../shared/title-presets";
 import type { DockStrings } from "./i18n";
+import { getOpticalCardStyle } from "./optical-ui";
 
 type ReadyOrLoadingSettings = Extract<
   SettingsState<typeof titleStyleSettings.schema>,
@@ -78,19 +79,18 @@ function DetailSegment({
       accessibilityLabel={`${label} ${range}`}
       disabled={disabled}
       onPress={onSelect}
-      style={{
-        flex: 1,
-        minWidth: 92,
-        borderRadius: 9,
-        borderWidth: active ? 1.5 : 1,
-        borderColor: active ? theme.colors.accent : theme.colors.border,
-        backgroundColor: active ? theme.colors.surface2 : theme.colors.surface1,
-        paddingVertical: 8,
-        paddingHorizontal: 10,
-        alignItems: "center",
-        gap: 2,
-        opacity: disabled ? 0.6 : 1,
-      }}
+      style={[
+        getOpticalCardStyle(theme, { radius: 10, active }),
+        {
+          flex: 1,
+          minWidth: 92,
+          paddingVertical: 8.5,
+          paddingHorizontal: 10,
+          alignItems: "center",
+          gap: 2,
+          opacity: disabled ? 0.6 : 1,
+        },
+      ]}
     >
       <Text
         style={{
@@ -141,15 +141,14 @@ function PresetCard({
       accessibilityLabel={title}
       disabled={disabled}
       onPress={onSelect}
-      style={{
-        borderRadius: 10,
-        borderWidth: active ? 1.5 : 1,
-        borderColor: active ? theme.colors.accent : theme.colors.border,
-        backgroundColor: active ? theme.colors.surface2 : theme.colors.surface1,
-        padding: compact ? 10 : 12,
-        gap: 6,
-        opacity: disabled ? 0.6 : 1,
-      }}
+      style={[
+        getOpticalCardStyle(theme, { radius: 11.5, active }),
+        {
+          padding: compact ? 10.5 : 13,
+          gap: 6,
+          opacity: disabled ? 0.6 : 1,
+        },
+      ]}
     >
       <View
         style={{

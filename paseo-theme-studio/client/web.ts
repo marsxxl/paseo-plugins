@@ -110,6 +110,7 @@ interface WebElement {
   childNodes?: ArrayLike<WebNode>;
   children: ArrayLike<WebElement>;
   style: WebStyleDecl;
+  classList?: { contains(token: string): boolean };
   sheet?: { cssRules?: ArrayLike<CssRuleLike> } | null;
   contains?(other: unknown): boolean;
   querySelector(selector: string): WebElement | null;
@@ -287,6 +288,7 @@ export interface HostAppearanceSnapshot {
   pluginThemeId: string | null;
   uiFontFamily: string;
   monoFontFamily: string;
+  uiBaseFontSize: number;
   contentFontSize: number;
   codeFontSize: number;
   syntaxTheme: string;
@@ -297,10 +299,37 @@ export const DEFAULT_HOST_APPEARANCE: HostAppearanceSnapshot = {
   pluginThemeId: null,
   uiFontFamily: "",
   monoFontFamily: "",
+  uiBaseFontSize: 14,
   contentFontSize: 15,
   codeFontSize: 12,
   syntaxTheme: "one",
 };
+
+const VALID_SYNTAX_THEME_IDS = new Set([
+  "one",
+  "github",
+  "catppuccin",
+  "dracula",
+  "tokyo-night",
+  "nord",
+  "gruvbox",
+  "solarized",
+]);
+
+function normalizeSyntaxTheme(v: unknown): string {
+  const raw = readStr(v, DEFAULT_HOST_APPEARANCE.syntaxTheme).toLowerCase();
+  if (!raw) return DEFAULT_HOST_APPEARANCE.syntaxTheme;
+  if (VALID_SYNTAX_THEME_IDS.has(raw)) return raw;
+  if (raw.startsWith("github")) return "github";
+  if (raw.startsWith("catppuccin")) return "catppuccin";
+  if (raw.startsWith("dracula")) return "dracula";
+  if (raw.startsWith("tokyo-night") || raw.startsWith("tokyonight")) return "tokyo-night";
+  if (raw.startsWith("nord")) return "nord";
+  if (raw.startsWith("gruvbox")) return "gruvbox";
+  if (raw.startsWith("solarized")) return "solarized";
+  if (raw.startsWith("one")) return "one";
+  return DEFAULT_HOST_APPEARANCE.syntaxTheme;
+}
 
 function isWebReady(): boolean {
   return Platform.OS === "web" && typeof document !== "undefined";
@@ -349,9 +378,10 @@ export function readHostAppearance(): HostAppearanceSnapshot {
       pluginThemeId,
       uiFontFamily: readStr(parsed.uiFontFamily, ""),
       monoFontFamily: readStr(parsed.monoFontFamily, ""),
+      uiBaseFontSize: readNum(parsed.uiBaseFontSize, DEFAULT_HOST_APPEARANCE.uiBaseFontSize),
       contentFontSize: readNum(parsed.contentFontSize, DEFAULT_HOST_APPEARANCE.contentFontSize),
       codeFontSize: readNum(parsed.codeFontSize, DEFAULT_HOST_APPEARANCE.codeFontSize),
-      syntaxTheme: readStr(parsed.syntaxTheme, "one") || "one",
+      syntaxTheme: normalizeSyntaxTheme(parsed.syntaxTheme),
     };
     cachedAppearanceRaw = raw;
     return cachedAppearanceSnapshot;
@@ -1058,7 +1088,6 @@ export function openNativeColorPicker(
   };
 
   const onChange = () => {
-    armTimer();
     if (pickRafId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(pickRafId);
       pickRafId = null;
@@ -1067,6 +1096,7 @@ export function openNativeColorPicker(
     if (/^#[0-9a-f]{6}$/i.test(input.value)) {
       onPick(input.value.toLowerCase());
     }
+    cleanup();
   };
 
   const onCancel = () => {
@@ -1187,6 +1217,19 @@ const NATIVE_FALLBACK_HEADER_PANEL_SEL = [
   '[data-testid="schedules-table"]',
   '[data-testid="schedules-empty"]',
 ].join(", ");
+const PLUGIN_POPOVER_INNER_SEL =
+  '[data-cindy-model-popover="1"], [data-ts-ignore], [data-pfd-ignore], [data-ptb-root]';
+const PLUGIN_POPOVER_CANDIDATE_SEL =
+  '[data-testid*="popover"], [data-popover="true"], [data-menu-surface="true"][data-testid^="plugin-composer-pill-"]';
+
+function isPluginPopoverShell(el: WebElement): boolean {
+  return (
+    el.matches('[data-testid^="plugin-composer-pill-"]') ||
+    el.getAttribute("data-ts-part") === "plugin-popover" ||
+    Boolean(el.querySelector(PLUGIN_POPOVER_INNER_SEL))
+  );
+}
+
 const COMMON_OVERLAY_EXCLUDE_SEL =
   `[data-ts-part="composer"], [data-ts-part="queued"], [data-testid="composer-autocomplete-popover"], [data-ts-part="permission"], [data-testid="question-form-card"], [data-testid="permission-plan-card"], [data-testid="settings-detail-pane"], nav[data-testid="settings-sidebar"], [role="dialog"], [role="tooltip"], [data-ts-picker], [data-ts-part="host-menu"], [data-ts-setting-menu], [data-testid="combobox-desktop-container"], [data-testid="command-center-panel"], [data-testid="workspace-hover-card"], [data-testid="chat-outline-preview"], [data-testid="context-window-details"], [data-testid="turn-metrics-details"], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="agent-heartbeats-panel"], [data-history-row-id], ${EXTERNAL_PLUGIN_EXCLUDE_SEL}`;
 const PLUGIN_POPOVER_EXCLUDE_SEL = `${COMMON_OVERLAY_EXCLUDE_SEL}, [role="menu"], [role="listbox"], [data-ts-surface], [data-ts-part="menu"]`;
@@ -1285,6 +1328,8 @@ const DISCLOSURE_SEL =
   '[data-testid="tool-call-group"], [data-testid="tool-call-badge"], [data-testid="turn-summary"]';
 const SIDEBAR_FOOTER_HIDDEN_SEL =
   '[data-testid="sidebar-usage-icon"], [data-testid="sidebar-hosts-trigger"], [data-testid="sidebar-help"]';
+const SIDEBAR_FOOTER_ARCHIVED_SEL = '[data-testid="sidebar-archived"]';
+const SIDEBAR_FOOTER_OVERFLOW_SEL = '[data-testid="sidebar-footer-overflow"]';
 const SIDEBAR_FOOTER_KEPT_SEL =
   '[data-testid="sidebar-add-project"], [data-testid="sidebar-settings"]';
 const SETTINGS_PANE_SEL = '[data-testid="settings-detail-pane"]';
@@ -1296,7 +1341,7 @@ const EXPLORER_SEL = '[data-testid="workspace-explorer-sidebar"]';
 const REPO_SEL = '[data-testid="changes-repository-header"]';
 const SLASH_SEL = '[data-testid="composer-autocomplete-popover"]';
 const BG_PANEL_SEL = '[data-testid="background-work-panel"]';
-const OUTLINE_PREVIEW_SEL = '[data-testid="chat-outline-preview"]';
+const OUTLINE_PREVIEW_SEL = '[data-testid="chat-outline-preview"], [data-testid="chat-outline-list"]';
 const INDENTED_SEL =
   '[data-testid^="diff-tree-file-"][data-testid$="-toggle"][style*="padding-left"], [data-testid^="diff-folder-"][data-testid$="-toggle"] > div[style*="padding-left"]';
 const FILE_STATUS_MAP: Record<string, string> = { New: "A", Modified: "M", Deleted: "D" };
@@ -1333,11 +1378,17 @@ const ZH_CHROME_SCOPE_SEL = [
   '[data-testid^="community-links-"]',
   '[data-ts-part="route-gate"]',
   '[data-testid="workspace-loading"]',
+  '[data-testid="new-workspace-header"]',
+  '[data-testid="new-workspace-header"] ~ div',
+  '[data-testid="usage-modal"]',
+  '[data-testid="sidebar-usage"]',
   '[data-testid="message-input-root"]',
   '[data-testid="turn-working-indicator"]',
   '[data-testid="turn-summary"]',
   '[data-testid="background-work"]',
   '[data-testid="background-work-panel"]',
+  '[data-testid="agent-heartbeats"]',
+  '[data-testid="agent-heartbeats-panel"]',
   '[data-testid="subagents-track-header"]',
   '[data-testid="subagents-track-header-panel"]',
   '[data-testid="app-toast-message"]',
@@ -1368,6 +1419,7 @@ const ZH_SKIP_SEL = [
   `[${ZH_PICKER_ATTR}="projects"]`,
   '[data-testid="new-workspace-project-picker-trigger"]',
   '[data-testid="new-workspace-ref-picker-trigger"]',
+  '[data-testid="host-picker-trigger"]',
   '[data-testid="new-workspace-ref-picker-tabs"] ~ *',
   `[${ZH_PICKER_ATTR}="refs"] [data-combobox-option-index]`,
   `[${ZH_PICKER_ATTR}="refs"] [role="option"]`,
@@ -1732,14 +1784,17 @@ const SURFACE_PARTS: Array<[string, (el: WebElement) => WebElement | null | unde
     },
     "backdrop",
   ],
-  // Menu surfaces (including DropdownMenu/MenuSurface, workspace ⋮ menu & background tasks panel)
-  ['[data-menu-surface="true"]', (el) => el, "menu"],
+  // Menu surfaces (including DropdownMenu/MenuSurface, workspace ⋮ menu & background tasks panel).
+  // Exclude Paseo 0.21+ PluginPopoverSurface shells so plugin popovers never inherit menu/surface chrome.
+  ['[data-menu-surface="true"]', (el) => (isPluginPopoverShell(el) ? null : el), "menu"],
   [
     '[role="menuitem"]',
-    (el) =>
-      el.closest(
+    (el) => {
+      const container = el.closest(
         '[data-menu-surface="true"], [role="menu"], [data-testid="workspace-hover-card"], [data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="agent-heartbeats-panel"]',
-      ),
+      );
+      return container && !isPluginPopoverShell(container) ? container : null;
+    },
     "menu",
   ],
   [BG_PANEL_SEL, (el) => el, "menu"],
@@ -2323,6 +2378,7 @@ export function installThemeChromeEngine(
       host.pluginThemeId ?? "",
       host.uiFontFamily,
       host.monoFontFamily,
+      host.uiBaseFontSize,
       host.codeFontSize,
       host.contentFontSize,
     ].join("|");
@@ -2883,7 +2939,8 @@ export function installThemeChromeEngine(
       if (
         surf.hasAttribute(TS_PICKER_ATTR) ||
         surf.matches('[data-testid="command-center-panel"], [data-testid="workspace-hover-card"]') ||
-        surf.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)
+        surf.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL) ||
+        isPluginPopoverShell(surf)
       ) {
         continue;
       }
@@ -2954,6 +3011,11 @@ export function installThemeChromeEngine(
       else for (const m of withinRoots([root], '[data-menu-surface="true"]')) menus.add(m);
     }
     for (const menu of menus) {
+      if (isPluginPopoverShell(menu)) {
+        if (menu.hasAttribute(TS_SURFACE_ATTR)) menu.removeAttribute(TS_SURFACE_ATTR);
+        if (menu.getAttribute("data-ts-part") === "menu") menu.removeAttribute("data-ts-part");
+        continue;
+      }
       if (menu.getAttribute("data-ts-part") === "host-menu") continue;
       if (menu.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) continue;
 
@@ -3006,26 +3068,57 @@ export function installThemeChromeEngine(
       else for (const nav of withinRoots([root], SETTINGS_SIDEBAR_SEL)) sidebars.add(nav);
     }
     for (const nav of sidebars) {
-      // Top back-button header row with bottom hairline
-      const firstChild = nav.firstElementChild;
-      if (firstChild) {
-        const cs = getComputedStyle(firstChild);
-        if (Number.parseFloat(cs.borderBottomWidth) > 0) {
-          setAttrIfDiff(firstChild, "data-ts-set-nav", "header");
-        } else if (
-          firstChild.firstElementChild &&
-          Number.parseFloat(getComputedStyle(firstChild.firstElementChild).borderBottomWidth) > 0
-        ) {
-          setAttrIfDiff(firstChild.firstElementChild, "data-ts-set-nav", "header");
+      // Paseo 0.21+ wraps the back button inside TitlebarDragSurface > SidebarHeaderRow > PressRow,
+      // where `settings-back-to-workspace` is an `absoluteFill` PressHighlight overlay. Never stamp
+      // `data-ts-set-nav="item"` onto it (which would override `position: absolute` to `relative` and
+      // collapse the clickable overlay to 0px while its text sibling has `pointer-events: none`).
+      const backBtn = nav.querySelector('[data-testid="settings-back-to-workspace"]');
+      if (backBtn) {
+        if (backBtn.hasAttribute("data-ts-set-nav")) backBtn.removeAttribute("data-ts-set-nav");
+        if (backBtn.hasAttribute("data-ts-set-nav-active")) {
+          backBtn.removeAttribute("data-ts-set-nav-active");
+        }
+        let headerEl: WebElement | null = backBtn.parentElement;
+        while (headerEl && headerEl !== nav) {
+          if (Number.parseFloat(getComputedStyle(headerEl).borderBottomWidth) > 0) {
+            setAttrIfDiff(headerEl, "data-ts-set-nav", "header");
+            break;
+          }
+          headerEl = headerEl.parentElement;
+        }
+      } else {
+        // Legacy fallback when no `settings-back-to-workspace` testID is present
+        const firstChild = nav.firstElementChild;
+        if (firstChild) {
+          const cs = getComputedStyle(firstChild);
+          if (Number.parseFloat(cs.borderBottomWidth) > 0) {
+            setAttrIfDiff(firstChild, "data-ts-set-nav", "header");
+          } else if (
+            firstChild.firstElementChild &&
+            Number.parseFloat(getComputedStyle(firstChild.firstElementChild).borderBottomWidth) > 0
+          ) {
+            setAttrIfDiff(firstChild.firstElementChild, "data-ts-set-nav", "header");
+          }
         }
       }
 
+      // Scope navigation buttons & section labels to the scroll body when present so the top
+      // TitlebarDragSurface / back-to-workspace header row is never mutated.
+      const navBody = nav.querySelector('[data-testid="settings-sidebar-scroll-body"]') ?? nav;
+
       // Navigation buttons & host dropdown trigger
-      const btns = nav.querySelectorAll('button, [role="button"]');
+      const btns = navBody.querySelectorAll('button, [role="button"]');
       for (let i = 0; i < btns.length; i += 1) {
         const btn = btns[i];
         if (!btn) continue;
-        if (btn.closest('[data-ts-set-nav="header"]')) continue;
+        if (
+          btn.getAttribute("data-testid") === "settings-back-to-workspace" ||
+          btn.closest('[data-ts-set-nav="header"]')
+        ) {
+          continue;
+        }
+        // Never override `StyleSheet.absoluteFill` PressHighlight overlays (PressRow) with flow layout.
+        if (getComputedStyle(btn).position === "absolute") continue;
         const hasChevron = Boolean(btn.querySelector('svg path[d="m6 9 6 6 6-6"]'));
         if (hasChevron) {
           setAttrIfDiff(btn, "data-ts-set-nav", "host-trigger");
@@ -3040,7 +3133,7 @@ export function installThemeChromeEngine(
       }
 
       // Section labels ("此设备", "主机", "This device", "Host", etc.)
-      for (const el of Array.from(nav.querySelectorAll("[dir]"))) {
+      for (const el of Array.from(navBody.querySelectorAll("[dir]"))) {
         if (el.closest('button, [role="button"], [data-ts-set-nav="header"]')) continue;
         const txt = el.textContent?.trim() ?? "";
         if (txt.length > 0 && txt.length <= 28) {
@@ -3575,7 +3668,7 @@ export function installThemeChromeEngine(
 
       for (const root of roots) {
         if (root === doc.body) {
-          for (const el of withinRoots([root], '[data-testid*="popover"], [data-popover="true"]')) {
+          for (const el of withinRoots([root], PLUGIN_POPOVER_CANDIDATE_SEL)) {
             if (!el.closest(PLUGIN_POPOVER_EXCLUDE_SEL)) candidates.add(el);
           }
           continue;
@@ -3596,7 +3689,7 @@ export function installThemeChromeEngine(
         addShallowPopoverNodes(root, 3);
       }
     } else {
-      for (const el of withinRoots(roots, '[data-testid*="popover"], [data-popover="true"]')) {
+      for (const el of withinRoots(roots, PLUGIN_POPOVER_CANDIDATE_SEL)) {
         if (!el.closest(PLUGIN_POPOVER_EXCLUDE_SEL)) candidates.add(el);
       }
     }
@@ -3611,8 +3704,11 @@ export function installThemeChromeEngine(
       ) {
         continue;
       }
+      const isComposerPillSurface = el.matches(
+        '[data-menu-surface="true"][data-testid^="plugin-composer-pill-"]',
+      );
       const cs = getComputedStyle(el);
-      if (cs.position !== "fixed" && cs.position !== "absolute") continue;
+      if (!isComposerPillSurface && cs.position !== "fixed" && cs.position !== "absolute") continue;
       if (
         el.querySelector(
           '[data-testid="message-input-root"], [data-testid="settings-detail-pane"], [role="dialog"], [data-testid="combobox-desktop-container"], [data-cindy-model-popover="1"]',
@@ -3810,6 +3906,8 @@ export function installThemeChromeEngine(
     }
   };
 
+  let lastCindySidebarForFooter: boolean | null = null;
+
   const tagSidebarUtilityWrappers = (roots: WebElement[]) => {
     if (config.hideSchedulesNav) {
       for (const sched of withinRoots(roots, '[data-testid="sidebar-schedules"]')) {
@@ -3829,7 +3927,7 @@ export function installThemeChromeEngine(
           wrap.getAttribute("data-testid") !== "sidebar-footer-bottom-line" &&
           wrap.getAttribute("data-testid") !== "sidebar-footer" &&
           !wrap.querySelector(
-            '[data-testid="sidebar-global-new-workspace"], [data-testid="sidebar-search"], [data-testid="sidebar-add-project"], [data-testid="sidebar-settings"]',
+            '[data-testid="sidebar-global-new-workspace"], [data-testid="sidebar-search"], [data-testid="sidebar-add-project"], [data-testid="sidebar-archived"], [data-testid="sidebar-settings"]',
           )
         ) {
           setAttrIfDiff(wrap, TS_SCHEDULES_WRAP_ATTR, "");
@@ -3839,26 +3937,62 @@ export function installThemeChromeEngine(
     }
 
     if (config.minimalSidebarFooter) {
+      const hasCindySidebar = Boolean(doc.querySelector('[data-cindy-sidebar="1"]'));
+      const cindyChanged = lastCindySidebarForFooter !== hasCindySidebar;
+      lastCindySidebarForFooter = hasCindySidebar;
+
       const lines = new Set<WebElement>(
         withinRoots(roots, '[data-testid="sidebar-footer-bottom-line"]'),
       );
       for (const root of roots) {
         const inside = root.closest('[data-testid="sidebar-footer-bottom-line"]');
         if (inside) lines.add(inside);
+        if (
+          cindyChanged ||
+          root.matches('[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"]') ||
+          Boolean(root.closest('[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"]'))
+        ) {
+          const footerLine = doc.querySelector('[data-testid="sidebar-footer-bottom-line"]');
+          if (footerLine) lines.add(footerLine);
+        }
       }
       for (const line of lines) {
+        // Paseo v0.21.2/0.21.3 unified archived workspaces & agents into Command Center via
+        // `sidebar-archived`. Always keep `sidebar-archived` accessible (even alongside Cindy UI,
+        // whose inline drawer only covers archived agents, not archived workspaces), and hide the
+        // `...` overflow trigger only when every unhidden action is already shown inline.
+        const hasInlineAddProject = Boolean(line.querySelector('[data-testid="sidebar-add-project"]'));
+        const hasInlineSettings = Boolean(line.querySelector('[data-testid="sidebar-settings"]'));
+        const hasInlineSchedules = Boolean(line.querySelector('[data-testid="sidebar-schedules"]'));
+        const hasInlineArchived = Boolean(line.querySelector(SIDEBAR_FOOTER_ARCHIVED_SEL));
+        const allNeededInline =
+          hasInlineAddProject &&
+          hasInlineSettings &&
+          (config.hideSchedulesNav || hasInlineSchedules) &&
+          hasInlineArchived;
+
         for (let i = 0; i < line.children.length; i += 1) {
           const child = line.children[i];
           if (!child) continue;
+          const isArchivedBtn =
+            child.matches(SIDEBAR_FOOTER_ARCHIVED_SEL) ||
+            Boolean(child.querySelector(SIDEBAR_FOOTER_ARCHIVED_SEL));
+          const isOverflowBtn =
+            child.matches(SIDEBAR_FOOTER_OVERFLOW_SEL) ||
+            Boolean(child.querySelector(SIDEBAR_FOOTER_OVERFLOW_SEL));
           const hasHidden =
             child.matches(SIDEBAR_FOOTER_HIDDEN_SEL) ||
-            Boolean(child.querySelector(SIDEBAR_FOOTER_HIDDEN_SEL));
+            Boolean(child.querySelector(SIDEBAR_FOOTER_HIDDEN_SEL)) ||
+            (allNeededInline && isOverflowBtn);
           const hasKept =
             child.matches(SIDEBAR_FOOTER_KEPT_SEL) ||
-            Boolean(child.querySelector(SIDEBAR_FOOTER_KEPT_SEL));
+            Boolean(child.querySelector(SIDEBAR_FOOTER_KEPT_SEL)) ||
+            isArchivedBtn;
           toggleBoolAttr(child, TS_FOOTER_EXTRA_ATTR, hasHidden && !hasKept);
         }
       }
+    } else {
+      lastCindySidebarForFooter = null;
     }
   };
 
@@ -3895,7 +4029,11 @@ export function installThemeChromeEngine(
     for (const [selector, parentOf, part] of SURFACE_PARTS) {
       for (const el of withinRoots(roots, selector)) {
         const target = parentOf(el);
-        if (target && !target.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) {
+        if (
+          target &&
+          !target.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL) &&
+          !(part === "menu" && isPluginPopoverShell(target))
+        ) {
           setAttrIfDiff(target, "data-ts-part", part);
         }
       }
@@ -3919,7 +4057,7 @@ export function installThemeChromeEngine(
     tagRouteGates(roots, true);
     syncExpandedDisclosures(roots);
     for (const el of withinRoots(roots, SURFACE_SELECTOR)) {
-      if (el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) continue;
+      if (el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL) || isPluginPopoverShell(el)) continue;
       setAttrIfDiff(el, TS_SURFACE_ATTR, "");
       if (el.matches(POP_SEL) && el.querySelector('[data-testid="model-picker"]')) {
         setAttrIfDiff(el, TS_PICKER_ATTR, "models-native");
@@ -3984,9 +4122,11 @@ export function installThemeChromeEngine(
 
     const writes: Array<() => void> = [];
     const touchedPanels = new Set<WebElement>();
-    const headers = new Set<WebElement>(withinRoots(roots, '[data-testid="composer-dock-header"]'));
+    const DOCK_HEADER_SEL =
+      '[data-testid="composer-dock-header"], [data-testid="new-workspace-header"]';
+    const headers = new Set<WebElement>(withinRoots(roots, DOCK_HEADER_SEL));
     for (const root of roots) {
-      const enclosingHeader = root.closest('[data-testid="composer-dock-header"]');
+      const enclosingHeader = root.closest(DOCK_HEADER_SEL);
       if (enclosingHeader) headers.add(enclosingHeader);
     }
 
@@ -4070,7 +4210,9 @@ export function installThemeChromeEngine(
     for (const panel of panels) {
       // Tag static non-chat panels via attribute so CSS & ZH localization never run panel-wide relational scans.
       const isStaticPanel = Boolean(
-        panel.querySelector('[data-testid="new-workspace-project-picker-trigger"]'),
+        panel.querySelector(
+          '[data-testid="new-workspace-project-picker-trigger"], [data-testid="new-workspace-header"]',
+        ),
       );
       if (isStaticPanel) {
         writes.push(() => setAttrIfDiff(panel, "data-ts-panel-kind", "static"));
@@ -4541,8 +4683,14 @@ export function installThemeChromeEngine(
 
   // 7b. Content-aware Markdown table column balancing (zero DOM node insertion, pure CSS vars).
   const BLOCK_CELL_TAGS = new Set(["P", "DIV", "LI", "BLOCKQUOTE", "PRE"]);
-  const SKIP_CELL_TAGS = new Set(["STYLE", "SCRIPT", "SVG"]);
+  const SKIP_CELL_TAGS = new Set(["STYLE", "SCRIPT", "SVG", "MATH", "ANNOTATION", "ANNOTATION-XML"]);
   const TABLE_STRUCT_TAGS = new Set(["TABLE", "TBODY", "THEAD", "TFOOT", "TR", "TD", "TH"]);
+
+  const isHiddenMathMlEl = (el: WebElement): boolean => {
+    if (el.classList?.contains("katex-mathml")) return true;
+    const rawClass = el.getAttribute("class");
+    return Boolean(rawClass && /(?:^|\s)katex-mathml(?:\s|$)/.test(rawClass));
+  };
 
   const extractTableCellText = (cell: WebElement): string => {
     if (!cell.firstElementChild) {
@@ -4556,7 +4704,7 @@ export function installThemeChromeEngine(
       }
     };
     const walk = (node: WebNode, depth: number) => {
-      if (visited >= 120 || depth > 8) return;
+      if (visited >= 120 || depth > 14) return;
       visited += 1;
       if (node.nodeType === 3) {
         const val = node.nodeValue;
@@ -4566,7 +4714,7 @@ export function installThemeChromeEngine(
       if (node.nodeType !== 1) return;
       const el = node as unknown as WebElement;
       const tag = el.tagName?.toUpperCase() ?? "";
-      if (SKIP_CELL_TAGS.has(tag)) return;
+      if (SKIP_CELL_TAGS.has(tag) || isHiddenMathMlEl(el)) return;
       if (tag === "BR") {
         pushNewline();
         return;
@@ -5003,8 +5151,9 @@ export function installThemeChromeEngine(
 
     if (windowEnabledChanged) {
       if (config.windowStyle !== "paseo") {
-        upsertStyleElement(CHROME_WINDOW_STYLE_ID, WINDOW_CHROME_CSS, false);
+        upsertStyleElement(CHROME_WINDOW_STYLE_ID, WINDOW_CHROME_CSS, true, scheduleFrame);
       } else {
+        cancelCssGuardFrame(CHROME_WINDOW_STYLE_ID);
         doc.getElementById(CHROME_WINDOW_STYLE_ID)?.remove();
         if (!isInit) {
           lastWindowStyle = "paseo";
@@ -5168,6 +5317,7 @@ export function installThemeChromeEngine(
     }
 
     if (minimalFooterChanged && !config.minimalSidebarFooter) {
+      lastCindySidebarForFooter = null;
       stripAttributes([TS_FOOTER_EXTRA_ATTR]);
     }
     if (hideSchedulesChanged && !config.hideSchedulesNav) {
@@ -5175,7 +5325,7 @@ export function installThemeChromeEngine(
     }
     if (
       (minimalFooterChanged && config.minimalSidebarFooter) ||
-      (hideSchedulesChanged && config.hideSchedulesNav)
+      (hideSchedulesChanged && (config.hideSchedulesNav || config.minimalSidebarFooter))
     ) {
       tagSidebarUtilityWrappers(bodyArr);
     }
@@ -5553,7 +5703,7 @@ export function installThemeChromeEngine(
               }
 
               if (attrName === "aria-current" || attrName === "aria-selected") {
-                if (config.uiSurfaceSkin && targetEl.hasAttribute("data-ts-set-nav")) {
+                if (config.uiSurfaceSkin && targetEl.getAttribute("data-ts-set-nav") === "item") {
                   const isActive =
                     targetEl.getAttribute("aria-current") === "page" ||
                     targetEl.getAttribute("aria-selected") === "true" ||
@@ -5744,7 +5894,7 @@ export function installThemeChromeEngine(
             // High-frequency leaf timer/status ticks inside left sidebar (`00:49` -> `00:50`, Cindy/native rows)
             if (
               targetEl.closest(
-                `[${TS_WIN_ATTR}="left"], [data-testid="sidebar-project-workspace-list-scroll"], [data-testid="sidebar-status-list-scroll"], [data-testid="sidebar-archived-group"]`,
+                `[${TS_WIN_ATTR}="left"], [data-testid="sidebar-project-workspace-list-scroll"], [data-testid="sidebar-status-list-scroll"], [data-testid="plugin-sidebar-view"]`,
               )
             ) {
               if (
@@ -5755,11 +5905,40 @@ export function installThemeChromeEngine(
                 continue;
               }
               if (rec.addedNodes.length === 0) {
-                if (
-                  rec.removedNodes.length > 0 &&
-                  !targetEl.closest('[data-testid^="sidebar-workspace-"], [data-testid^="sidebar-project-row-"]')
-                ) {
-                  scheduleZhDisconnectedPrune();
+                if (rec.removedNodes.length > 0) {
+                  if (config.minimalSidebarFooter) {
+                    for (let i = 0; i < rec.removedNodes.length; i += 1) {
+                      const remNode = rec.removedNodes[i] as { nodeType?: number } | null;
+                      if (remNode?.nodeType !== 1) continue;
+                      const remEl = remNode as unknown as WebElement;
+                      if (
+                        remEl.matches(
+                          '[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"], [data-testid="sidebar-archived"], [data-testid="sidebar-schedules"], [data-testid="sidebar-add-project"]',
+                        ) ||
+                        Boolean(
+                          remEl.querySelector?.(
+                            '[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"], [data-testid="sidebar-archived"], [data-testid="sidebar-schedules"], [data-testid="sidebar-add-project"]',
+                          ),
+                        )
+                      ) {
+                        const footerLine = doc.querySelector(
+                          '[data-testid="sidebar-footer-bottom-line"]',
+                        );
+                        if (footerLine) {
+                          pendingRoots.add(footerLine);
+                          queuedAny = true;
+                        }
+                        break;
+                      }
+                    }
+                  }
+                  if (
+                    !targetEl.closest(
+                      '[data-testid^="sidebar-workspace-"], [data-testid^="sidebar-project-row-"]',
+                    )
+                  ) {
+                    scheduleZhDisconnectedPrune();
+                  }
                 }
                 continue;
               }
@@ -6106,6 +6285,7 @@ export function installThemeChromeEngine(
       tableSettleTimer = null;
       cancelCssGuardFrame(CHROME_SURFACE_STYLE_ID);
       cancelCssGuardFrame(CHROME_PICKER_STYLE_ID);
+      cancelCssGuardFrame(CHROME_WINDOW_STYLE_ID);
       for (const id of trackedTimers) clearTimeout(id);
       trackedTimers.clear();
       if (typeof cancelAnimationFrame === "function") {

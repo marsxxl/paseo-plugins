@@ -23,8 +23,25 @@ import { getCopy, resolveLocale } from "./i18n";
 import type { WorkProgressStore } from "./progress-store";
 import { copyWorkProgressText } from "./web";
 
+export function useHydrateWorkProgressSettings(store: WorkProgressStore): void {
+  const state = useSettings(workProgressSettings);
+  const readyRevision = state.status === "ready" ? state.revision : null;
+  const readyValues = state.status === "ready" ? state.values : null;
+
+  useEffect(() => {
+    if (state.status !== "ready" || !readyValues) return;
+    store.hydrateFromSettings(readyValues);
+  }, [store, state.status, readyRevision, readyValues]);
+}
+
 export function createSettingsScreen(store: WorkProgressStore) {
-  return function WorkProgressSettingsScreen({ theme, layout }: PluginSurfaceProps) {
+  return function WorkProgressSettingsScreen({ theme, host, layout }: PluginSurfaceProps) {
+    useEffect(() => {
+      if (host?.id) {
+        store.setHostId(host.id);
+      }
+    }, [host?.id]);
+
     const state = useSettings(workProgressSettings);
     const lastSyncedRevisionRef = useRef<string | null>(null);
     const pendingRef = useRef<WorkProgressSettingsValues | null>(null);
@@ -51,7 +68,7 @@ export function createSettingsScreen(store: WorkProgressStore) {
 
     const handleCopyGuidance = useCallback(async (kind: "zh" | "en", text: string) => {
       let ok = await copyWorkProgressText(text);
-      if (!ok && Platform.OS !== "web") {
+      if (!ok) {
         try {
           await copyText(text);
           ok = true;
@@ -246,6 +263,13 @@ export function createSettingsScreen(store: WorkProgressStore) {
               hint={copy.settingsShowSidebarBadgeHint}
               value={values.showSidebarBadge}
               onValueChange={(showSidebarBadge) => patch({ showSidebarBadge })}
+            />
+
+            <SettingsSwitch
+              label={copy.settingsShowChatFooterLabel}
+              hint={copy.settingsShowChatFooterHint}
+              value={values.showChatFooter}
+              onValueChange={(showChatFooter) => patch({ showChatFooter })}
             />
 
             <SettingsSelect<LanguageMode>

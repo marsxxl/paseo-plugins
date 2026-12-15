@@ -35,6 +35,13 @@ import {
   type BookmarkItem,
 } from "../shared/contracts";
 import { formatShortTimestamp, type NavigatorCopy } from "./i18n";
+import {
+  FluidSegmentedControl,
+  getOpticalCardStyle,
+  isDarkHostTheme,
+  stripPreviewMarkdown,
+  webStyle,
+} from "./optical-ui";
 import type { ChatNavigatorStore, NavigatorTab } from "./store";
 import {
   applyTimelineStreamItem,
@@ -112,24 +119,53 @@ function getJumpablePaseoAgentId(bm: BookmarkItem): string | null {
   return null;
 }
 
+const BOOKMARKS_PAGE_SIZE = 80;
+
 const AgentPickerChip = memo(function AgentPickerChip({
   agentRef,
   selected,
   onSelect,
   theme,
+  copy,
 }: {
   agentRef: AgentRef;
   selected: boolean;
   onSelect: (id: string) => void;
   theme: PluginTheme;
+  copy: NavigatorCopy;
 }) {
-  const info = useAgent(agentRef, (a) => ({
-    title: a.title,
-    provider: a.provider,
-    status: a.status,
-  }));
+  const info = useAgent(agentRef, (a) => {
+    const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
+    const bg = a.backgroundWork as
+      | { count?: unknown; runningCount?: unknown; heartbeatCount?: unknown }
+      | undefined;
+    let waitingCount = 0;
+    if (typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn)) {
+      waitingCount = Math.max(0, Math.floor(rawWaitingOn));
+    } else if (typeof bg?.runningCount === "number" && Number.isFinite(bg.runningCount)) {
+      waitingCount = Math.max(0, Math.floor(bg.runningCount));
+    } else if (
+      typeof bg?.heartbeatCount === "number" &&
+      Number.isFinite(bg.heartbeatCount) &&
+      typeof bg?.count === "number" &&
+      Number.isFinite(bg.count)
+    ) {
+      waitingCount = Math.max(0, Math.floor(bg.count) - Math.floor(bg.heartbeatCount));
+    }
+    return {
+      title: a.title,
+      provider: a.provider,
+      status: a.status,
+      waitingCount,
+      attentionReason: a.attentionReason ?? null,
+    };
+  });
   const label = info?.title || info?.provider || agentRef.id.slice(0, 8);
   const running = info?.status === "running" || info?.status === "initializing";
+  const waiting =
+    !running &&
+    info?.status !== "error" &&
+    ((info?.waitingCount ?? 0) > 0 || info?.attentionReason === "permission");
 
   return (
     <Pressable
@@ -145,7 +181,7 @@ const AgentPickerChip = memo(function AgentPickerChip({
         borderWidth: 1,
         borderColor: selected ? theme.colors.accent : theme.colors.border,
         backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
-        maxWidth: 165,
+        maxWidth: 195,
       }}
     >
       <View
@@ -157,7 +193,9 @@ const AgentPickerChip = memo(function AgentPickerChip({
             ? theme.colors.statusSuccess
             : info?.status === "error"
               ? theme.colors.statusDanger
-              : theme.colors.foregroundMuted,
+              : waiting
+                ? theme.colors.statusWarning
+                : theme.colors.foregroundMuted,
         }}
       />
       <Text
@@ -171,6 +209,18 @@ const AgentPickerChip = memo(function AgentPickerChip({
       >
         {label}
       </Text>
+      {waiting ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            fontSize: 9,
+            fontWeight: "600",
+            color: theme.colors.statusWarning,
+          }}
+        >
+          {copy.waitingBadge}
+        </Text>
+      ) : null}
     </Pressable>
   );
 });
@@ -194,208 +244,260 @@ const OutlineTurnRow = memo(function OutlineTurnRow({
   onToggleStar: (turn: ConversationTurn) => void;
   onCopyPrompt: (text: string) => void;
 }) {
+  const dark = isDarkHostTheme(theme);
+  const cleanSnippet = turn.assistantSnippet ? stripPreviewMarkdown(turn.assistantSnippet) : "";
   return (
-    <View
-      style={{
-        borderRadius: 10,
-        borderWidth: 1,
-        borderColor: isCurrentViewport ? theme.colors.accent : theme.colors.border,
-        backgroundColor: isCurrentViewport ? theme.colors.surface2 : theme.colors.surface1,
-        overflow: "hidden",
-      }}
-    >
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => onJump(turn)}
-        style={({ pressed }) => ({
-          padding: 10,
-          gap: 5,
-          backgroundColor: pressed ? theme.colors.surface2 : "transparent",
-        })}
+    <View style={{ position: "relative" }}>
+      {/* Precision timeline rail node aligned with row top */}
+      <View
+        pointerEvents="none"
+        style={[
+          {
+            position: "absolute",
+            left: -14,
+            top: 15,
+            width: 8.5,
+            height: 8.5,
+            borderRadius: 99,
+            backgroundColor: isCurrentViewport ? theme.colors.accent : theme.colors.surface0,
+            borderWidth: 1.8,
+            borderColor: isCurrentViewport ? theme.colors.accent : theme.colors.border,
+            zIndex: 2,
+          },
+          isCurrentViewport
+            ? webStyle({
+                boxShadow: dark
+                  ? "0 0 0 3.5px rgba(96, 165, 250, 0.22)"
+                  : "0 0 0 3.5px rgba(37, 99, 235, 0.14)",
+              })
+            : undefined,
+        ]}
+      />
+      <View
+        style={[
+          getOpticalCardStyle(theme, { radius: 11, active: isCurrentViewport }),
+          {
+            overflow: "hidden",
+            ...(isCurrentViewport
+              ? {
+                  backgroundColor: dark
+                    ? "rgba(96, 165, 250, 0.08)"
+                    : "rgba(37, 99, 235, 0.045)",
+                }
+              : {}),
+          },
+        ]}
       >
-        {/* Top Row: #N + Title + Quick Actions */}
-        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => onJump(turn)}
+          style={({ pressed }) => [
+            {
+              padding: 10,
+              gap: 5,
+              backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+            },
+            webStyle({ cursor: "pointer" }),
+          ]}
+        >
+          {/* Top Row: #N + Title + Quick Actions */}
+          <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+            <View
+              style={{
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 5.5,
+                backgroundColor: isCurrentViewport
+                  ? theme.colors.accent
+                  : theme.colors.surface2,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 10,
+                  fontWeight: "700",
+                  color: isCurrentViewport
+                    ? theme.colors.accentForeground
+                    : theme.colors.foregroundMuted,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                #{turn.turnIndex}
+              </Text>
+            </View>
+
+            <Text
+              numberOfLines={2}
+              style={{
+                flex: 1,
+                fontSize: 12,
+                fontWeight: "600",
+                lineHeight: 17,
+                color: theme.colors.foreground,
+              }}
+            >
+              {turn.promptTitle}
+            </Text>
+
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={isStarred ? copy.unstarTurn : copy.starTurn}
+                onPress={(ev) => {
+                  ev.stopPropagation?.();
+                  onToggleStar(turn);
+                }}
+                style={{ padding: 4, borderRadius: 5 }}
+              >
+                <Icon
+                  name="Star"
+                  size={13.5}
+                  color={isStarred ? theme.colors.statusWarning : theme.colors.foregroundMuted}
+                />
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={copy.copyPrompt}
+                onPress={(ev) => {
+                  ev.stopPropagation?.();
+                  onCopyPrompt(turn.promptText || turn.promptTitle);
+                }}
+                style={{ padding: 4, borderRadius: 5 }}
+              >
+                <Icon name="Copy" size={12} color={theme.colors.foregroundMuted} />
+              </Pressable>
+            </View>
+          </View>
+
+          {/* Assistant Reply Snippet (Markdown markers stripped for crisp readability) */}
+          {cleanSnippet ? (
+            <Text
+              numberOfLines={2}
+              style={{
+                fontSize: 11,
+                lineHeight: 16,
+                color: theme.colors.foregroundMuted,
+              }}
+            >
+              {cleanSnippet}
+            </Text>
+          ) : null}
+
+          {/* Borderless Tinted Metadata Pills */}
           <View
             style={{
-              paddingHorizontal: 6,
-              paddingVertical: 2,
-              borderRadius: 5,
-              backgroundColor: isCurrentViewport ? theme.colors.accent : theme.colors.surface0,
-              borderWidth: 1,
-              borderColor: isCurrentViewport ? theme.colors.accent : theme.colors.border,
+              flexDirection: "row",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: 6,
+              marginTop: 2,
             }}
           >
-            <Text
-              style={{
-                fontSize: 10,
-                fontWeight: "700",
-                color: isCurrentViewport
-                  ? theme.colors.accentForeground
-                  : theme.colors.foregroundMuted,
-              }}
-            >
-              #{turn.turnIndex}
-            </Text>
-          </View>
+            {turn.timestamp ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                <Icon name="Clock" size={10} color={theme.colors.foregroundMuted} />
+                <Text
+                  style={{
+                    fontSize: 10,
+                    color: theme.colors.foregroundMuted,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {formatShortTimestamp(turn.timestamp)}
+                </Text>
+              </View>
+            ) : null}
 
-          <Text
-            numberOfLines={2}
-            style={{
-              flex: 1,
-              fontSize: 12,
-              fontWeight: "600",
-              lineHeight: 17,
-              color: theme.colors.foreground,
-            }}
-          >
-            {turn.promptTitle}
-          </Text>
-
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={isStarred ? copy.unstarTurn : copy.starTurn}
-              onPress={(ev) => {
-                ev.stopPropagation?.();
-                onToggleStar(turn);
-              }}
-              style={{ padding: 4, borderRadius: 5 }}
-            >
-              <Icon
-                name="Star"
-                size={14}
-                color={isStarred ? theme.colors.statusWarning : theme.colors.foregroundMuted}
-              />
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={copy.copyPrompt}
-              onPress={(ev) => {
-                ev.stopPropagation?.();
-                onCopyPrompt(turn.promptText);
-              }}
-              style={{ padding: 4, borderRadius: 5 }}
-            >
-              <Icon name="Copy" size={12} color={theme.colors.foregroundMuted} />
-            </Pressable>
-          </View>
-        </View>
-
-        {/* Assistant Reply Snippet */}
-        {turn.assistantSnippet ? (
-          <Text
-            numberOfLines={2}
-            style={{
-              fontSize: 11,
-              lineHeight: 16,
-              color: theme.colors.foregroundMuted,
-            }}
-          >
-            {turn.assistantSnippet}
-          </Text>
-        ) : null}
-
-        {/* Metadata Badges Row */}
-        <View
-          style={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            alignItems: "center",
-            gap: 6,
-            marginTop: 2,
-          }}
-        >
-          {turn.timestamp ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-              <Icon name="Clock" size={10} color={theme.colors.foregroundMuted} />
-              <Text style={{ fontSize: 10, color: theme.colors.foregroundMuted }}>
-                {formatShortTimestamp(turn.timestamp)}
-              </Text>
-            </View>
-          ) : null}
-
-          {turn.toolCallCount > 0 ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 3,
-                paddingHorizontal: 5,
-                paddingVertical: 1,
-                borderRadius: 4,
-                backgroundColor: theme.colors.surface0,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-              }}
-            >
-              <Icon name="Wrench" size={10} color={theme.colors.foregroundMuted} />
-              <Text style={{ fontSize: 10, color: theme.colors.foregroundMuted }}>
-                {copy.toolCallsCount(turn.toolCallCount)}
-              </Text>
-            </View>
-          ) : null}
-
-          {turn.hasError ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 3,
-                paddingHorizontal: 5,
-                paddingVertical: 1,
-                borderRadius: 4,
-                borderWidth: 1,
-                borderColor: theme.colors.statusDanger,
-              }}
-            >
-              <Icon name="AlertCircle" size={10} color={theme.colors.statusDanger} />
-              <Text
-                style={{
-                  fontSize: 10,
-                  fontWeight: "600",
-                  color: theme.colors.statusDanger,
-                }}
-              >
-                {copy.errorBadge}
-              </Text>
-            </View>
-          ) : null}
-
-          {turn.isRunning ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 3,
-                paddingHorizontal: 5,
-                paddingVertical: 1,
-                borderRadius: 4,
-                borderWidth: 1,
-                borderColor: theme.colors.statusSuccess,
-              }}
-            >
+            {turn.toolCallCount > 0 ? (
               <View
                 style={{
-                  width: 5,
-                  height: 5,
-                  borderRadius: 3,
-                  backgroundColor: theme.colors.statusSuccess,
-                }}
-              />
-              <Text
-                style={{
-                  fontSize: 10,
-                  fontWeight: "600",
-                  color: theme.colors.statusSuccess,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 6,
+                  paddingVertical: 1.5,
+                  borderRadius: 5,
+                  backgroundColor: theme.colors.surface2,
                 }}
               >
-                {copy.runningBadge}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-      </Pressable>
+                <Icon name="Wrench" size={9.5} color={theme.colors.foregroundMuted} />
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: "500",
+                    color: theme.colors.foregroundMuted,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {copy.toolCallsCount(turn.toolCallCount)}
+                </Text>
+              </View>
+            ) : null}
+
+            {turn.hasError ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 6,
+                  paddingVertical: 1.5,
+                  borderRadius: 5,
+                  backgroundColor: dark
+                    ? "rgba(248, 113, 113, 0.14)"
+                    : "rgba(220, 38, 38, 0.10)",
+                }}
+              >
+                <Icon name="AlertCircle" size={9.5} color={theme.colors.statusDanger} />
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: "600",
+                    color: theme.colors.statusDanger,
+                  }}
+                >
+                  {copy.errorBadge}
+                </Text>
+              </View>
+            ) : null}
+
+            {turn.isRunning ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3.5,
+                  paddingHorizontal: 6,
+                  paddingVertical: 1.5,
+                  borderRadius: 5,
+                  backgroundColor: dark
+                    ? "rgba(52, 211, 153, 0.14)"
+                    : "rgba(14, 159, 110, 0.10)",
+                }}
+              >
+                <View
+                  style={{
+                    width: 5,
+                    height: 5,
+                    borderRadius: 3,
+                    backgroundColor: theme.colors.statusSuccess,
+                  }}
+                />
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: "600",
+                    color: theme.colors.statusSuccess,
+                  }}
+                >
+                  {copy.runningBadge}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </Pressable>
+      </View>
     </View>
   );
 });
@@ -839,11 +941,15 @@ function OutlineTabView({
   hasOlderHistoryRef.current = hasOlderHistory;
 
   useEffect(() => {
-    const hints = allTurns.map((t) => ({
-      turnIndex: t.turnIndex,
-      matchKey: t.promptText.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 72),
-      ...(t.timestamp ? { timestamp: t.timestamp } : {}),
-    }));
+    const hints = allTurns.map((t) => {
+      const cleaned = t.promptText.replace(/\s+/g, " ").trim();
+      return {
+        turnIndex: t.turnIndex,
+        matchKey: cleaned.toLowerCase().slice(0, 72),
+        ...(cleaned ? { promptPreview: cleaned.slice(0, 120) } : {}),
+        ...(t.timestamp ? { timestamp: t.timestamp } : {}),
+      };
+    });
     store.setOutlineSnapshot(agentId, allTurns.length, hasOlderHistory, hints);
   }, [agentId, allTurns, hasOlderHistory, store]);
 
@@ -934,7 +1040,13 @@ function OutlineTabView({
         hasOlder: hasOlderHistoryRef.current,
         promptText: turn.promptText,
         turnTimestamp: turn.timestamp,
+        outlineSnapshot: store.getOutlineSnapshot(),
         accentColor: theme.colors.accent,
+        onSeekResult: (seekResult) => {
+          if (seekResult === "not_found") {
+            toast.show(copy.toastScrollNotFound, { variant: "warning", durationMs: 2600 });
+          }
+        },
       });
       if (result === "unsupported") {
         toast.show(copy.toastWebOnlyScroll, { variant: "info", durationMs: 2200 });
@@ -942,7 +1054,7 @@ function OutlineTabView({
         toast.show(copy.toastScrollNotFound, { variant: "warning", durationMs: 2600 });
       }
     },
-    [copy, theme.colors.accent, toast],
+    [copy, store, theme.colors.accent, toast],
   );
 
   const handleCopyPrompt = useCallback(
@@ -1166,19 +1278,34 @@ function OutlineTabView({
               </Text>
             </View>
           ) : (
-            filteredTurns.map((turn) => (
-              <OutlineTurnRow
-                key={turn.anchorKey}
-                turn={turn}
-                isCurrentViewport={visibleTurnIndex === turn.turnIndex}
-                isStarred={bookmarkByAnchorKey.has(turn.anchorKey)}
-                theme={theme}
-                copy={copy}
-                onJump={handleJumpToTurn}
-                onToggleStar={handleToggleStar}
-                onCopyPrompt={handleCopyPrompt}
+            <View style={{ position: "relative", paddingLeft: 18, gap: 8.5 }}>
+              {/* Vertical hairline timeline rail */}
+              <View
+                pointerEvents="none"
+                style={{
+                  position: "absolute",
+                  left: 7.5,
+                  top: 16,
+                  bottom: 18,
+                  width: 1.5,
+                  backgroundColor: theme.colors.border,
+                  borderRadius: 1,
+                }}
               />
-            ))
+              {filteredTurns.map((turn) => (
+                <OutlineTurnRow
+                  key={turn.anchorKey}
+                  turn={turn}
+                  isCurrentViewport={visibleTurnIndex === turn.turnIndex}
+                  isStarred={bookmarkByAnchorKey.has(turn.anchorKey)}
+                  theme={theme}
+                  copy={copy}
+                  onJump={handleJumpToTurn}
+                  onToggleStar={handleToggleStar}
+                  onCopyPrompt={handleCopyPrompt}
+                />
+              ))}
+            </View>
           )}
         </ScrollView>
       )}
@@ -1664,6 +1791,17 @@ function BookmarksTabView({
     });
   }, [bookmarks, searchQuery, selectedTag]);
 
+  const [visibleCount, setVisibleCount] = useState(BOOKMARKS_PAGE_SIZE);
+  useEffect(() => {
+    setVisibleCount(BOOKMARKS_PAGE_SIZE);
+  }, [effectiveScope, searchQuery, selectedTag, currentAgentId]);
+
+  const visibleBookmarks = useMemo(
+    () => filteredBookmarks.slice(0, visibleCount),
+    [filteredBookmarks, visibleCount],
+  );
+  const remainingBookmarksCount = Math.max(0, filteredBookmarks.length - visibleBookmarks.length);
+
   const handleToggleEdit = useCallback((bmId: string) => {
     setEditingId((prev) => (prev === bmId ? null : bmId));
   }, []);
@@ -1686,23 +1824,32 @@ function BookmarksTabView({
       if (!targetAgentId) return;
       if (targetAgentId === currentAgentId && (bm.promptText.trim().length > 0 || bm.turnIndex > 0)) {
         const outlineMeta = store.getOutlineMeta(targetAgentId);
+        const outlineSnapshot = store.getOutlineSnapshot();
+        const shouldWarnOnMiss =
+          !navigation?.openAgent || store.getLastActiveAgentId() === targetAgentId;
         const res = scrollToTurnInChat({
           turnIndex: bm.turnIndex,
           totalTurns: outlineMeta.totalTurns,
           hasOlder: outlineMeta.hasOlder,
           promptText: bm.promptText,
           turnTimestamp: bm.turnTimestamp,
+          outlineSnapshot:
+            outlineSnapshot && outlineSnapshot.totalTurns === outlineMeta.totalTurns
+              ? outlineSnapshot
+              : null,
           accentColor: theme.colors.accent,
+          onSeekResult: (seekResult) => {
+            if (seekResult === "not_found" && shouldWarnOnMiss) {
+              toast.show(copy.toastScrollNotFound, { variant: "warning", durationMs: 2600 });
+            }
+          },
         });
-        if (res === "scrolled") return;
+        if (res === "scrolled" || res === "seeking") return;
         if (res === "unsupported") {
           toast.show(copy.toastWebOnlyScroll, { variant: "info", durationMs: 2200 });
           return;
         }
-        if (
-          res === "not_found" &&
-          (!navigation?.openAgent || store.getLastActiveAgentId() === targetAgentId)
-        ) {
+        if (res === "not_found" && shouldWarnOnMiss) {
           toast.show(copy.toastScrollNotFound, { variant: "warning", durationMs: 2600 });
           return;
         }
@@ -1934,22 +2081,50 @@ function BookmarksTabView({
               </Text>
             </View>
           ) : (
-            filteredBookmarks.map((bm) => (
-              <BookmarkRow
-                key={bm.id}
-                bm={bm}
-                isEditing={editingId === bm.id}
-                canJump={Boolean(hasOpenAgent && getJumpablePaseoAgentId(bm))}
-                theme={theme}
-                copy={copy}
-                onJump={handleJump}
-                onCopy={handleCopy}
-                onToggleEdit={handleToggleEdit}
-                onCancelEdit={handleCancelEdit}
-                onCommitEdit={handleCommitEdit}
-                onDelete={handleDelete}
-              />
-            ))
+            <>
+              {visibleBookmarks.map((bm) => (
+                <BookmarkRow
+                  key={bm.id}
+                  bm={bm}
+                  isEditing={editingId === bm.id}
+                  canJump={Boolean(hasOpenAgent && getJumpablePaseoAgentId(bm))}
+                  theme={theme}
+                  copy={copy}
+                  onJump={handleJump}
+                  onCopy={handleCopy}
+                  onToggleEdit={handleToggleEdit}
+                  onCancelEdit={handleCancelEdit}
+                  onCommitEdit={handleCommitEdit}
+                  onDelete={handleDelete}
+                />
+              ))}
+              {remainingBookmarksCount > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setVisibleCount((c) => c + BOOKMARKS_PAGE_SIZE)}
+                  style={{
+                    paddingVertical: 8,
+                    paddingHorizontal: 12,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface1,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: "600",
+                      color: theme.colors.accent,
+                    }}
+                  >
+                    {copy.showMoreBookmarks(remainingBookmarksCount)}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
           )}
         </ScrollView>
       )}
@@ -1995,7 +2170,10 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
       useWorkspace(workspaceId, (ws) => ws.title || ws.name) ?? "Workspace";
 
     const workspaceAgents = useAgents({
-      where: (a) => a.workspaceId === workspaceId && !a.background,
+      where: (a) => {
+        const archivedAt = (a as typeof a & { archivedAt?: string | null }).archivedAt;
+        return a.workspaceId === workspaceId && !a.background && !archivedAt;
+      },
       orderBy: ["lastActivityAt", "desc"],
     });
 
@@ -2008,6 +2186,22 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
     }, [preferredTab]);
 
     const storeActiveAgentId = store.getActiveAgentForWorkspace(workspaceId);
+    const prevStoreActiveAgentIdRef = useRef<string | null>(storeActiveAgentId);
+
+    // Clear manual picker override whenever switching workspaces or switching active agent tabs.
+    useEffect(() => {
+      setManualAgentId(null);
+      prevStoreActiveAgentIdRef.current = store.getActiveAgentForWorkspace(workspaceId);
+    }, [workspaceId]);
+
+    useEffect(() => {
+      const prev = prevStoreActiveAgentIdRef.current;
+      prevStoreActiveAgentIdRef.current = storeActiveAgentId;
+      if (storeActiveAgentId && storeActiveAgentId !== prev && storeActiveAgentId !== manualAgentId) {
+        setManualAgentId(null);
+      }
+    }, [storeActiveAgentId, manualAgentId]);
+
     const selectedAgentId = useMemo(() => {
       const ids = new Set(workspaceAgents.map((ref) => ref.id));
       if (manualAgentId && ids.has(manualAgentId)) return manualAgentId;
@@ -2041,98 +2235,32 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
 
     return (
       <View {...WEB_TS_IGNORE_PROPS} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
-        {/* Segmented Tab Bar */}
+        {/* V5 Compact Fluid Spring Segmented Tab Bar */}
         <View
           style={{
-            flexDirection: "row",
-            padding: 8,
-            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 8,
             borderBottomWidth: 1,
             borderBottomColor: theme.colors.border,
             backgroundColor: theme.colors.surface0,
           }}
         >
-          <Pressable
-            accessibilityRole="tab"
-            onPress={() => handleSelectTab("outline")}
-            style={{
-              flex: 1,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 6,
-              paddingVertical: 7,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor:
-                activeTab === "outline" ? theme.colors.accent : theme.colors.border,
-              backgroundColor:
-                activeTab === "outline" ? theme.colors.accent : theme.colors.surface1,
-            }}
-          >
-            <Icon
-              name="ListTree"
-              size={13}
-              color={
-                activeTab === "outline"
-                  ? theme.colors.accentForeground
-                  : theme.colors.foregroundMuted
-              }
-            />
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: "700",
-                color:
-                  activeTab === "outline"
-                    ? theme.colors.accentForeground
-                    : theme.colors.foreground,
-              }}
-            >
-              {copy.tabOutline}
-            </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="tab"
-            onPress={() => handleSelectTab("bookmarks")}
-            style={{
-              flex: 1,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 6,
-              paddingVertical: 7,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor:
-                activeTab === "bookmarks" ? theme.colors.accent : theme.colors.border,
-              backgroundColor:
-                activeTab === "bookmarks" ? theme.colors.accent : theme.colors.surface1,
-            }}
-          >
-            <Icon
-              name="Star"
-              size={13}
-              color={
-                activeTab === "bookmarks"
-                  ? theme.colors.accentForeground
-                  : theme.colors.foregroundMuted
-              }
-            />
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: "700",
-                color:
-                  activeTab === "bookmarks"
-                    ? theme.colors.accentForeground
-                    : theme.colors.foreground,
-              }}
-            >
-              {copy.tabBookmarks}
-            </Text>
-          </Pressable>
+          <FluidSegmentedControl<NavigatorTab>
+            theme={theme}
+            fullWidth
+            size="sm"
+            value={activeTab}
+            onChange={handleSelectTab}
+            options={[
+              { value: "outline", icon: "ListTree", label: copy.tabOutline },
+              {
+                value: "bookmarks",
+                icon: "Star",
+                label:
+                  bookmarksCount > 0 ? `${copy.tabBookmarks} (${bookmarksCount})` : copy.tabBookmarks,
+              },
+            ]}
+          />
         </View>
 
         {/* Agent Switcher Strip (when workspace has multiple agents) */}
@@ -2157,6 +2285,7 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
                 selected={ref.id === selectedAgentId}
                 onSelect={handleSelectAgent}
                 theme={theme}
+                copy={copy}
               />
             ))}
           </View>

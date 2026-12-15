@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   isCompactionDrop,
   type CategoryKey,
@@ -41,6 +41,8 @@ const DIR_LIST_TTL_MS = 20_000;
 const DIRECT_MISS_REFRESH_COOLDOWN_MS = 2_500;
 const FALLBACK_PATH_TTL_MS = 10_000;
 const NEGATIVE_PATH_TTL_MS = 5_000;
+const MAX_ACTIVE_HOGS = 32;
+const KEEP_TOP_HOGS = 14;
 
 const parsedCache = new Map<string, { mtimeMs: number; size: number; parsed: ParsedSessionLog }>();
 
@@ -69,8 +71,15 @@ function isPathOwnedByOtherAgent(candidatePath: string, currentAgentId: string):
   return false;
 }
 
-export function evictClaudeAgentCache(agentId: string): void {
+export function evictClaudeAgentCache(
+  agentId: string,
+  options?: { invalidateParsedFile?: boolean },
+): void {
+  const existing = agentPathCache.get(agentId);
   agentPathCache.delete(agentId);
+  if (options?.invalidateParsedFile && existing?.path) {
+    parsedCache.delete(existing.path);
+  }
 }
 
 export function invalidateClaudePathCaches(): void {
@@ -178,7 +187,7 @@ export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<st
     // 1. Check already-cached file list (even if TTL expired) with a single stat verification
     if (claudeFilesCache) {
       for (const sid of directIds) {
-        const match = claudeFilesCache.files.find((f) => f.path.endsWith(`/${sid}.jsonl`));
+        const match = claudeFilesCache.files.find((f) => basename(f.path) === `${sid}.jsonl`);
         if (match && (await safeStat(match.path))) {
           setBoundedCache(
             agentPathCache,
@@ -265,7 +274,7 @@ export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<st
 
   const findDirectMatch = (list: readonly ClaudeFileEntry[]): ClaudeFileEntry | undefined => {
     for (const sid of directIds) {
-      const match = list.find((f) => f.path.endsWith(`/${sid}.jsonl`));
+      const match = list.find((f) => basename(f.path) === `${sid}.jsonl`);
       if (match) return match;
     }
     return undefined;
@@ -414,6 +423,7 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
   }
 
   const msgUsageOrder: string[] = [];
+  const msgUsageIndexMap = new Map<string, number>();
   const msgUsageMap = new Map<string, ClaudeUsageEntry>();
   const msgStartTsMap = new Map<string, number | null>();
   const msgStreamMsMap = new Map<string, number>();
@@ -425,14 +435,24 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
 
   const rawCat: Record<CategoryKey, number> = emptyRawCategories();
   const toolUseById = new Map<string, { name: string; label: string; ts: number | null }>();
-  let activeHogs: Array<{
+  interface ActiveHogCandidate {
     id: string;
     category: CategoryKey;
     toolName: string | null;
     label: string;
     tokens: number;
     step: number;
-  }> = [];
+  }
+  let activeHogs: ActiveHogCandidate[] = [];
+  const pushActiveHog = (hog: ActiveHogCandidate) => {
+    activeHogs.push(hog);
+    if (activeHogs.length > MAX_ACTIVE_HOGS) {
+      const recent = activeHogs.slice(-2);
+      const older = activeHogs.slice(0, -2);
+      older.sort((a, b) => b.tokens - a.tokens);
+      activeHogs = [...older.slice(0, KEEP_TOP_HOGS), ...recent];
+    }
+  };
 
   let lastRequestStartTs: number | null = null;
   let pendingTool = 0;
@@ -510,7 +530,7 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
         const tok = estimateTokensFromValue(content);
         pendingUser += tok;
         if (tok >= 400) {
-          activeHogs.push({
+          pushActiveHog({
             id: `u-${steps}`,
             category: "user",
             toolName: null,
@@ -533,7 +553,7 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
               if (dt >= 40 && dt <= 120_000) observedToolMs += dt;
             }
             if (tok >= 500) {
-              activeHogs.push({
+              pushActiveHog({
                 id: `tr-${steps}-${tuId.slice(0, 6)}`,
                 category: "tool_io",
                 toolName: meta?.name ?? "tool",
@@ -557,7 +577,8 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
 
       const key = String(msg.id ?? obj.requestId ?? obj.uuid ?? steps);
       const existingEntry = msgUsageMap.get(key);
-      const msgStepNumber = existingEntry ? msgUsageOrder.indexOf(key) + 1 : msgUsageOrder.length + 1;
+      const existingIdx = msgUsageIndexMap.get(key);
+      const msgStepNumber = existingIdx !== undefined ? existingIdx + 1 : msgUsageOrder.length + 1;
 
       let chunkTool = 0;
       let chunkAssistant = 0;
@@ -583,7 +604,7 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
             const tok = estimateTokensFromText(text);
             chunkAssistant += tok;
             if (tok >= 800 && b.type === "text") {
-              activeHogs.push({
+              pushActiveHog({
                 id: `a-${steps}`,
                 category: "assistant",
                 toolName: null,
@@ -636,6 +657,7 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
 
         const hasPromptUsage = inputTok + cacheRead + cacheWrite > 0;
         if (!prev) {
+          msgUsageIndexMap.set(key, msgUsageOrder.length);
           msgUsageOrder.push(key);
           msgUsageMap.set(key, {
             model: msgModel ?? null,

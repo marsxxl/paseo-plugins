@@ -103,7 +103,9 @@ export default function contribute(server: PluginServerContext) {
   let chromeRendererModPromise: Promise<ChromeRendererModule> | null = null;
   let localExportPromise: Promise<LocalExportModule> | null = null;
   let renderer: ChromeRenderer | null = null;
+  let disposingRenderer: ChromeRenderer | null = null;
   let signalHandlersAttached = false;
+  let exitHandlerAttached = false;
   let disposed = false;
 
   const pngCache = new PngLruCache();
@@ -140,16 +142,26 @@ export default function contribute(server: PluginServerContext) {
   };
 
   const onProcessExit = () => {
+    exitHandlerAttached = false;
     renderer?.disposeSync();
+    disposingRenderer?.disposeSync();
+  };
+  const detachExitHandler = () => {
+    if (exitHandlerAttached) {
+      exitHandlerAttached = false;
+      process.off("exit", onProcessExit);
+    }
   };
   const handleTerminationSignal = (signal: NodeJS.Signals) => {
     process.off("SIGTERM", onSigterm);
     process.off("SIGINT", onSigint);
-    process.off("exit", onProcessExit);
     signalHandlersAttached = false;
+    // Keep `onProcessExit` attached until `renderer.dispose()` actually settles so early
+    // process termination still triggers synchronous Chromium cleanup.
     void (renderer ? renderer.dispose() : Promise.resolve())
       .catch(() => undefined)
       .finally(() => {
+        detachExitHandler();
         if (process.listenerCount(signal) === 0) {
           try {
             process.kill(process.pid, signal);
@@ -178,6 +190,9 @@ export default function contribute(server: PluginServerContext) {
         signalHandlersAttached = true;
         process.once("SIGTERM", onSigterm);
         process.once("SIGINT", onSigint);
+      }
+      if (!exitHandlerAttached) {
+        exitHandlerAttached = true;
         process.once("exit", onProcessExit);
       }
     }
@@ -299,16 +314,21 @@ export default function contribute(server: PluginServerContext) {
       signalHandlersAttached = false;
       process.off("SIGTERM", onSigterm);
       process.off("SIGINT", onSigint);
-      process.off("exit", onProcessExit);
     }
     unsubSettings();
     inFlightRenders.clear();
     pngCache.clear();
-    if (renderer) {
-      const activeRenderer = renderer;
-      renderer = null;
-      activeRenderer.setOnIdleShutdown(undefined);
-      await activeRenderer.dispose();
+    try {
+      if (renderer) {
+        const activeRenderer = renderer;
+        renderer = null;
+        disposingRenderer = activeRenderer;
+        activeRenderer.setOnIdleShutdown(undefined);
+        await activeRenderer.dispose();
+      }
+    } finally {
+      disposingRenderer = null;
+      detachExitHandler();
     }
   };
 }

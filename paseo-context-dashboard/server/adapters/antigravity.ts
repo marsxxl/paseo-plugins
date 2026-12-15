@@ -78,8 +78,20 @@ function isPathOwnedByOtherAgent(candidatePath: string, currentAgentId: string):
   return false;
 }
 
-export function evictAntigravityAgentCache(agentId: string): void {
+export function evictAntigravityAgentCache(
+  agentId: string,
+  options?: { invalidateParsedFile?: boolean },
+): void {
+  const existing = agentPathCache.get(agentId);
   agentPathCache.delete(agentId);
+  if (options?.invalidateParsedFile && existing?.path) {
+    const marker = `\0${existing.path}\0`;
+    for (const key of [...parsedCache.keys()]) {
+      if (key.includes(marker)) {
+        parsedCache.delete(key);
+      }
+    }
+  }
 }
 
 export function invalidateAntigravityPathCaches(): void {
@@ -114,8 +126,17 @@ export interface SkillsOverheadEntry {
 const skillsOverheadCache = new Map<string, SkillsOverheadEntry>();
 const skillsOverheadInFlight = new Map<string, Promise<SkillsOverheadEntry>>();
 
-function antigravityBrainRoot(): string {
-  return join(homedir(), ".gemini", "antigravity-cli", "brain");
+function antigravityBrainRoots(): string[] {
+  const roots: string[] = [];
+  const envHome = process.env.ANTIGRAVITY_HOME?.trim();
+  if (envHome) {
+    roots.push(join(envHome, "brain"));
+  }
+  const defaultRoot = join(homedir(), ".gemini", "antigravity-cli", "brain");
+  if (!roots.includes(defaultRoot)) {
+    roots.push(defaultRoot);
+  }
+  return roots;
 }
 
 async function readSkillHead(
@@ -192,9 +213,11 @@ export async function estimateLocalAntigravityConfigTokens(cwd: string): Promise
     const items: LocalConfigItem[] = [];
     const seenFiles = new Set<string>();
 
+    const envHome = process.env.ANTIGRAVITY_HOME?.trim();
     const skillDirs: Array<{ dir: string; scope: string }> = [
       { dir: join(homedir(), ".gemini", "config", "skills"), scope: "用户技能" },
       { dir: join(homedir(), ".agents", "skills"), scope: "Agent 技能" },
+      ...(envHome ? [{ dir: join(envHome, "builtin", "skills"), scope: "内置技能" }] : []),
       { dir: join(homedir(), ".gemini", "antigravity-cli", "builtin", "skills"), scope: "内置技能" },
     ];
     const dirListings = await Promise.all(
@@ -364,11 +387,25 @@ async function listAntigravityTranscripts(force = false): Promise<AntigravityTra
   }
 
   const job = (async (): Promise<AntigravityTranscriptEntry[]> => {
-    const brainRoot = antigravityBrainRoot();
-    let entries: string[] = [];
-    try {
-      entries = await fs.readdir(brainRoot);
-    } catch {
+    const brainRoots = antigravityBrainRoots();
+    const candidates: string[] = [];
+    const seen = new Set<string>();
+    for (const brainRoot of brainRoots) {
+      let entries: string[] = [];
+      try {
+        entries = await fs.readdir(brainRoot);
+      } catch {
+        continue;
+      }
+      for (const id of entries) {
+        const p = join(brainRoot, id, ".system_generated", "logs", "transcript.jsonl");
+        if (seen.has(p)) continue;
+        seen.add(p);
+        candidates.push(p);
+      }
+    }
+
+    if (candidates.length === 0) {
       if (epoch === cacheEpoch) {
         brainListCache = { at: Date.now(), files: [] };
       }
@@ -377,10 +414,9 @@ async function listAntigravityTranscripts(force = false): Promise<AntigravityTra
 
     const out: AntigravityTranscriptEntry[] = [];
     let cursor = 0;
-    const workers = Array.from({ length: Math.min(IO_CONCURRENCY, entries.length) }, async () => {
-      while (cursor < entries.length) {
-        const id = entries[cursor++]!;
-        const p = join(brainRoot, id, ".system_generated", "logs", "transcript.jsonl");
+    const workers = Array.from({ length: Math.min(IO_CONCURRENCY, candidates.length) }, async () => {
+      while (cursor < candidates.length) {
+        const p = candidates[cursor++]!;
         const st = await safeStat(p);
         if (st) out.push({ path: p, mtimeMs: st.mtimeMs });
       }
@@ -434,7 +470,7 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
     }
   }
 
-  const brainRoot = antigravityBrainRoot();
+  const brainRoots = antigravityBrainRoots();
 
   const directIds = [hint.sessionId, hint.nativeHandle].filter(
     (v): v is string => typeof v === "string" && v.trim().length > 0,
@@ -443,17 +479,19 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
     Boolean(hint.sessionId?.trim()) || looksLikeSessionUuid(hint.nativeHandle);
 
   for (const convId of directIds) {
-    const direct = join(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
-    if (await safeStat(direct)) {
-      if (epoch === cacheEpoch) {
-        setBoundedCache(
-          agentPathCache,
-          hint.agentId,
-          { path: direct, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-          256,
-        );
+    for (const brainRoot of brainRoots) {
+      const direct = join(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
+      if (await safeStat(direct)) {
+        if (epoch === cacheEpoch) {
+          setBoundedCache(
+            agentPathCache,
+            hint.agentId,
+            { path: direct, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
+            256,
+          );
+        }
+        return direct;
       }
-      return direct;
     }
   }
 

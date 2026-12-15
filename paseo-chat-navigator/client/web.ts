@@ -33,9 +33,14 @@ type WebEventListenerOptions = boolean | { capture?: boolean; passive?: boolean 
 
 interface WebNode {
   nodeType?: number;
+  nodeValue?: string | null;
   id?: string;
+  tagName?: string;
   parentElement?: WebElement | null;
+  childNodes?: ArrayLike<WebNode>;
   attributes?: ArrayLike<WebAttr>;
+  classList?: { contains(token: string): boolean };
+  getAttribute?(name: string): string | null;
   closest?(selector: string): WebElement | null;
 }
 
@@ -62,6 +67,7 @@ interface WebElement extends WebNode {
   getBoundingClientRect(): WebRect;
   scrollTo?(options: { top: number; behavior?: "smooth" | "auto" }): void;
   scrollIntoView?(options?: { behavior?: "smooth" | "auto"; block?: "start" | "center" | "nearest" }): void;
+  click?(): void;
   appendChild(child: WebElement): WebElement;
   remove(): void;
   addEventListener(
@@ -78,6 +84,10 @@ interface WebElement extends WebNode {
 
 interface WebEvent {
   target: unknown;
+  key?: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
   preventDefault(): void;
   stopPropagation(): void;
 }
@@ -93,6 +103,7 @@ interface WebComputedStyle {
 interface WebDocument {
   body: WebElement | null;
   head: WebElement | null;
+  documentElement?: WebElement | null;
   createElement(tag: string): WebElement;
   getElementById(id: string): WebElement | null;
   querySelector(selector: string): WebElement | null;
@@ -137,8 +148,19 @@ interface WebMutationRecord {
 interface WebMutationObserver {
   observe(
     target: WebElement,
-    options: { childList?: boolean; subtree?: boolean; attributes?: boolean },
+    options: {
+      childList?: boolean;
+      subtree?: boolean;
+      attributes?: boolean;
+      attributeFilter?: readonly string[];
+    },
   ): void;
+  disconnect(): void;
+}
+
+interface WebResizeObserver {
+  observe(target: WebElement): void;
+  unobserve?(target: WebElement): void;
   disconnect(): void;
 }
 
@@ -146,6 +168,9 @@ declare const document: WebDocument | undefined;
 declare const window: WebWindow | undefined;
 declare const MutationObserver:
   | (new (callback: (records: readonly WebMutationRecord[]) => void) => WebMutationObserver)
+  | undefined;
+declare const ResizeObserver:
+  | (new (callback: () => void) => WebResizeObserver)
   | undefined;
 
 const WEB_BRIDGE_SINGLETON_KEY = Symbol.for("paseo.chat-navigator.web");
@@ -155,6 +180,8 @@ const FALLBACK_TOAST_ID = "pcn-fallback-toast";
 const CHAT_SCROLL_SELECTOR = '[data-testid="agent-chat-scroll"]';
 const USER_MSG_SELECTOR = '[data-testid="user-message"]';
 const DECK_SELECTOR = '[data-testid^="workspace-deck-entry-"]';
+const EXCLUDED_CHAT_SCROLL_ANCESTOR_SELECTOR =
+  '[data-testid="provider-subagent-panel"], [data-ptb-chat-embed="1"], [data-ptb-root]';
 const MUTATION_THROTTLE_MS = 300;
 const CAPTURE_PASSIVE_OPTS: WebEventListenerOptions = { capture: true, passive: true };
 const PASSIVE_OPTS: WebEventListenerOptions = { passive: true };
@@ -174,6 +201,13 @@ const BLOCKING_OVERLAY_SELECTOR = [
   '[data-testid="composer-autocomplete-popover"]',
   '[data-testid="context-window-details"]',
   '[data-testid="turn-metrics-details"]',
+  '[data-testid="agent-heartbeats-panel"]',
+  '[data-testid="background-work-panel"]',
+  '[data-testid="subagents-track-header-panel"]',
+  '[data-testid="agent-task-list-header-panel"]',
+  '[data-testid="workspace-hover-card"]',
+  '[data-testid="chat-outline-preview"]',
+  '[data-popover="true"]',
   "#pfd-context-menu",
   "#pfd-selection-toolbar",
   "#pfd-translate-popover",
@@ -219,6 +253,7 @@ export interface StickyBarThemeColors {
 export interface OutlineTurnMatchHint {
   readonly turnIndex: number;
   readonly matchKey: string;
+  readonly promptPreview?: string;
   readonly timestamp?: string;
 }
 
@@ -273,21 +308,53 @@ function getVisibleRect(el: WebElement, win: WebWindow, minSize = 40): WebRect |
   return rect;
 }
 
+let lastInteractedChatScroll: WebElement | null = null;
+
+function isExcludedChatScroll(el: WebElement): boolean {
+  if (el.closest(EXCLUDED_CHAT_SCROLL_ANCESTOR_SELECTOR)) return true;
+  if (el.parentElement?.closest(CHAT_SCROLL_SELECTOR)) return true;
+  return false;
+}
+
+function isChatScrollVisibleWithRect(
+  el: WebElement,
+  win: WebWindow,
+): WebRect | null {
+  if (el.isConnected === false) return null;
+  if (isExcludedChatScroll(el)) return null;
+  const rect = getVisibleRect(el, win, 40);
+  if (!rect) return null;
+  const deck = el.closest(DECK_SELECTOR);
+  if (deck && !getVisibleRect(deck, win, 40)) return null;
+  return rect;
+}
+
 function findActiveChatScrollWithRect(
   doc: WebDocument,
   win: WebWindow,
+  preferred?: WebElement | null,
 ): { element: WebElement; rect: WebRect } | null {
-  // Prefer a visible agent-chat-scroll inside a visible deck entry, choosing the largest visible viewport
+  // Respect the most recently scrolled/focused visible split-pane chat container when still visible
+  const primaryCandidate = preferred ?? lastInteractedChatScroll;
+  if (primaryCandidate) {
+    const rect = isChatScrollVisibleWithRect(primaryCandidate, win);
+    if (rect) {
+      return { element: primaryCandidate, rect };
+    }
+    if (primaryCandidate === lastInteractedChatScroll) {
+      lastInteractedChatScroll = null;
+    }
+  }
+
+  // Fallback: prefer a visible agent-chat-scroll inside a visible deck entry, choosing the largest visible viewport
   const candidates = Array.from(doc.querySelectorAll(CHAT_SCROLL_SELECTOR));
   let best: WebElement | null = null;
   let bestRect: WebRect | null = null;
   let bestArea = 0;
 
   for (const el of candidates) {
-    const rect = getVisibleRect(el, win, 40);
+    const rect = isChatScrollVisibleWithRect(el, win);
     if (!rect) continue;
-    const deck = el.closest(DECK_SELECTOR);
-    if (deck && !getVisibleRect(deck, win, 40)) continue;
     const area = rect.width * rect.height;
     if (area > bestArea) {
       bestArea = area;
@@ -298,8 +365,12 @@ function findActiveChatScrollWithRect(
   return best && bestRect ? { element: best, rect: bestRect } : null;
 }
 
-function findActiveChatScroll(doc: WebDocument, win: WebWindow): WebElement | null {
-  return findActiveChatScrollWithRect(doc, win)?.element ?? null;
+function findActiveChatScroll(
+  doc: WebDocument,
+  win: WebWindow,
+  preferred?: WebElement | null,
+): WebElement | null {
+  return findActiveChatScrollWithRect(doc, win, preferred)?.element ?? null;
 }
 
 function normalizeMatchKey(text: string): string {
@@ -315,6 +386,54 @@ function hasBlockingOverlayOpen(doc: WebDocument, win: WebWindow): boolean {
     }
   }
   return false;
+}
+
+const MATH_EXTRACT_CHECK_SELECTOR =
+  '.katex-mathml, math, annotation, annotation-xml, [role="math"][data-math-source]';
+
+const SKIPPED_TEXT_TAGS = new Set(["math", "annotation", "annotation-xml", "style", "script"]);
+
+function hasKatexMathMlClass(node: WebNode): boolean {
+  if (node.classList?.contains?.("katex-mathml")) return true;
+  const cls = node.getAttribute?.("class");
+  return typeof cls === "string" && /\bkatex-mathml\b/.test(cls);
+}
+
+/**
+ * KaTeX-aware text extractor for `[data-testid="user-message"]` elements.
+ * Skips hidden MathML (`.katex-mathml`, `<math>`, `<annotation>`, `<annotation-xml>`)
+ * and prefers `[role="math"][data-math-source]` when present so formulas never duplicate
+ * or garble sticky prompt text and TOC matching.
+ */
+function extractReadableElementText(root: WebElement): string {
+  if (!root.querySelector?.(MATH_EXTRACT_CHECK_SELECTOR)) {
+    return root.textContent ?? "";
+  }
+  const parts: string[] = [];
+  const walk = (node: WebNode) => {
+    if (node.nodeType === 3) {
+      if (node.nodeValue) parts.push(node.nodeValue);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName ? node.tagName.toLowerCase() : "";
+    if (SKIPPED_TEXT_TAGS.has(tag)) return;
+    if (hasKatexMathMlClass(node)) return;
+    if (node.getAttribute?.("role") === "math") {
+      const source = node.getAttribute("data-math-source");
+      if (source && source.trim().length > 0) {
+        parts.push(source);
+        return;
+      }
+    }
+    const children = node.childNodes;
+    if (!children) return;
+    for (let i = 0; i < children.length; i += 1) {
+      walk(children[i]);
+    }
+  };
+  walk(root);
+  return parts.join("");
 }
 
 function cleanUserPromptText(raw: string): string {
@@ -416,7 +535,7 @@ function isInsideStreamingProse(node: WebNode | null | undefined): boolean {
   if (!node) return false;
   const el: WebNode | null = node.nodeType === 1 ? node : (node.parentElement ?? null);
   return Boolean(
-    el?.closest?.('.enrm-text, [data-bcblock], [data-testid="assistant-message"], [data-testid="turn-working-indicator"]'),
+    el?.closest?.('.enrm-text, [data-bcblock], [data-testid="assistant-message"], [data-testid="turn-working-indicator"], [data-testid="turn-summary"]'),
   );
 }
 
@@ -816,23 +935,38 @@ function matchMountedMessageToOutlineTurn(
   return null;
 }
 
-export function scrollToTurnInChat(options: {
-  turnIndex: number;
-  totalTurns: number;
-  hasOlder?: boolean;
-  promptText?: string;
-  turnTimestamp?: string;
-  accentColor?: string;
-}): "scrolled" | "not_found" | "unsupported" {
-  const globals = getWebGlobals();
-  if (!globals) return "unsupported";
-  const { doc, win } = globals;
+let activeVirtualSeekCancel: (() => void) | null = null;
+let latestBridgeOutlineSnapshot: OutlineSnapshotHint | null = null;
 
-  const chatScroll = findActiveChatScroll(doc, win);
-  if (!chatScroll) return "not_found";
+function cancelActiveVirtualSeek(): void {
+  const cancel = activeVirtualSeekCancel;
+  activeVirtualSeekCancel = null;
+  if (cancel) {
+    try {
+      cancel();
+    } catch {
+      // Ignore cleanup errors from detached elements.
+    }
+  }
+}
 
+function isVirtualizedChatScroll(el: WebElement): boolean {
+  const id = (el.id ?? "").toLowerCase();
+  return id.includes("virtualized");
+}
+
+function findMountedTurnElement(
+  chatScroll: WebElement,
+  options: {
+    turnIndex: number;
+    totalTurns: number;
+    hasOlder?: boolean;
+    promptText?: string;
+    turnTimestamp?: string;
+  },
+): WebElement | null {
   const userMessages = Array.from(chatScroll.querySelectorAll(USER_MSG_SELECTOR));
-  if (userMessages.length === 0) return "not_found";
+  if (userMessages.length === 0) return null;
 
   let targetEl: WebElement | null = null;
   const needle = options.promptText ? normalizeMatchKey(options.promptText).slice(0, 72) : "";
@@ -846,7 +980,9 @@ export function scrollToTurnInChat(options: {
     // If multiple turns share text, pick the one closest to the expected offset from tail
     let bestDist = Number.POSITIVE_INFINITY;
     for (let i = 0; i < userMessages.length; i += 1) {
-      const elText = normalizeMatchKey(cleanUserPromptText(userMessages[i].textContent ?? ""));
+      const elText = normalizeMatchKey(
+        cleanUserPromptText(extractReadableElementText(userMessages[i])),
+      );
       if (!elText) continue;
       if (doesPromptMatchElement(needle, elText)) {
         const dist = Math.abs(i - expectedIdx);
@@ -881,6 +1017,7 @@ export function scrollToTurnInChat(options: {
   // Never blindly jump to an unrelated mounted DOM node when mountedCount !== totalTurns or totalTurns <= 0.
   if (
     !targetEl &&
+    !isVirtualizedChatScroll(chatScroll) &&
     options.totalTurns > 0 &&
     !options.hasOlder &&
     userMessages.length === options.totalTurns
@@ -891,9 +1028,392 @@ export function scrollToTurnInChat(options: {
     }
   }
 
-  if (!targetEl) return "not_found";
-  scrollMessageIntoView(doc, chatScroll, targetEl, options.accentColor);
-  return "scrolled";
+  return targetEl;
+}
+
+function findNativeOutlineRail(chatScroll: WebElement): WebElement | null {
+  let scope: WebElement | null = chatScroll.parentElement;
+  let hops = 0;
+  while (scope && hops < 5) {
+    const scrollsInScope = scope.querySelectorAll(CHAT_SCROLL_SELECTOR);
+    if (scrollsInScope.length > 1) break;
+    const found = scope.querySelector('[data-testid="chat-outline-rail"]');
+    if (found) {
+      return found;
+    }
+    scope = scope.parentElement;
+    hops += 1;
+  }
+  return null;
+}
+
+/**
+ * Attempts to click Paseo v0.21.2+'s native `chat-outline-rail` tick inside the same pane:
+ * - Normal mode (<= 24 prompts): exact `[data-testid^="chat-outline-tick-"]` tick.
+ * - Long-chat capped mode (> 24 prompts): `[data-testid^="chat-outline-range-tick-"]` bucket
+ *   (and matching `[data-testid^="chat-outline-list-row-"]` if the outline popover is open).
+ * Automatically aligns local loaded-window indices with full-chat counts when `hasOlder` is true.
+ */
+function tryTriggerNativeOutlineTick(
+  chatScroll: WebElement,
+  turnIndex: number,
+  totalTurns: number,
+  needle: string,
+): boolean {
+  if (turnIndex < 1 || totalTurns < 1) return false;
+  const rail = findNativeOutlineRail(chatScroll);
+  if (!rail) return false;
+
+  const resolveAdjustedTurn = (nativeTotal: number): number =>
+    nativeTotal >= totalTurns ? nativeTotal - (totalTurns - turnIndex) : turnIndex;
+
+  // 1. Standard <=24-prompt ticks (`aria-label="3 of 12: ..."` or `"Prompt 3 of 12: ..."`)
+  const ticks = Array.from(rail.querySelectorAll('[data-testid^="chat-outline-tick-"]'));
+  if (ticks.length > 0) {
+    let nativeTotal = ticks.length;
+    for (let i = 0; i < ticks.length; i += 1) {
+      const m = (ticks[i].getAttribute("aria-label") ?? "").match(/\b\d+\s+of\s+(\d+)\b/i);
+      if (m) {
+        const parsed = Number(m[1]);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          nativeTotal = parsed;
+          break;
+        }
+      }
+    }
+    const targetTurn = resolveAdjustedTurn(nativeTotal);
+    const exactPrefix = `${targetTurn} of ${nativeTotal}:`;
+    let candidate: WebElement | null = null;
+    for (let i = 0; i < ticks.length; i += 1) {
+      const label = (ticks[i].getAttribute("aria-label") ?? "").trim();
+      if (label.startsWith(exactPrefix) || label.startsWith(`Prompt ${exactPrefix}`)) {
+        candidate = ticks[i];
+        break;
+      }
+    }
+    if (!candidate && needle.length >= 6) {
+      for (let i = 0; i < ticks.length; i += 1) {
+        const label = normalizeMatchKey(ticks[i].getAttribute("aria-label") ?? "");
+        if (label.includes(needle.slice(0, 32))) {
+          candidate = ticks[i];
+          break;
+        }
+      }
+    }
+    if (candidate && typeof candidate.click === "function") {
+      candidate.click();
+      return true;
+    }
+    return false;
+  }
+
+  // 2. Paseo v0.21.2+ >24-prompt capped range ticks (`aria-label="Prompts 5–8 of 42: ..."`)
+  const rangeTicks = Array.from(rail.querySelectorAll('[data-testid^="chat-outline-range-tick-"]'));
+  if (rangeTicks.length === 0) return false;
+
+  let nativeTotal = 0;
+  const parsedRanges: Array<{ el: WebElement; start: number; end: number; label: string }> = [];
+  for (let i = 0; i < rangeTicks.length; i += 1) {
+    const el = rangeTicks[i];
+    const label = (el.getAttribute("aria-label") ?? "").trim();
+    const rangeMatch = label.match(/Prompts?\s+(\d+)\s*[–-]\s*(\d+)\s+of\s+(\d+)/i);
+    if (rangeMatch) {
+      const start = Number(rangeMatch[1]);
+      const end = Number(rangeMatch[2]);
+      const tot = Number(rangeMatch[3]);
+      if (Number.isFinite(tot) && tot > nativeTotal) nativeTotal = tot;
+      if (Number.isFinite(start) && Number.isFinite(end)) {
+        parsedRanges.push({ el, start, end, label });
+        continue;
+      }
+    }
+    const singleMatch = label.match(/Prompt\s+(\d+)\s+of\s+(\d+)/i);
+    if (singleMatch) {
+      const idx = Number(singleMatch[1]);
+      const tot = Number(singleMatch[2]);
+      if (Number.isFinite(tot) && tot > nativeTotal) nativeTotal = tot;
+      if (Number.isFinite(idx)) {
+        parsedRanges.push({ el, start: idx, end: idx, label });
+      }
+    }
+  }
+
+  const targetTurn = nativeTotal > 0 ? resolveAdjustedTurn(nativeTotal) : turnIndex;
+  let candidate: WebElement | null = null;
+  for (const r of parsedRanges) {
+    if (targetTurn >= r.start && targetTurn <= r.end) {
+      candidate = r.el;
+      break;
+    }
+  }
+  if (!candidate && needle.length >= 6) {
+    for (const r of parsedRanges) {
+      if (normalizeMatchKey(r.label).includes(needle.slice(0, 32))) {
+        candidate = r.el;
+        break;
+      }
+    }
+  }
+  if (candidate && typeof candidate.click === "function") {
+    candidate.click();
+    return true;
+  }
+  return false;
+}
+
+function resolveSeekDirectionFromMounted(
+  chatScroll: WebElement,
+  targetTurnIndex: number,
+  outline: OutlineSnapshotHint | null,
+): -1 | 0 | 1 | null {
+  if (!outline || outline.turns.length === 0) return null;
+  const userMessages = Array.from(chatScroll.querySelectorAll(USER_MSG_SELECTOR));
+  if (userMessages.length === 0) return null;
+
+  let minTurn = Number.POSITIVE_INFINITY;
+  let maxTurn = Number.NEGATIVE_INFINITY;
+  let matchedAny = false;
+  for (let i = 0; i < userMessages.length; i += 1) {
+    const turn = matchMountedMessageToOutlineTurn(
+      extractReadableElementText(userMessages[i]),
+      i,
+      userMessages.length,
+      outline,
+    );
+    if (turn !== null) {
+      matchedAny = true;
+      if (turn < minTurn) minTurn = turn;
+      if (turn > maxTurn) maxTurn = turn;
+    }
+  }
+  if (!matchedAny) return null;
+  if (targetTurnIndex < minTurn) return -1;
+  if (targetTurnIndex > maxTurn) return 1;
+  return 0;
+}
+
+export function scrollToTurnInChat(options: {
+  turnIndex: number;
+  totalTurns: number;
+  hasOlder?: boolean;
+  promptText?: string;
+  turnTimestamp?: string;
+  accentColor?: string;
+  outlineSnapshot?: OutlineSnapshotHint | null;
+  onSeekResult?: (result: "scrolled" | "not_found") => void;
+}): "scrolled" | "seeking" | "not_found" | "unsupported" {
+  const globals = getWebGlobals();
+  if (!globals) return "unsupported";
+  const { doc, win } = globals;
+
+  cancelActiveVirtualSeek();
+
+  const chatScroll = findActiveChatScroll(doc, win);
+  if (!chatScroll) return "not_found";
+
+  const immediateTarget = findMountedTurnElement(chatScroll, options);
+  if (immediateTarget) {
+    scrollMessageIntoView(doc, chatScroll, immediateTarget, options.accentColor);
+    return "scrolled";
+  }
+
+  const maxScroll = Math.max(0, chatScroll.scrollHeight - chatScroll.clientHeight);
+  const mountedCount = chatScroll.querySelectorAll(USER_MSG_SELECTOR).length;
+  const shouldVirtualSeek =
+    maxScroll > 40 &&
+    options.turnIndex >= 1 &&
+    (isVirtualizedChatScroll(chatScroll) ||
+      (options.totalTurns > 0 && mountedCount < options.totalTurns));
+
+  if (!shouldVirtualSeek) {
+    return "not_found";
+  }
+
+  const outline =
+    options.outlineSnapshot ??
+    (latestBridgeOutlineSnapshot &&
+    options.totalTurns > 0 &&
+    latestBridgeOutlineSnapshot.totalTurns === options.totalTurns
+      ? latestBridgeOutlineSnapshot
+      : null);
+
+  const needle = options.promptText ? normalizeMatchKey(options.promptText).slice(0, 72) : "";
+  const nativeTriggered = tryTriggerNativeOutlineTick(
+    chatScroll,
+    options.turnIndex,
+    options.totalTurns,
+    needle,
+  );
+
+  // Bounded binary/proportional virtualized seek (max 14 probes, ~400ms worst-case, zero leaks).
+  const MAX_SEEK_STEPS = 14;
+  let lo = 0;
+  let hi = maxScroll;
+  let step = 0;
+  let cancelled = false;
+  let rafA: number | null = null;
+  let rafB: number | null = null;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastProbeTop = chatScroll.scrollTop;
+  let localSweepDir: -1 | 1 = 1;
+  let localSweepHop = 1;
+  let sweepAnchor = lastProbeTop;
+
+  const scheduleTwoFrames = (fn: () => void) => {
+    if (typeof win.requestAnimationFrame === "function") {
+      rafA = win.requestAnimationFrame(() => {
+        rafA = null;
+        if (cancelled) return;
+        rafB =
+          win.requestAnimationFrame?.(() => {
+            rafB = null;
+            if (cancelled) return;
+            fn();
+          }) ?? null;
+      });
+    } else {
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        if (cancelled) return;
+        fn();
+      }, 34);
+    }
+  };
+
+  const onUserInterrupt = () => {
+    cleanup(false);
+  };
+
+  const cleanup = (notifyNotFound: boolean) => {
+    if (cancelled) return;
+    cancelled = true;
+    if (rafA !== null && typeof win.cancelAnimationFrame === "function") {
+      win.cancelAnimationFrame(rafA);
+      rafA = null;
+    }
+    if (rafB !== null && typeof win.cancelAnimationFrame === "function") {
+      win.cancelAnimationFrame(rafB);
+      rafB = null;
+    }
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    chatScroll.removeEventListener("wheel", onUserInterrupt, true);
+    chatScroll.removeEventListener("pointerdown", onUserInterrupt, true);
+    chatScroll.removeEventListener("touchstart", onUserInterrupt, true);
+    if (activeVirtualSeekCancel === cancelThisSeek) {
+      activeVirtualSeekCancel = null;
+    }
+    if (notifyNotFound) {
+      options.onSeekResult?.("not_found");
+    }
+  };
+
+  const cancelThisSeek = () => cleanup(false);
+  activeVirtualSeekCancel = cancelThisSeek;
+  chatScroll.addEventListener("wheel", onUserInterrupt, CAPTURE_PASSIVE_OPTS);
+  chatScroll.addEventListener("pointerdown", onUserInterrupt, CAPTURE_PASSIVE_OPTS);
+  chatScroll.addEventListener("touchstart", onUserInterrupt, CAPTURE_PASSIVE_OPTS);
+
+  const jumpScrollTop = (nextTop: number) => {
+    const currentMax = Math.max(0, chatScroll.scrollHeight - chatScroll.clientHeight);
+    if (currentMax > hi) {
+      hi = currentMax;
+    }
+    const clamped = Math.max(0, Math.min(currentMax, Math.round(nextTop)));
+    lastProbeTop = clamped;
+    if (typeof chatScroll.scrollTo === "function") {
+      chatScroll.scrollTo({ top: clamped, behavior: "auto" });
+    } else {
+      chatScroll.scrollTop = clamped;
+    }
+  };
+
+  const runProbeStep = () => {
+    if (cancelled) return;
+    if (chatScroll.isConnected === false) {
+      cleanup(true);
+      return;
+    }
+
+    const found = findMountedTurnElement(chatScroll, options);
+    if (found) {
+      cleanup(false);
+      scrollMessageIntoView(doc, chatScroll, found, options.accentColor);
+      options.onSeekResult?.("scrolled");
+      return;
+    }
+
+    step += 1;
+    if (step > MAX_SEEK_STEPS) {
+      cleanup(true);
+      return;
+    }
+
+    const currentMax = Math.max(0, chatScroll.scrollHeight - chatScroll.clientHeight);
+    const viewportStep = Math.max(240, Math.round(chatScroll.clientHeight * 0.72));
+
+    if (step === 1 && !nativeTriggered) {
+      // Initial proportional jump based on 1-based turnIndex / totalTurns.
+      const ratio =
+        options.totalTurns > 1
+          ? Math.max(0, Math.min(1, (options.turnIndex - 1) / (options.totalTurns - 1)))
+          : 0;
+      const estTop = options.turnIndex <= 1 ? 0 : Math.round(currentMax * ratio);
+      sweepAnchor = estTop;
+      jumpScrollTop(estTop);
+      scheduleTwoFrames(runProbeStep);
+      return;
+    }
+
+    const dir = resolveSeekDirectionFromMounted(chatScroll, options.turnIndex, outline);
+    if (dir === -1) {
+      hi = Math.max(0, Math.min(hi, lastProbeTop));
+      const nextTop =
+        hi - lo <= viewportStep ? Math.max(0, lastProbeTop - viewportStep) : (lo + hi) / 2;
+      if (Math.abs(nextTop - lastProbeTop) < 8 && lastProbeTop <= 2) {
+        cleanup(true);
+        return;
+      }
+      sweepAnchor = nextTop;
+      jumpScrollTop(nextTop);
+    } else if (dir === 1) {
+      lo = Math.min(currentMax, Math.max(lo, lastProbeTop));
+      const nextTop =
+        hi - lo <= viewportStep
+          ? Math.min(currentMax, lastProbeTop + viewportStep)
+          : (lo + hi) / 2;
+      if (Math.abs(nextTop - lastProbeTop) < 8 && lastProbeTop >= currentMax - 2) {
+        cleanup(true);
+        return;
+      }
+      sweepAnchor = nextTop;
+      jumpScrollTop(nextTop);
+    } else {
+      // Either target is straddling the mounted window or outline is unavailable:
+      // expand alternating +/- hops around the anchor to mount adjacent virtualized items.
+      const offset = localSweepDir * localSweepHop * viewportStep;
+      const nextTop = Math.max(0, Math.min(currentMax, sweepAnchor + offset));
+      if (localSweepDir === 1) {
+        localSweepDir = -1;
+      } else {
+        localSweepDir = 1;
+        localSweepHop += 1;
+      }
+      jumpScrollTop(nextTop);
+    }
+
+    scheduleTwoFrames(runProbeStep);
+  };
+
+  if (nativeTriggered) {
+    scheduleTwoFrames(runProbeStep);
+  } else {
+    runProbeStep();
+  }
+
+  return "seeking";
 }
 
 export function scrollChatToBoundary(
@@ -901,6 +1421,7 @@ export function scrollChatToBoundary(
 ): "scrolled" | "not_found" | "unsupported" {
   const globals = getWebGlobals();
   if (!globals) return "unsupported";
+  cancelActiveVirtualSeek();
   const { doc, win } = globals;
   const chatScroll = findActiveChatScroll(doc, win);
   if (!chatScroll) return "not_found";
@@ -916,22 +1437,81 @@ export function scrollChatToBoundary(
 
 function parseRgbLuminance(colorStr: string | undefined): number | null {
   if (!colorStr) return null;
-  const rgb = colorStr.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  const raw = colorStr.trim().toLowerCase();
+  if (!raw || raw === "transparent" || raw === "none") return null;
+  const rgb = raw.match(
+    /rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)/i,
+  );
   if (rgb) {
-    const r = Number(rgb[1]) / 255;
-    const g = Number(rgb[2]) / 255;
-    const b = Number(rgb[3]) / 255;
+    if (rgb[4] !== undefined) {
+      const alpha = rgb[4].endsWith("%")
+        ? Number.parseFloat(rgb[4]) / 100
+        : Number.parseFloat(rgb[4]);
+      if (!Number.isFinite(alpha) || alpha <= 0.01) {
+        return null;
+      }
+    }
+    const r = Number.parseFloat(rgb[1]) / 255;
+    const g = Number.parseFloat(rgb[2]) / 255;
+    const b = Number.parseFloat(rgb[3]) / 255;
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
-  const hex = colorStr.trim().match(/^#([0-9a-f]{6})$/i);
+  const hex = raw.match(/^#([0-9a-f]{6}|[0-9a-f]{8})$/i);
   if (hex) {
-    const val = Number.parseInt(hex[1], 16);
+    if (hex[1].length === 8) {
+      const alpha = Number.parseInt(hex[1].slice(6, 8), 16) / 255;
+      if (!Number.isFinite(alpha) || alpha <= 0.01) return null;
+    }
+    const val = Number.parseInt(hex[1].slice(0, 6), 16);
     const r = ((val >> 16) & 255) / 255;
     const g = ((val >> 8) & 255) / 255;
     const b = (val & 255) / 255;
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
   return null;
+}
+
+function detectDomDarkTheme(
+  doc: WebDocument,
+  win: WebWindow,
+  chatScroll: WebElement | null,
+): boolean {
+  let cur: WebElement | null = chatScroll;
+  let depth = 0;
+  while (cur && depth < 8) {
+    const lum = parseRgbLuminance(win.getComputedStyle?.(cur)?.backgroundColor);
+    if (lum !== null) return lum < 0.45;
+    cur = cur.parentElement;
+    depth += 1;
+  }
+  const bodyLum = doc.body
+    ? parseRgbLuminance(win.getComputedStyle?.(doc.body)?.backgroundColor)
+    : null;
+  if (bodyLum !== null) return bodyLum < 0.45;
+  const rootEl = doc.documentElement ?? null;
+  const rootLum = rootEl
+    ? parseRgbLuminance(win.getComputedStyle?.(rootEl)?.backgroundColor)
+    : null;
+  if (rootLum !== null) return rootLum < 0.45;
+
+  const inspectDarkMarkers = (el: WebElement | null): boolean | null => {
+    if (!el) return null;
+    const cls = el.getAttribute?.("class") ?? "";
+    if (
+      /\b(?:dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkNikus|darkPureBlack|pluginDark|theme-dark)\b/i.test(
+        cls,
+      )
+    ) {
+      return true;
+    }
+    if (/\b(?:light|theme-light)\b/i.test(cls)) return false;
+    const dataTheme = (el.getAttribute?.("data-theme") ?? "").toLowerCase();
+    if (dataTheme.includes("dark")) return true;
+    if (dataTheme.includes("light")) return false;
+    return null;
+  };
+  return inspectDarkMarkers(rootEl) ?? inspectDarkMarkers(doc.body) ?? false;
 }
 
 export function installChatNavigatorWebBridge(
@@ -965,6 +1545,10 @@ export function installChatNavigatorWebBridge(
   let initTimer: ReturnType<typeof setTimeout> | null = null;
   let listenersAttached = false;
   let observer: WebMutationObserver | null = null;
+  let deckAttrObserver: WebMutationObserver | null = null;
+  let observedDeckElements = new Set<WebElement>();
+  let resizeObserver: WebResizeObserver | null = null;
+  let observedResizeTarget: WebElement | null = null;
   let rafId: number | null = null;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let mutationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -972,9 +1556,19 @@ export function installChatNavigatorWebBridge(
   let lastReportedTurn: number | null = null;
 
   let activeChatScroll: WebElement | null = null;
+  let preferredChatScroll: WebElement | null = null;
   let currentDomMessages: WebElement[] = [];
   let currentStickyIdx = -1;
+  let currentStickyTurnNumber: number | null = null;
+  let currentStickyTurnKey: string | null = null;
+  let lastVirtualizedStickyTurn: {
+    chatScroll: WebElement;
+    turnIndex: number;
+    prompt: string;
+  } | null = null;
   let dismissedTurnKey: string | null = null;
+
+  latestBridgeOutlineSnapshot = initialConfig.outlineSnapshot ?? null;
 
   // Strict dirty-check cache so unchanged state never mutates the DOM
   let lastVisible = false;
@@ -1086,12 +1680,8 @@ export function installChatNavigatorWebBridge(
       return;
     }
 
-    // Fallback: inspect computed background luminance from Paseo's DOM
-    const sampleStyle =
-      (chatScroll ? win.getComputedStyle?.(chatScroll) : undefined) ??
-      (doc.body ? win.getComputedStyle?.(doc.body) : undefined);
-    const lum = parseRgbLuminance(sampleStyle?.backgroundColor);
-    const isDark = lum !== null ? lum < 0.45 : true;
+    // Fallback: inspect opaque computed background luminance & root dark-theme markers
+    const isDark = detectDomDarkTheme(doc, win, chatScroll);
     const fallbackThemeKey = isDark ? "fallback:dark" : "fallback:light";
     if (fallbackThemeKey !== lastThemeKey) {
       lastThemeKey = fallbackThemeKey;
@@ -1107,6 +1697,8 @@ export function installChatNavigatorWebBridge(
 
   const hideBar = () => {
     currentStickyIdx = -1;
+    currentStickyTurnNumber = null;
+    currentStickyTurnKey = null;
     if (!lastVisible) return;
     lastVisible = false;
     bar.setAttribute("data-visible", "0");
@@ -1131,15 +1723,88 @@ export function installChatNavigatorWebBridge(
     }
   };
 
+  const disconnectResizeObserver = () => {
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
+    }
+    observedResizeTarget = null;
+  };
+
+  const syncResizeObserver = (target: WebElement | null) => {
+    if (target === observedResizeTarget) return;
+    disconnectResizeObserver();
+    if (!target || disposed || !isBridgeActive() || typeof ResizeObserver !== "function") {
+      return;
+    }
+    resizeObserver = new ResizeObserver(() => {
+      scheduleEvaluate();
+    });
+    resizeObserver.observe(target);
+    observedResizeTarget = target;
+  };
+
+  const disconnectDeckAttrObserver = () => {
+    if (deckAttrObserver) {
+      deckAttrObserver.disconnect();
+      deckAttrObserver = null;
+    }
+    observedDeckElements.clear();
+  };
+
+  const syncDeckAttrObserver = () => {
+    if (disposed || !isBridgeActive() || typeof MutationObserver !== "function") {
+      disconnectDeckAttrObserver();
+      return;
+    }
+    const decks = Array.from(doc.querySelectorAll(DECK_SELECTOR));
+    if (decks.length === 0) {
+      disconnectDeckAttrObserver();
+      return;
+    }
+    let changed = decks.length !== observedDeckElements.size;
+    if (!changed) {
+      for (let i = 0; i < decks.length; i += 1) {
+        if (!observedDeckElements.has(decks[i])) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed && deckAttrObserver) return;
+
+    disconnectDeckAttrObserver();
+    deckAttrObserver = new MutationObserver(() => {
+      if (disposed || !isBridgeActive()) return;
+      scheduleEvaluate();
+    });
+    for (let i = 0; i < decks.length; i += 1) {
+      const deckEl = decks[i];
+      deckAttrObserver.observe(deckEl, {
+        attributes: true,
+        attributeFilter: ["class", "style", "hidden", "aria-hidden"],
+      });
+      observedDeckElements.add(deckEl);
+    }
+  };
+
   const evaluateStickyBar = () => {
     if (disposed || !isBridgeActive()) {
+      disconnectResizeObserver();
       hideBar();
       return;
     }
 
-    const found = findActiveChatScrollWithRect(doc, win);
+    syncDeckAttrObserver();
+
+    if (preferredChatScroll && !isChatScrollVisibleWithRect(preferredChatScroll, win)) {
+      preferredChatScroll = null;
+    }
+
+    const found = findActiveChatScrollWithRect(doc, win, preferredChatScroll);
     if (!found) {
       activeChatScroll = null;
+      syncResizeObserver(null);
       currentDomMessages = [];
       hideBar();
       if (lastReportedTurn !== null) {
@@ -1150,12 +1815,136 @@ export function installChatNavigatorWebBridge(
     }
 
     const { element: chatScroll, rect: containerRect } = found;
+    if (activeChatScroll !== chatScroll) {
+      lastVirtualizedStickyTurn = null;
+    }
     activeChatScroll = chatScroll;
+    syncResizeObserver(chatScroll);
 
+    const outline = config.outlineSnapshot;
+    const isVirtualized = isVirtualizedChatScroll(chatScroll);
     const userMessages = Array.from(chatScroll.querySelectorAll(USER_MSG_SELECTOR));
     currentDomMessages = userMessages;
 
+    if (chatScroll.scrollTop <= 160) {
+      lastVirtualizedStickyTurn = null;
+    }
+
+    const renderStickyBar = (params: {
+      domIdx: number;
+      turnNumber: number | null;
+      badge: string;
+      promptText: string;
+      turnKey: string;
+      prevDisabled: boolean;
+      nextDisabled: boolean;
+    }) => {
+      if (hasBlockingOverlayOpen(doc, win)) {
+        hideBar();
+        return;
+      }
+      if (dismissedTurnKey && dismissedTurnKey === params.turnKey) {
+        hideBar();
+        return;
+      }
+      if (dismissedTurnKey && dismissedTurnKey !== params.turnKey) {
+        dismissedTurnKey = null;
+      }
+
+      ensureBarMounted();
+      applyThemeAndStrings(chatScroll);
+      currentStickyIdx = params.domIdx;
+      currentStickyTurnNumber = params.turnNumber;
+      currentStickyTurnKey = params.turnKey;
+
+      if (params.badge !== lastBadge) {
+        lastBadge = params.badge;
+        badgeEl.textContent = params.badge;
+      }
+      if (params.promptText !== lastPrompt) {
+        lastPrompt = params.promptText;
+        promptBtn.textContent = params.promptText;
+      }
+      if (params.prevDisabled !== lastPrevDisabled) {
+        lastPrevDisabled = params.prevDisabled;
+        prevBtn.disabled = params.prevDisabled;
+      }
+      if (params.nextDisabled !== lastNextDisabled) {
+        lastNextDisabled = params.nextDisabled;
+        nextBtn.disabled = params.nextDisabled;
+      }
+
+      // Dock flush to the top edge of the chat scroll container so text never pokes above the bar,
+      // while leaving a left gutter whenever Paseo v0.21.2+'s native `chat-outline-rail` is visible.
+      let railInsetPx = 0;
+      const nativeRail = findNativeOutlineRail(chatScroll);
+      if (nativeRail) {
+        const railRect = nativeRail.getBoundingClientRect();
+        if (railRect.width > 0 && railRect.height > 0 && railRect.right > containerRect.left) {
+          const offset = Math.ceil(railRect.right - containerRect.left) + 4;
+          if (offset > 0 && offset <= 64 && containerRect.width - offset >= 220) {
+            railInsetPx = offset;
+          }
+        }
+      }
+      const leftPx = Math.round(containerRect.left + railInsetPx);
+      const topPx = Math.round(containerRect.top);
+      const widthPx = Math.round(containerRect.width - railInsetPx);
+      const rectKey = `${leftPx}|${topPx}|${widthPx}`;
+      if (rectKey !== lastRectKey) {
+        lastRectKey = rectKey;
+        bar.style.left = `${leftPx}px`;
+        bar.style.top = `${topPx}px`;
+        bar.style.width = `${widthPx}px`;
+      }
+
+      if (!lastVisible) {
+        lastVisible = true;
+        bar.setAttribute("data-visible", "1");
+      }
+    };
+
+    const renderVirtualizedFallbackTurn = (turnIdx: number): boolean => {
+      if (!outline || outline.totalTurns <= 0) return false;
+      const hint = outline.turns.find((t) => t.turnIndex === turnIdx);
+      if (!hint) return false;
+      const raw = (hint.promptPreview ?? hint.matchKey ?? "").trim();
+      const isZh = /[\u4e00-\u9fff]/.test(config.strings.openToc);
+      const displayPrompt =
+        raw.length > 90 ? `${raw.slice(0, 89)}…` : raw || (isZh ? "[附件]" : "[Attachment]");
+      const turnKey = `turn:${turnIdx}:${raw.slice(0, 32)}`;
+      lastVirtualizedStickyTurn = { chatScroll, turnIndex: turnIdx, prompt: displayPrompt };
+      if (turnIdx !== lastReportedTurn) {
+        lastReportedTurn = turnIdx;
+        callbacks.onVisibleTurnChange?.(turnIdx);
+      }
+      if (!config.stickyPromptEnabled || containerRect.width < 280) {
+        hideBar();
+        return true;
+      }
+      renderStickyBar({
+        domIdx: -1,
+        turnNumber: turnIdx,
+        badge: `#${turnIdx}/${outline.totalTurns}`,
+        promptText: displayPrompt,
+        turnKey,
+        prevDisabled: turnIdx <= 1,
+        nextDisabled: turnIdx >= outline.totalTurns,
+      });
+      return true;
+    };
+
     if (userMessages.length === 0) {
+      // In Paseo v0.21.2 virtualized long turns, user-message can unmount above viewport while scrolling deep inside a reply.
+      if (
+        isVirtualized &&
+        chatScroll.scrollTop > 160 &&
+        lastVirtualizedStickyTurn &&
+        lastVirtualizedStickyTurn.chatScroll === chatScroll &&
+        renderVirtualizedFallbackTurn(lastVirtualizedStickyTurn.turnIndex)
+      ) {
+        return;
+      }
       hideBar();
       if (lastReportedTurn !== null) {
         lastReportedTurn = null;
@@ -1189,30 +1978,12 @@ export function installChatNavigatorWebBridge(
       }
     }
 
-    const outline = config.outlineSnapshot;
     const isVirtualizedOrPartial = Boolean(
-      outline &&
-        outline.totalTurns > 0 &&
-        (userMessages.length !== outline.totalTurns || outline.hasOlder),
+      isVirtualized ||
+        (outline &&
+          outline.totalTurns > 0 &&
+          (userMessages.length !== outline.totalTurns || outline.hasOlder)),
     );
-    const activeTurnNumber: number | null =
-      isVirtualizedOrPartial && outline
-        ? matchMountedMessageToOutlineTurn(
-            userMessages[activeVisibleIdx].textContent ?? "",
-            activeVisibleIdx,
-            userMessages.length,
-            outline,
-          )
-        : activeVisibleIdx + 1;
-    if (activeTurnNumber !== lastReportedTurn) {
-      lastReportedTurn = activeTurnNumber;
-      callbacks.onVisibleTurnChange?.(activeTurnNumber);
-    }
-
-    if (!config.stickyPromptEnabled || containerRect.width < 280) {
-      hideBar();
-      return;
-    }
 
     // O(log N) binary search within [0, activeVisibleIdx] for the last prompt scrolled past the top
     const passedThreshold = containerRect.top + 6;
@@ -1230,6 +2001,54 @@ export function installChatNavigatorWebBridge(
     }
 
     if (lastPassedIdx < 0) {
+      // If the active turn's user-message was virtualized off the top while the next turn sits below viewport,
+      // infer the current turn directly as `firstMountedTurn - 1` so the sticky prompt stays rock-solid.
+      if (isVirtualized && chatScroll.scrollTop > 160 && outline && outline.turns.length > 0) {
+        const firstRect = getMsgRect(0);
+        const firstMountedTurn = matchMountedMessageToOutlineTurn(
+          extractReadableElementText(userMessages[0]),
+          0,
+          userMessages.length,
+          outline,
+        );
+        if (firstMountedTurn !== null && firstMountedTurn > 1 && firstRect.top >= containerRect.top + 72) {
+          if (renderVirtualizedFallbackTurn(firstMountedTurn - 1)) {
+            return;
+          }
+        }
+      }
+      const activeTurnNumber: number | null =
+        isVirtualizedOrPartial && outline
+          ? matchMountedMessageToOutlineTurn(
+              extractReadableElementText(userMessages[activeVisibleIdx]),
+              activeVisibleIdx,
+              userMessages.length,
+              outline,
+            )
+          : activeVisibleIdx + 1;
+      if (activeTurnNumber !== lastReportedTurn) {
+        lastReportedTurn = activeTurnNumber;
+        callbacks.onVisibleTurnChange?.(activeTurnNumber);
+      }
+      hideBar();
+      return;
+    }
+
+    const activeTurnNumber: number | null =
+      isVirtualizedOrPartial && outline
+        ? matchMountedMessageToOutlineTurn(
+            extractReadableElementText(userMessages[activeVisibleIdx]),
+            activeVisibleIdx,
+            userMessages.length,
+            outline,
+          )
+        : activeVisibleIdx + 1;
+    if (activeTurnNumber !== lastReportedTurn) {
+      lastReportedTurn = activeTurnNumber;
+      callbacks.onVisibleTurnChange?.(activeTurnNumber);
+    }
+
+    if (!config.stickyPromptEnabled || containerRect.width < 280) {
       hideBar();
       return;
     }
@@ -1251,78 +2070,74 @@ export function installChatNavigatorWebBridge(
       }
     }
 
-    if (hasBlockingOverlayOpen(doc, win)) {
-      hideBar();
-      return;
-    }
-
-    const rawPrompt = cleanUserPromptText(userMessages[lastPassedIdx].textContent ?? "");
-    const turnKey = `${lastPassedIdx}:${rawPrompt.slice(0, 32)}`;
-    if (dismissedTurnKey && dismissedTurnKey === turnKey) {
-      hideBar();
-      return;
-    }
-    if (dismissedTurnKey && dismissedTurnKey !== turnKey) {
-      dismissedTurnKey = null;
-    }
-
-    ensureBarMounted();
-    applyThemeAndStrings(chatScroll);
-    currentStickyIdx = lastPassedIdx;
-
+    const passedUserEl = userMessages[lastPassedIdx];
+    const passedReadableText = extractReadableElementText(passedUserEl);
+    const rawPrompt = cleanUserPromptText(passedReadableText);
     const matchedStickyTurn =
       isVirtualizedOrPartial && outline
         ? matchMountedMessageToOutlineTurn(
-            userMessages[lastPassedIdx].textContent ?? "",
+            passedReadableText,
             lastPassedIdx,
             userMessages.length,
             outline,
           )
         : null;
+    const effectiveTurnNumber =
+      matchedStickyTurn !== null && outline ? matchedStickyTurn : lastPassedIdx + 1;
+    const turnKey =
+      matchedStickyTurn !== null
+        ? `turn:${matchedStickyTurn}:${rawPrompt.slice(0, 32)}`
+        : `${lastPassedIdx}:${rawPrompt.slice(0, 32)}`;
+
     const nextBadge =
       matchedStickyTurn !== null && outline
         ? `#${matchedStickyTurn}/${outline.totalTurns}`
         : `#${lastPassedIdx + 1}/${userMessages.length}`;
-    if (nextBadge !== lastBadge) {
-      lastBadge = nextBadge;
-      badgeEl.textContent = nextBadge;
+
+    let fallbackPrompt = "...";
+    if (!rawPrompt) {
+      const isZh = /[\u4e00-\u9fff]/.test(config.strings.openToc);
+      const imgCount = passedUserEl.querySelectorAll("img").length;
+      if (imgCount > 0) {
+        fallbackPrompt = isZh
+          ? imgCount > 1
+            ? `[${imgCount} 张图片]`
+            : "[图片]"
+          : imgCount > 1
+            ? `[${imgCount} Images]`
+            : "[Image]";
+      } else {
+        fallbackPrompt = isZh ? "[附件]" : "[Attachment]";
+      }
     }
 
     const displayPrompt =
-      rawPrompt.length > 90 ? `${rawPrompt.slice(0, 89)}…` : rawPrompt || "...";
-    if (displayPrompt !== lastPrompt) {
-      lastPrompt = displayPrompt;
-      promptBtn.textContent = displayPrompt;
+      rawPrompt.length > 90 ? `${rawPrompt.slice(0, 89)}…` : rawPrompt || fallbackPrompt;
+    if (matchedStickyTurn !== null) {
+      lastVirtualizedStickyTurn = {
+        chatScroll,
+        turnIndex: matchedStickyTurn,
+        prompt: displayPrompt,
+      };
     }
 
-    const nextPrevDisabled = lastPassedIdx <= 0;
-    if (nextPrevDisabled !== lastPrevDisabled) {
-      lastPrevDisabled = nextPrevDisabled;
-      prevBtn.disabled = nextPrevDisabled;
-    }
+    const hasOutlineBounds = Boolean(matchedStickyTurn !== null && outline && outline.totalTurns > 0);
+    const nextPrevDisabled = hasOutlineBounds
+      ? effectiveTurnNumber <= 1
+      : lastPassedIdx <= 0;
+    const nextNextDisabled = hasOutlineBounds
+      ? effectiveTurnNumber >= outline!.totalTurns
+      : lastPassedIdx >= userMessages.length - 1;
 
-    const nextNextDisabled = lastPassedIdx >= userMessages.length - 1;
-    if (nextNextDisabled !== lastNextDisabled) {
-      lastNextDisabled = nextNextDisabled;
-      nextBtn.disabled = nextNextDisabled;
-    }
-
-    // Dock flush to the top edge of the chat scroll container so text never pokes above the bar
-    const leftPx = Math.round(containerRect.left);
-    const topPx = Math.round(containerRect.top);
-    const widthPx = Math.round(containerRect.width);
-    const rectKey = `${leftPx}|${topPx}|${widthPx}`;
-    if (rectKey !== lastRectKey) {
-      lastRectKey = rectKey;
-      bar.style.left = `${leftPx}px`;
-      bar.style.top = `${topPx}px`;
-      bar.style.width = `${widthPx}px`;
-    }
-
-    if (!lastVisible) {
-      lastVisible = true;
-      bar.setAttribute("data-visible", "1");
-    }
+    renderStickyBar({
+      domIdx: lastPassedIdx,
+      turnNumber: matchedStickyTurn,
+      badge: nextBadge,
+      promptText: displayPrompt,
+      turnKey,
+      prevDisabled: nextPrevDisabled,
+      nextDisabled: nextNextDisabled,
+    });
   };
 
   const scheduleEvaluate = () => {
@@ -1351,30 +2166,51 @@ export function installChatNavigatorWebBridge(
     }, MUTATION_THROTTLE_MS);
   };
 
-  const jumpToStickyIndex = (idx: number) => {
+  const jumpToStickyTurn = (delta: -1 | 0 | 1) => {
     if (!activeChatScroll || activeChatScroll.isConnected === false) return;
-    if (idx < 0 || idx >= currentDomMessages.length) return;
-    const target = currentDomMessages[idx];
-    if (!target || target.isConnected === false) return;
-    scrollMessageIntoView(doc, activeChatScroll, target, config.themeColors?.accent);
+    if (currentStickyIdx >= 0) {
+      const domIdx = currentStickyIdx + delta;
+      if (domIdx >= 0 && domIdx < currentDomMessages.length) {
+        const target = currentDomMessages[domIdx];
+        if (target && target.isConnected !== false) {
+          scrollMessageIntoView(doc, activeChatScroll, target, config.themeColors?.accent);
+          return;
+        }
+      }
+    }
+    const outline = config.outlineSnapshot;
+    if (currentStickyTurnNumber !== null && outline && outline.totalTurns > 0) {
+      const targetTurn = currentStickyTurnNumber + delta;
+      if (targetTurn < 1 || targetTurn > outline.totalTurns) return;
+      const hint = outline.turns.find((t) => t.turnIndex === targetTurn);
+      scrollToTurnInChat({
+        turnIndex: targetTurn,
+        totalTurns: outline.totalTurns,
+        hasOlder: outline.hasOlder,
+        promptText: hint?.promptPreview ?? hint?.matchKey,
+        turnTimestamp: hint?.timestamp,
+        outlineSnapshot: outline,
+        accentColor: config.themeColors?.accent,
+      });
+    }
   };
 
   promptBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    jumpToStickyIndex(currentStickyIdx);
+    jumpToStickyTurn(0);
   });
 
   prevBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    jumpToStickyIndex(currentStickyIdx - 1);
+    jumpToStickyTurn(-1);
   });
 
   nextBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    jumpToStickyIndex(currentStickyIdx + 1);
+    jumpToStickyTurn(1);
   });
 
   tocBtn.addEventListener("click", (ev) => {
@@ -1394,35 +2230,88 @@ export function installChatNavigatorWebBridge(
   dismissBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    if (currentStickyIdx >= 0 && currentStickyIdx < currentDomMessages.length) {
-      const text = cleanUserPromptText(currentDomMessages[currentStickyIdx].textContent ?? "");
+    if (currentStickyTurnKey) {
+      dismissedTurnKey = currentStickyTurnKey;
+    } else if (currentStickyIdx >= 0 && currentStickyIdx < currentDomMessages.length) {
+      const text = cleanUserPromptText(
+        extractReadableElementText(currentDomMessages[currentStickyIdx]),
+      );
       dismissedTurnKey = `${currentStickyIdx}:${text.slice(0, 32)}`;
     }
     hideBar();
   });
 
+  const resolveChatScrollFromNode = (rawTarget: WebNode | null | undefined): WebElement | null => {
+    if (!rawTarget || rawTarget === doc || rawTarget === doc.body) return null;
+    const targetEl =
+      rawTarget.nodeType === 1
+        ? (rawTarget as unknown as WebElement)
+        : (rawTarget.parentElement ?? null);
+    if (!targetEl) return null;
+    const found =
+      targetEl.getAttribute?.("data-testid") === "agent-chat-scroll"
+        ? targetEl
+        : (targetEl.closest?.(CHAT_SCROLL_SELECTOR) ?? null);
+    if (!found || isExcludedChatScroll(found)) return null;
+    return found;
+  };
+
   const onScrollOrResize = (ev?: WebEvent) => {
     // Ignore scroll events from unrelated containers (sidebar, terminal, file tree, outline panel).
     const rawTarget = (ev as unknown as { target?: WebNode | null } | undefined)?.target;
     if (rawTarget && rawTarget !== doc && rawTarget !== doc.body) {
-      const targetEl = rawTarget.nodeType === 1 ? (rawTarget as unknown as WebElement) : null;
-      if (
-        targetEl &&
-        targetEl !== activeChatScroll &&
-        targetEl.getAttribute?.("data-testid") !== "agent-chat-scroll" &&
-        !targetEl.closest?.(CHAT_SCROLL_SELECTOR)
-      ) {
+      const scrolledChat = resolveChatScrollFromNode(rawTarget);
+      if (!scrolledChat) {
         return;
       }
+      preferredChatScroll = scrolledChat;
+      lastInteractedChatScroll = scrolledChat;
     }
     scheduleEvaluate();
   };
   const onResize = () => scheduleEvaluate();
-  const onPointerDown = (ev?: WebEvent) => {
-    // Overlay collision checks are only needed when the sticky bar itself is enabled,
-    // and only when the sticky bar is currently visible or the click targets a tab/dialog/overlay trigger.
-    if (!config.stickyPromptEnabled) return;
+  const onFocusIn = (ev?: WebEvent) => {
+    if (!isBridgeActive()) return;
     const rawTarget = (ev as unknown as { target?: WebNode | null } | undefined)?.target;
+    const focusedChat = resolveChatScrollFromNode(rawTarget);
+    if (focusedChat) {
+      if (focusedChat !== preferredChatScroll) {
+        preferredChatScroll = focusedChat;
+        lastInteractedChatScroll = focusedChat;
+        scheduleEvaluate();
+      }
+      return;
+    }
+    if (!isBridgeActive()) return;
+    const targetEl =
+      rawTarget && rawTarget.nodeType === 1
+        ? (rawTarget as unknown as WebElement)
+        : (rawTarget?.parentElement ?? null);
+    if (targetEl && (targetEl === bar || bar.contains?.(targetEl))) {
+      return;
+    }
+    if (lastVisible || config.outlinePanelOpen || targetEl?.closest?.(POINTER_EVAL_TRIGGER_SELECTOR)) {
+      scheduleEvaluate();
+    }
+  };
+  const onKeyUp = (ev?: WebEvent) => {
+    if (!isBridgeActive()) return;
+    if (!ev) return;
+    // Only re-evaluate on navigation/shortcut keys (Cmd/Ctrl/Alt combos, Escape, Tab) — zero typing overhead.
+    if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.key === "Escape" || ev.key === "Tab") {
+      scheduleEvaluate();
+    }
+  };
+  const onPointerDown = (ev?: WebEvent) => {
+    const rawTarget = (ev as unknown as { target?: WebNode | null } | undefined)?.target;
+    const clickedChat = resolveChatScrollFromNode(rawTarget);
+    if (clickedChat && clickedChat !== preferredChatScroll) {
+      preferredChatScroll = clickedChat;
+      lastInteractedChatScroll = clickedChat;
+      scheduleEvaluate();
+    }
+    // Keep retained tab switches refreshing Outline viewport highlight even when sticky bar is disabled.
+    if (!isBridgeActive()) return;
     const targetEl =
       rawTarget && rawTarget.nodeType === 1
         ? (rawTarget as unknown as WebElement)
@@ -1438,7 +2327,7 @@ export function installChatNavigatorWebBridge(
     }
     pointerDownTimer = setTimeout(() => {
       pointerDownTimer = null;
-      if (config.stickyPromptEnabled) scheduleEvaluate();
+      if (isBridgeActive()) scheduleEvaluate();
     }, 45);
   };
 
@@ -1447,6 +2336,8 @@ export function installChatNavigatorWebBridge(
     listenersAttached = true;
     doc.addEventListener("scroll", onScrollOrResize, CAPTURE_PASSIVE_OPTS);
     doc.addEventListener("pointerdown", onPointerDown, CAPTURE_PASSIVE_OPTS);
+    doc.addEventListener("focusin", onFocusIn, CAPTURE_PASSIVE_OPTS);
+    doc.addEventListener("keyup", onKeyUp, CAPTURE_PASSIVE_OPTS);
     win.addEventListener("resize", onResize, PASSIVE_OPTS);
 
     if (typeof MutationObserver === "function" && doc.body) {
@@ -1457,10 +2348,13 @@ export function installChatNavigatorWebBridge(
       });
       observer.observe(doc.body, { childList: true, subtree: true });
     }
+    syncDeckAttrObserver();
   };
 
   const detachListeners = () => {
     clearPendingTimers();
+    disconnectResizeObserver();
+    disconnectDeckAttrObserver();
     if (observer) {
       observer.disconnect();
       observer = null;
@@ -1469,6 +2363,8 @@ export function installChatNavigatorWebBridge(
       listenersAttached = false;
       doc.removeEventListener("scroll", onScrollOrResize, true);
       doc.removeEventListener("pointerdown", onPointerDown, true);
+      doc.removeEventListener("focusin", onFocusIn, true);
+      doc.removeEventListener("keyup", onKeyUp, true);
       win.removeEventListener("resize", onResize, false);
     }
   };
@@ -1505,12 +2401,19 @@ export function installChatNavigatorWebBridge(
     if (disposed) return;
     disposed = true;
     clearInitDeferred();
+    cancelActiveVirtualSeek();
     detachListeners();
     clearAllFlashTimers();
     clearFallbackWebToast(doc);
     activeChatScroll = null;
+    preferredChatScroll = null;
+    lastInteractedChatScroll = null;
+    lastVirtualizedStickyTurn = null;
+    latestBridgeOutlineSnapshot = null;
     currentDomMessages = [];
     currentStickyIdx = -1;
+    currentStickyTurnNumber = null;
+    currentStickyTurnKey = null;
     lastVisible = false;
     bar.remove();
     const styleEl = doc.getElementById(STYLE_TAG_ID);
@@ -1541,6 +2444,7 @@ export function installChatNavigatorWebBridge(
     updateConfig(nextConfig: WebBridgeConfig) {
       if (disposed) return;
       config = nextConfig;
+      latestBridgeOutlineSnapshot = nextConfig.outlineSnapshot ?? null;
       if (initialized) {
         syncActivation();
       }

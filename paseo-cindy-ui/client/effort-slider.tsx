@@ -158,8 +158,16 @@ export const EffortSlider = memo(function EffortSlider({
           return;
         }
 
-        // Derive track viewport left edge from current pointer clientX - locationX
-        trackLeftRef.current = rawClientX - localX;
+        // Prefer exact track DOM bounding rect when available so clicking a child thumb/tick
+        // never drifts trackLeftRef; fall back to clientX - locationX otherwise.
+        const currentTargetRect = (
+          event as unknown as { currentTarget?: { getBoundingClientRect?: () => { left?: number } } }
+        )?.currentTarget?.getBoundingClientRect?.();
+        const rectLeft =
+          typeof currentTargetRect?.left === "number" && Number.isFinite(currentTargetRect.left)
+            ? currentTargetRect.left
+            : null;
+        trackLeftRef.current = rectLeft ?? rawClientX - localX;
         stopCleanup();
         const detach = attachWebWindowPointerDrag(
           (clientX) => {

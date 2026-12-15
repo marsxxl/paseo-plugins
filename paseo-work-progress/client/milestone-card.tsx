@@ -12,6 +12,7 @@ import {
 import { buildMilestoneHeadline, computeStepStats } from "./progress-parser";
 import type { WorkProgressStore } from "./progress-store";
 import {
+  getOpticalCardStyle,
   getProgressPalette,
   type ProgressPalette,
   SegmentedStepBar,
@@ -28,9 +29,16 @@ export function createMilestoneRenderer(store: WorkProgressStore) {
     item,
     timestamp,
     theme,
+    host,
     layout,
   }: PluginTimelineItemProps<ProgressMilestoneData>) {
     const [expanded, setExpanded] = useState(false);
+
+    useEffect(() => {
+      if (host?.id) {
+        store.setHostId(host.id);
+      }
+    }, [host?.id]);
 
     useEffect(() => {
       if (agentId) {
@@ -75,10 +83,20 @@ export function createMilestoneRenderer(store: WorkProgressStore) {
 
     const delta = data.deltaAction;
     const isSkippedTone =
-      (Boolean(delta) && stats.total === 0 && delta?.status === "skipped") || stats.allSkipped;
+      (Boolean(delta) &&
+        stats.total === 0 &&
+        (delta?.status === "skipped" || delta?.kind === "delete")) ||
+      stats.allSkipped;
     const tone =
       delta && stats.total === 0
-        ? delta.status === "failed"
+        ? delta.kind === "delete"
+          ? {
+              color: withAlpha(theme.colors.foregroundMuted, 0.72),
+              stripColor: null,
+              icon: makeProgressRingSvg(0, withAlpha(theme.colors.foregroundMuted, 0.5)),
+              countText: "−",
+            }
+          : delta.status === "failed"
           ? {
               color: palette.danger,
               stripColor: palette.danger,
@@ -204,14 +222,13 @@ export function createMilestoneRenderer(store: WorkProgressStore) {
           </Pressable>
           {expanded && canExpand ? (
             <View
-              style={{
-                marginTop: 6,
-                borderRadius: 9,
-                backgroundColor: theme.colors.surface1,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                overflow: "hidden",
-              }}
+              style={[
+                getOpticalCardStyle(theme, { radius: 10 }),
+                {
+                  marginTop: 6,
+                  overflow: "hidden",
+                },
+              ]}
             >
               <InlineStepper steps={data.steps} theme={theme} palette={palette} />
             </View>
@@ -222,24 +239,24 @@ export function createMilestoneRenderer(store: WorkProgressStore) {
 
     return (
       <View
-        style={{
-          position: "relative",
-          marginVertical: 3,
-          borderRadius: 10,
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          overflow: "hidden",
-        }}
+        style={[
+          getOpticalCardStyle(theme, { radius: 11 }),
+          {
+            position: "relative",
+            marginVertical: 3.5,
+            overflow: "hidden",
+          },
+        ]}
       >
         {tone.stripColor ? (
           <View
             style={{
               position: "absolute",
-              left: 0,
-              top: 0,
-              bottom: 0,
+              left: 4,
+              top: 7,
+              bottom: 7,
               width: 2.5,
+              borderRadius: 99,
               backgroundColor: tone.stripColor,
             }}
           />

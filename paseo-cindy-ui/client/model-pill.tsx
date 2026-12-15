@@ -3,7 +3,7 @@ import {
   type PluginIconProps,
   useAgent,
 } from "@getpaseo/plugin/client";
-import { ComposerPill, Icon } from "@getpaseo/plugin/client/ui";
+import { ComposerPill, Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
   type ComponentType,
   useCallback,
@@ -16,7 +16,7 @@ import {
 } from "react";
 import { Platform, View, type ViewProps } from "react-native";
 import { getStrings, resolveLocale } from "./i18n";
-import { getBrandSvgIcon } from "./icons";
+import { getBrandSvgIcon, hasCustomCindyIcon } from "./icons";
 import { createCindyModelPickerPopover } from "./model-picker-popover";
 import {
   compactModelDisplayName,
@@ -186,11 +186,17 @@ export function createCindyModelPillItem(options: {
           const pillColor = iconProvider
             ? getEngineBrandColor(iconProvider, isDark, color)
             : color;
-          const icon = getBrandSvgIcon(iconProvider || null, iconModel || null, {
-            color: pillColor,
-            multicolor: true,
-            gradientKey: `pill-${rawId}`,
-          });
+          const useNativeProviderIcon =
+            Boolean(iconProvider) &&
+            !hasCustomCindyIcon(iconProvider, iconModel || null) &&
+            typeof ProviderIcon === "function";
+          const icon = useNativeProviderIcon
+            ? null
+            : getBrandSvgIcon(iconProvider || null, iconModel || null, {
+                color: pillColor,
+                multicolor: true,
+                gradientKey: `pill-${rawId}`,
+              });
 
           // Interlock: mark this composer's `message-input-root` ONLY while Cindy's pill is live.
           useIsoLayoutEffect(() => {
@@ -205,7 +211,11 @@ export function createCindyModelPillItem(options: {
               style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}
               {...MODEL_PILL_MARKER}
             >
-              <Icon icon={icon} size={size} color={pillColor} />
+              {useNativeProviderIcon && iconProvider ? (
+                <ProviderIcon provider={iconProvider} size={size} color={pillColor} />
+              ) : icon ? (
+                <Icon icon={icon} size={size} color={pillColor} />
+              ) : null}
             </View>
           );
         },

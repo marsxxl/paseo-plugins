@@ -313,7 +313,7 @@ export class ChatNavigatorStore {
     this.outlineTotalTurnsByAgent.set(agentId, { totalTurns, hasOlder });
 
     const nextKey = `${agentId}|${totalTurns}|${hasOlder ? 1 : 0}|${turns
-      .map((t) => `${t.turnIndex}:${t.matchKey}:${t.timestamp ?? ""}`)
+      .map((t) => `${t.turnIndex}:${t.matchKey}:${t.promptPreview?.slice(0, 24) ?? ""}:${t.timestamp ?? ""}`)
       .join("\x1f")}`;
     if (nextKey === this.activeOutlineSnapshotKey) return;
     this.activeOutlineAgentId = agentId;

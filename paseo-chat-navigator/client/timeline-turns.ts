@@ -87,8 +87,14 @@ type ToolNameKey = string;
 // Tools owned by paseo-work-progress & paseo-agy-question-popup — NEVER touch or compact!
 const PROTECTED_TOOL_NAMES = new Set<ToolNameKey>([
   "update_steps",
+  "todo",
   "todowrite",
   "todo_write",
+  "write_todos",
+  "manage_todo_list",
+  "todo_list",
+  "update_todo",
+  "update_todos",
   "todoread",
   "todo_read",
   "taskcreate",
@@ -100,12 +106,22 @@ const PROTECTED_TOOL_NAMES = new Set<ToolNameKey>([
   "taskget",
   "task_get",
   "update_plan",
+  "create_plan",
+  "set_plan",
+  "write_plan",
   "ask_question",
   "askuserquestion",
   "ask_user_question",
 ]);
 
-export function isProtectedToolName(rawName: string): boolean {
+export function isProtectedToolName(
+  rawName: string,
+  mcp?: ToolCallTimelineItem["mcp"],
+): boolean {
+  // Paseo 0.20.3+: external MCP tools must not be confused with native progress/question tools.
+  if (mcp) {
+    return false;
+  }
   const norm = normalizeToolName(rawName);
   if (PROTECTED_TOOL_NAMES.has(norm)) {
     return true;
@@ -147,6 +163,10 @@ const READ_SEARCH_TOOL_NAMES = new Set<ToolNameKey>([
 ]);
 
 export function isReadOrSearchTool(item: ToolCallTimelineItem): boolean {
+  // Paseo 0.20.3+: do not treat external MCP calls as local read/search tools by leaf name.
+  if (item.mcp) {
+    return false;
+  }
   if (
     item.detail.type === "read" ||
     item.detail.type === "search" ||
@@ -320,7 +340,14 @@ export function shouldHideToolCall(
 ): boolean {
   if (mode !== "hide_read_search" && mode !== "hide_all_completed") return false;
   if (phase !== "complete" || item.status !== "completed") return false;
-  if (isProtectedToolName(item.name) || item.detail.type === "plan") return false;
+  if (
+    isProtectedToolName(item.name, item.mcp) ||
+    item.detail.type === "plan" ||
+    item.detail.type === "sub_agent" ||
+    item.detail.type === "worktree_setup"
+  ) {
+    return false;
+  }
   if (
     item.metadata &&
     (item.metadata.awaitingApproval === true ||
@@ -351,8 +378,13 @@ export function buildCompactToolData(
     return null;
   }
 
-  // CRITICAL ZERO-CONFLICT GUARD: never touch progress/plan/question tools.
-  if (isProtectedToolName(item.name) || item.detail.type === "plan") {
+  // CRITICAL ZERO-CONFLICT GUARD: never touch progress/plan/question/sub_agent/worktree_setup tools.
+  if (
+    isProtectedToolName(item.name, item.mcp) ||
+    item.detail.type === "plan" ||
+    item.detail.type === "sub_agent" ||
+    item.detail.type === "worktree_setup"
+  ) {
     return null;
   }
   if (
@@ -370,6 +402,73 @@ export function buildCompactToolData(
 
   const detail = item.detail;
   const MAX_DETAIL_CHARS = 3600;
+
+  // Paseo 0.20.3+: render structured MCP calls cleanly as `MCP` + `server/tool`,
+  // extracting input/output previews across all ToolCallDetail variants.
+  if (item.mcp) {
+    const serverName = item.mcp.server.trim();
+    const toolName = item.mcp.tool.trim() || normalizeToolName(item.name);
+    const fullTarget = serverName ? `${serverName}/${toolName}` : toolName;
+    let rawInput: unknown;
+    let rawOutput: unknown;
+    switch (detail.type) {
+      case "read":
+        rawInput =
+          detail.offset !== undefined && detail.limit !== undefined
+            ? `${detail.filePath} (L${detail.offset}-${detail.offset + detail.limit})`
+            : detail.filePath;
+        rawOutput = detail.content;
+        break;
+      case "search":
+        rawInput = detail.query;
+        rawOutput =
+          detail.content ??
+          (detail.filePaths && detail.filePaths.length > 0
+            ? detail.filePaths.join("\n")
+            : undefined) ??
+          (detail.webResults && detail.webResults.length > 0
+            ? detail.webResults.map((r) => `${r.title} (${r.url})`).join("\n")
+            : undefined);
+        break;
+      case "shell":
+        rawInput = detail.cwd ? `${detail.command}\ncwd: ${detail.cwd}` : detail.command;
+        rawOutput = detail.output;
+        break;
+      case "write":
+        rawInput = detail.filePath;
+        rawOutput = detail.content;
+        break;
+      case "edit":
+        rawInput = detail.filePath;
+        rawOutput = detail.unifiedDiff ?? detail.newString;
+        break;
+      case "fetch":
+        rawInput = detail.prompt ?? detail.url;
+        rawOutput = detail.result;
+        break;
+      case "plain_text":
+        rawInput = detail.label;
+        rawOutput = detail.text;
+        break;
+      case "unknown":
+        rawInput = detail.input;
+        rawOutput = detail.output;
+        break;
+    }
+    return {
+      callId: item.callId,
+      toolName: item.name,
+      badge: "MCP",
+      category: "other",
+      target: truncateText(fullTarget, 56),
+      fullTarget,
+      ...(rawInput !== undefined ? { inputPreview: formatPreviewValue(rawInput, 1400) } : {}),
+      ...(rawOutput !== undefined
+        ? { outputPreview: formatPreviewValue(rawOutput, MAX_DETAIL_CHARS) }
+        : {}),
+      status: item.status,
+    };
+  }
 
   switch (detail.type) {
     case "read": {
@@ -484,31 +583,6 @@ export function buildCompactToolData(
         status: item.status,
       };
     }
-    case "sub_agent": {
-      const desc = detail.description ?? detail.subAgentType ?? item.name;
-      return {
-        callId: item.callId,
-        toolName: item.name,
-        badge: "AGENT",
-        category: "other",
-        target: truncateText(desc, 52),
-        fullTarget: desc,
-        ...(detail.log ? { outputPreview: formatPreviewValue(detail.log, MAX_DETAIL_CHARS) } : {}),
-        status: item.status,
-      };
-    }
-    case "worktree_setup": {
-      return {
-        callId: item.callId,
-        toolName: item.name,
-        badge: "WORKTREE",
-        category: "shell",
-        target: truncateText(detail.branchName || detail.worktreePath, 48),
-        fullTarget: detail.worktreePath,
-        ...(detail.log ? { outputPreview: formatPreviewValue(detail.log, MAX_DETAIL_CHARS) } : {}),
-        status: item.status,
-      };
-    }
     case "plain_text": {
       const label = detail.label ?? item.name;
       return {
@@ -542,6 +616,8 @@ export function buildCompactToolData(
         status: item.status,
       };
     }
+    default:
+      return null;
   }
 }
 
@@ -624,6 +700,17 @@ export function compactOutlineItem(item: AgentTimelineItem): CompactOutlineTimel
     };
   }
   if (item.type === "error") {
+    const rawMsg = item.message ?? "";
+    const message =
+      rawMsg.length > MAX_OUTLINE_ERROR_CHARS
+        ? rawMsg.slice(0, MAX_OUTLINE_ERROR_CHARS)
+        : rawMsg;
+    return {
+      type: "error",
+      ...(message ? { message } : {}),
+    };
+  }
+  if (item.type === "notification" && item.level === "error") {
     const rawMsg = item.message ?? "";
     const message =
       rawMsg.length > MAX_OUTLINE_ERROR_CHARS
@@ -1219,7 +1306,26 @@ export function parseTimelineTurns(
     }
 
     if (!current) {
-      continue;
+      const hasLeadingSignal =
+        (item.type === "assistant_message" && (item.text ?? "").trim().length > 0) ||
+        item.type === "tool_call" ||
+        item.type === "error";
+      if (!hasLeadingSignal) {
+        continue;
+      }
+      // Leading entries before the first user_message (e.g. sliced at MAX_PANEL_ENTRIES)
+      // are preserved in a synthetic leading turn instead of being silently dropped.
+      current = {
+        turnIndex: turns.length + 1,
+        seqStart: entry.seqStart,
+        turnId: entry.turnId,
+        promptText: "",
+        attachmentSummary: "…",
+        assistantParts: [],
+        toolCallIds: new Set<ToolNameKey>(),
+        hasError: false,
+        timestamp: entry.timestamp,
+      };
     }
 
     if (item.type === "assistant_message") {

@@ -20,6 +20,7 @@ import {
 } from "../shared/presets";
 import type { StudioStrings } from "./i18n";
 import { MiniWorkbenchPreview } from "./mini-preview";
+import { getOpticalButtonShadow, getOpticalCardStyle, webStyle } from "./optical-ui";
 import {
   canControlHostAppearance,
   closeNativeColorPicker,
@@ -119,33 +120,41 @@ function TokenEditorRow({
 
   return (
     <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
-        paddingHorizontal: 11,
-        paddingVertical: 9,
-        borderRadius: 9,
-        backgroundColor: c.surface1,
-        borderWidth: 1,
-        borderColor: invalid ? c.statusDanger : c.border,
-      }}
+      style={[
+        getOpticalCardStyle(hostTheme, {
+          radius: 10,
+          borderColor: invalid ? c.statusDanger : undefined,
+        }),
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          paddingHorizontal: 11,
+          paddingVertical: 9,
+        },
+      ]}
     >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${info.title} ${strings.editorPickerHint}`}
         disabled={!canControlHostAppearance}
         onPress={handlePickSwatch}
-        style={{
-          width: 30,
-          height: 30,
-          borderRadius: 7,
-          backgroundColor: hasHex ? value : c.surface2,
-          borderWidth: 1,
-          borderColor: c.border,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
+        style={[
+          {
+            width: 30,
+            height: 30,
+            borderRadius: 8,
+            backgroundColor: hasHex ? value : c.surface2,
+            borderWidth: 1,
+            borderColor: c.border,
+            alignItems: "center",
+            justifyContent: "center",
+          },
+          webStyle({
+            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.42)",
+            cursor: canControlHostAppearance ? "pointer" : "default",
+          }),
+        ]}
       >
         {!hasHex ? <Text style={{ fontSize: 10, color: c.foregroundMuted }}>—</Text> : null}
       </Pressable>
@@ -581,17 +590,16 @@ export function EditorTab({
 
       {/* Action Bar */}
       <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: 8,
-          padding: 12,
-          borderRadius: 10,
-          backgroundColor: c.surface1,
-          borderWidth: 1,
-          borderColor: c.border,
-        }}
+        style={[
+          getOpticalCardStyle(hostTheme, { radius: 11 }),
+          {
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 8,
+            padding: 12,
+          },
+        ]}
       >
         <Pressable
           accessibilityRole="button"
@@ -716,15 +724,14 @@ export function EditorTab({
 
       {/* Name & Appearance Row */}
       <View
-        style={{
-          padding: 12,
-          borderRadius: 10,
-          backgroundColor: c.surface1,
-          borderWidth: 1,
-          borderColor: c.border,
-          flexDirection: compact ? "column" : "row",
-          gap: 12,
-        }}
+        style={[
+          getOpticalCardStyle(hostTheme, { radius: 11 }),
+          {
+            padding: 12,
+            flexDirection: compact ? "column" : "row",
+            gap: 12,
+          },
+        ]}
       >
         <View style={{ flex: 1, gap: 5 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -825,20 +832,19 @@ export function EditorTab({
 
       {/* Quick Accent Swatches + 3-Seed Smart Derive */}
       <View
-        style={{
-          padding: 12,
-          borderRadius: 10,
-          backgroundColor: c.surface1,
-          borderWidth: 1,
-          borderColor: c.border,
-          gap: 10,
-        }}
+        style={[
+          getOpticalCardStyle(hostTheme, { radius: 11 }),
+          {
+            padding: 12,
+            gap: 10,
+          },
+        ]}
       >
         <View style={{ gap: 6 }}>
           <Text style={{ fontSize: 12, fontWeight: "600", color: c.foreground }}>
             {strings.editorQuickAccents}
           </Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             {QUICK_ACCENT_SWATCHES.map((swatch) => {
               const selected = draft.colors.accent.toLowerCase() === swatch.toLowerCase();
               return (
@@ -847,14 +853,23 @@ export function EditorTab({
                   accessibilityRole="button"
                   accessibilityLabel={`accent ${swatch}`}
                   onPress={() => setColor("accent", swatch)}
-                  style={{
-                    width: 24,
-                    height: 24,
-                    borderRadius: 12,
-                    backgroundColor: swatch,
-                    borderWidth: selected ? 2.5 : 1,
-                    borderColor: selected ? c.foreground : withAlpha("#000000", 0.2),
-                  }}
+                  style={[
+                    {
+                      width: 23,
+                      height: 23,
+                      borderRadius: 12,
+                      backgroundColor: swatch,
+                      borderWidth: selected ? 0 : 1,
+                      borderColor: withAlpha("#000000", 0.16),
+                    },
+                    webStyle({
+                      cursor: "pointer",
+                      boxShadow: selected
+                        ? `0 0 0 2px ${c.surface1}, 0 0 0 4px ${swatch}`
+                        : "inset 0 1px 2px rgba(255,255,255,0.34)",
+                      transition: "transform 140ms ease, box-shadow 140ms ease",
+                    }),
+                  ]}
                 />
               );
             })}
@@ -975,7 +990,18 @@ export function EditorTab({
   );
 
   const previewColumn = (
-    <View style={{ flex: twoColumns ? 0.95 : undefined }}>
+    <View
+      style={[
+        { flex: twoColumns ? 0.95 : undefined },
+        twoColumns
+          ? webStyle({
+              position: "sticky",
+              top: 16,
+              alignSelf: "flex-start",
+            })
+          : undefined,
+      ]}
+    >
       <MiniWorkbenchPreview
         hostTheme={hostTheme}
         draft={draft}

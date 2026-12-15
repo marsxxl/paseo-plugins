@@ -75,7 +75,7 @@ export function normalizeTextForMatch(raw: string): string {
 }
 
 const COMPACT_STRIP_RE =
-  /[\s"'`.,;:!?()[\]{}<>|/\\—…，。！？；：（）【】《》“”‘’、·-]+/g;
+  /[\s$"'`.,;:!?()[\]{}<>|/\\—…，。！？；：（）【】《》“”‘’、·-]+/g;
 
 function compactForFallback(norm: string): string {
   return norm.replace(COMPACT_STRIP_RE, "");

@@ -4,7 +4,6 @@ import {
   getAgentTelemetryRpc,
   getContextInspectorRpc,
   getGlobalInsightsRpc,
-  isAntigravityProvider,
   refreshTelemetryRpc,
   syncAgentSnapshotRpc,
   type ContextInspectorData,
@@ -32,6 +31,7 @@ export interface RawClientAgentSnapshot {
   workspaceId?: string | null;
   provider?: string | null;
   model?: string | null;
+  effectiveThinkingOptionId?: string | null;
   thinkingOptionId?: string | null;
   title?: string | null;
   cwd?: string | null;
@@ -75,6 +75,7 @@ export function buildClientAgentSnapshotPayload(
   const patch: Record<string, unknown> = {
     id,
     model: agent.model ?? null,
+    effectiveThinkingOptionId: agent.effectiveThinkingOptionId ?? null,
     thinkingOptionId: agent.thinkingOptionId ?? null,
     title: agent.title ?? null,
     lastUsage: agent.lastUsage ?? null,
@@ -97,7 +98,7 @@ export function buildClientAgentSnapshotPayload(
     agent.createdAt ?? null,
     agent.provider ?? null,
     agent.model ?? null,
-    agent.thinkingOptionId ?? null,
+    agent.effectiveThinkingOptionId ?? agent.thinkingOptionId ?? null,
     agent.status ?? null,
     agent.title ?? null,
     lu?.inputTokens ?? null,
@@ -515,9 +516,10 @@ function subscribeCachedAgentTelemetry(
 
 export interface UseAgentTelemetryOptions {
   /**
-   * Explicit user intent to fetch provider quota on mount/open (e.g., manually opening
-   * Quota popover for a non-Antigravity agent). Never enabled on passive mounts or timers,
-   * and always ignored for Antigravity providers.
+   * Explicit user intent to sync provider quota from Paseo's host usage cache on mount/open
+   * (e.g., manually opening Quota popover or Session panel). Never enabled on background timers;
+   * `paseo.providers.listUsage()` never sends `forceRefresh`, so manual sources like Antigravity
+   * remain strictly read-only cache mirrors.
    */
   allowInitialQuotaFetch?: boolean;
   /**
@@ -593,9 +595,12 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         typeof liveAgent?.provider === "string" && liveAgent.provider
           ? liveAgent.provider
           : curCached?.provider;
-      // Antigravity Safety Guard (Rule #1): never request quota fetch for Antigravity
+      // Only sync host usage cache on explicit foreground intent for known providers
+      // (paseo.providers.listUsage() never triggers forceRefresh on manual sources like Antigravity).
       const safeAllowQuota =
-        allowQuotaFetch === true && !(effectiveProvider && isAntigravityProvider(effectiveProvider));
+        allowQuotaFetch === true &&
+        Boolean(effectiveProvider) &&
+        effectiveProvider !== "unknown";
       if (!force && !safeAllowQuota && !wantTotals) {
         const existing = inFlightAgentTelemetry.get(agentId);
         if (existing) return existing;
@@ -682,7 +687,9 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         ? initialLiveAgent.provider
         : cached?.provider;
     const wantExplicitQuotaFetch =
-      allowInitialQuotaFetch && !(initialProvider && isAntigravityProvider(initialProvider));
+      allowInitialQuotaFetch &&
+      Boolean(initialProvider) &&
+      initialProvider !== "unknown";
     const wantInitialTotalsFetch =
       includeTotalsSummary &&
       (cached === null ||
@@ -727,12 +734,15 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     let lastObservedModel: string | null =
       typeof initialLiveAgent?.model === "string" ? initialLiveAgent.model : null;
     let lastObservedThinking: string | null =
-      typeof initialLiveAgent?.thinkingOptionId === "string"
-        ? initialLiveAgent.thinkingOptionId
-        : null;
+      typeof initialLiveAgent?.effectiveThinkingOptionId === "string"
+        ? initialLiveAgent.effectiveThinkingOptionId
+        : typeof initialLiveAgent?.thinkingOptionId === "string"
+          ? initialLiveAgent.thinkingOptionId
+          : null;
     let hasObservedModel = initialLiveAgent !== null && "model" in initialLiveAgent;
     let hasObservedThinking =
-      initialLiveAgent !== null && "thinkingOptionId" in initialLiveAgent;
+      initialLiveAgent !== null &&
+      ("effectiveThinkingOptionId" in initialLiveAgent || "thinkingOptionId" in initialLiveAgent);
     const scheduleAutoRefresh = () => {
       if (cancelled || controllerWatchedAgents.has(agentId)) return;
       if (agentUpdateDebounceTimer) clearTimeout(agentUpdateDebounceTimer);
@@ -794,9 +804,13 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       }
 
       let thinkingChanged = false;
-      if ("thinkingOptionId" in agent) {
+      if ("effectiveThinkingOptionId" in agent || "thinkingOptionId" in agent) {
         const nextThinking =
-          typeof agent.thinkingOptionId === "string" ? agent.thinkingOptionId : null;
+          typeof agent.effectiveThinkingOptionId === "string"
+            ? agent.effectiveThinkingOptionId
+            : typeof agent.thinkingOptionId === "string"
+              ? agent.thinkingOptionId
+              : null;
         if (hasObservedThinking && nextThinking !== lastObservedThinking) {
           thinkingChanged = true;
         }
@@ -844,7 +858,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     };
   }, [agentId, allowInitialQuotaFetch, includeTotalsSummary, getTelemetry, syncSnapshotRpc, paseo]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options?: { forceHostUsageRefresh?: boolean }) => {
     const targetId = agentId;
     const cached = getCachedAgentTelemetry(targetId);
     const liveAgent = paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null;
@@ -865,9 +879,15 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       typeof liveAgent?.provider === "string" && liveAgent.provider
         ? liveAgent.provider
         : cached?.provider;
-    // Antigravity Safety Guard (Rule #1): explicit Refresh permits quota fetch only for non-Antigravity agents
-    const allowQuota = !(effectiveProvider && isAntigravityProvider(effectiveProvider));
-    const refreshed = await refreshRpc({ agentId: targetId, allowQuotaFetch: allowQuota });
+    const forceHostUsage = options?.forceHostUsageRefresh === true;
+    // Standard Refresh stays read-only on Paseo host usage cache; only explicit Quota Refresh
+    // (`forceHostUsageRefresh: true`) bridges to Paseo Daemon's native force-refresh.
+    const allowQuota = Boolean(effectiveProvider) && effectiveProvider !== "unknown";
+    const refreshed = await refreshRpc({
+      agentId: targetId,
+      allowQuotaFetch: allowQuota,
+      ...(forceHostUsage ? { forceHostUsageRefresh: true } : {}),
+    });
     const next =
       refreshed.telemetry ??
       (await getTelemetry({ agentId: targetId, forceRefresh: true, allowQuotaFetch: allowQuota }));
@@ -882,7 +902,11 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
   const refreshQuota = useCallback(async () => {
     const targetId = agentId;
     const cached = getCachedAgentTelemetry(targetId);
-    if (cached && isAntigravityProvider(cached.provider)) return;
+    const liveAgent = paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null;
+    const liveProvider = typeof liveAgent?.provider === "string" ? liveAgent.provider : "";
+    const cachedProvider = cached?.provider ?? "";
+    const effectiveProvider = liveProvider || cachedProvider;
+    if (!effectiveProvider || effectiveProvider === "unknown") return;
     const next = await getTelemetry({
       agentId: targetId,
       forceRefresh: false,
@@ -894,7 +918,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       setData(next);
       setLoading(false);
     }
-  }, [agentId, getTelemetry]);
+  }, [agentId, getTelemetry, paseo]);
 
   const refreshTotals = useCallback(async () => {
     const targetId = agentId;

@@ -135,7 +135,7 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
         .reset()
         .then((ok) => {
           if (ok) {
-            store.updateSettingsLocal(DEFAULT_TASKS_SETTINGS);
+            store.updateSettingsLocal(DEFAULT_TASKS_SETTINGS, null);
             toast.show(strings.toastSettingsSaved, { variant: "success" });
           }
         })

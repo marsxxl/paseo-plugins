@@ -6,6 +6,7 @@ import type {
 type PaseoApi = PluginHandlerContext["paseo"];
 import {
   isAntigravityProvider,
+  normalizeFallbackUsageTokens,
   type ContextInspectorData,
   type SessionTelemetry,
 } from "../shared/contracts.js";
@@ -44,7 +45,12 @@ import {
   syncAgentLiveProvider,
 } from "./live-tracker.js";
 import { estimateCacheSavingsUsd, estimateCostUsd, formatModelLabel, resolveModelSpec } from "./model-catalog.js";
-import { getQuotaForProvider, invalidateQuotaCache } from "./quota-service.js";
+import {
+  getQuotaForProvider,
+  invalidateQuotaCache,
+  isPaseoUsageCacheStale,
+  warmPaseoUsageCache,
+} from "./quota-service.js";
 
 type ContextInspectorModule = typeof import("./context-inspector.js");
 type GlobalAnalyticsModule = typeof import("./global-analytics.js");
@@ -122,6 +128,10 @@ export async function disposeLoadedGlobalAnalytics(): Promise<void> {
 
 const MAX_AGENT_CACHE_ENTRIES = 256;
 const MAX_MODEL_CACHE_ENTRIES = 128;
+const MAX_PROVIDER_MODEL_CONTEXT_ENTRIES = 256;
+const PROVIDER_MODELS_CACHE_TTL_MS = 5 * 60_000;
+const PROVIDER_MODELS_ERROR_BACKOFF_MS = 30_000;
+const PROVIDER_MODELS_TIMEOUT_MS = 1_000;
 const LIVE_PUSH_THROTTLE_MS = 600;
 const SNAPSHOT_DISK_READ_COOLDOWN_MS = 3_000;
 
@@ -131,6 +141,138 @@ const SNAPSHOT_DISK_READ_COOLDOWN_MS = 3_000;
  */
 const observedAgentMaxTokens = new Map<string, number>();
 const observedModelMaxTokens = new Map<string, number>();
+
+/**
+ * Authoritative model `contextWindowMaxTokens` read from local daemon `paseo.providers.snapshot()`
+ * metadata (read-only local metadata cache; NEVER invokes `listUsage()`).
+ */
+const providerModelContextWindows = new Map<string, number>();
+let providerModelsFetchedAt = 0;
+let providerModelsLastErrorAt = 0;
+let providerModelsInFlight: Promise<void> | null = null;
+let providerModelsEpoch = 0;
+
+function resetProviderModelContextCache(): void {
+  providerModelsEpoch += 1;
+  providerModelContextWindows.clear();
+  providerModelsFetchedAt = 0;
+  providerModelsLastErrorAt = 0;
+  providerModelsInFlight = null;
+}
+
+async function lookupProviderModelContextWindow(
+  paseo: PaseoApi,
+  provider: string,
+  modelId: string | null,
+): Promise<number | null> {
+  if (!modelId) return null;
+  const provKey = provider.toLowerCase().trim();
+  const idKey = modelId.toLowerCase().trim();
+  if (!provKey || !idKey) return null;
+  const cacheKey = `${provKey}:${idKey}`;
+
+  const now = Date.now();
+  const isFresh =
+    providerModelsFetchedAt > 0 && now - providerModelsFetchedAt < PROVIDER_MODELS_CACHE_TTL_MS;
+  if (isFresh) {
+    return providerModelContextWindows.get(cacheKey) ?? null;
+  }
+
+  const inErrorBackoff =
+    providerModelsLastErrorAt > 0 && now - providerModelsLastErrorAt < PROVIDER_MODELS_ERROR_BACKOFF_MS;
+  if (!inErrorBackoff && typeof paseo.providers?.snapshot === "function") {
+    if (!providerModelsInFlight) {
+      const epoch = providerModelsEpoch;
+      const job = (async () => {
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const timeoutPromise = new Promise<null>((resolve) => {
+            timeoutId = setTimeout(() => resolve(null), PROVIDER_MODELS_TIMEOUT_MS);
+            timeoutId.unref?.();
+          });
+          const res = (await Promise.race([
+            paseo.providers.snapshot().catch(() => null),
+            timeoutPromise,
+          ])) as {
+            entries?: Array<{
+              provider?: string;
+              models?: Array<{
+                id?: string;
+                aliases?: string[];
+                contextWindowMaxTokens?: number;
+              }>;
+            }>;
+            compactSnapshot?: {
+              entries?: Array<{
+                provider?: string;
+                models?: Array<{
+                  id?: string;
+                  aliases?: string[];
+                  contextWindowMaxTokens?: number;
+                }>;
+              }>;
+            };
+          } | null;
+
+          if (epoch !== providerModelsEpoch) return;
+          if (!res) {
+            providerModelsLastErrorAt = Date.now();
+            return;
+          }
+
+          const entries = Array.isArray(res.entries)
+            ? res.entries
+            : Array.isArray(res.compactSnapshot?.entries)
+              ? res.compactSnapshot.entries
+              : [];
+          const nextEntries: Array<[string, number]> = [];
+          for (const entry of entries) {
+            const pId = typeof entry?.provider === "string" ? entry.provider.toLowerCase().trim() : "";
+            if (!pId || !Array.isArray(entry.models)) continue;
+            for (const m of entry.models) {
+              const ctxMax = positiveInt(m?.contextWindowMaxTokens);
+              if (ctxMax === null) continue;
+              if (typeof m.id === "string" && m.id.trim()) {
+                nextEntries.push([`${pId}:${m.id.toLowerCase().trim()}`, ctxMax]);
+              }
+              if (Array.isArray(m.aliases)) {
+                for (const alias of m.aliases) {
+                  if (typeof alias === "string" && alias.trim()) {
+                    nextEntries.push([`${pId}:${alias.toLowerCase().trim()}`, ctxMax]);
+                  }
+                }
+              }
+            }
+          }
+          providerModelContextWindows.clear();
+          for (const [k, v] of nextEntries) {
+            setBoundedCache(providerModelContextWindows, k, v, MAX_PROVIDER_MODEL_CONTEXT_ENTRIES);
+          }
+          providerModelsFetchedAt = Date.now();
+          providerModelsLastErrorAt = 0;
+        } catch {
+          if (epoch === providerModelsEpoch) {
+            providerModelsLastErrorAt = Date.now();
+          }
+        } finally {
+          if (timeoutId !== null) clearTimeout(timeoutId);
+        }
+      })();
+      providerModelsInFlight = job;
+      try {
+        await job;
+      } finally {
+        if (providerModelsInFlight === job) {
+          providerModelsInFlight = null;
+        }
+      }
+    } else {
+      await providerModelsInFlight;
+    }
+  }
+
+  return providerModelContextWindows.get(cacheKey) ?? null;
+}
 
 interface CachedTelemetryEntry {
   telemetry: SessionTelemetry;
@@ -173,6 +315,16 @@ interface ActiveSubscriberEntry {
 }
 const activeSubscribers = new Map<string, Set<ActiveSubscriberEntry>>();
 
+function resolveThinkingOptionId(raw: Record<string, unknown>): string | null {
+  if (typeof raw.effectiveThinkingOptionId === "string" && raw.effectiveThinkingOptionId.trim()) {
+    return raw.effectiveThinkingOptionId;
+  }
+  if (typeof raw.thinkingOptionId === "string" && raw.thinkingOptionId.trim()) {
+    return raw.thinkingOptionId;
+  }
+  return null;
+}
+
 function extractSnapshotChangeKey(raw: Record<string, unknown>): string {
   const lu = raw.lastUsage as Record<string, unknown> | null | undefined;
   const persistence = raw.persistence as Record<string, unknown> | null | undefined;
@@ -183,7 +335,7 @@ function extractSnapshotChangeKey(raw: Record<string, unknown>): string {
     raw.status ?? null,
     raw.updatedAt ?? null,
     raw.model ?? null,
-    raw.thinkingOptionId ?? null,
+    resolveThinkingOptionId(raw),
     raw.title ?? null,
     sessionId,
     nativeHandle,
@@ -213,7 +365,7 @@ function extractUsageOrStatusKey(raw: Record<string, unknown> | null | undefined
   return JSON.stringify([
     raw.provider ?? null,
     raw.model ?? null,
-    raw.thinkingOptionId ?? null,
+    resolveThinkingOptionId(raw),
     sessionId,
     nativeHandle,
     persistence?.sessionId ?? null,
@@ -327,6 +479,7 @@ const CLEARABLE_SNAPSHOT_FIELDS = [
   "runtimeInfo",
   "lastUsage",
   "model",
+  "effectiveThinkingOptionId",
   "thinkingOptionId",
   "title",
 ] as const;
@@ -564,6 +717,7 @@ export function disposeTelemetryService(): void {
   latestTelemetryCache.clear();
   observedAgentMaxTokens.clear();
   observedModelMaxTokens.clear();
+  resetProviderModelContextCache();
   invalidateAllCaches();
   contextInspectorEpoch += 1;
   const pendingInspector = contextInspectorMod ? null : contextInspectorPromise;
@@ -609,7 +763,22 @@ export function invalidateAllCaches(): void {
   invalidateAntigravityPathCaches();
   invalidateClaudePathCaches();
   invalidateCodexPathCaches();
+  resetProviderModelContextCache();
   contextInspectorMod?.clearInspectorCache();
+}
+
+export function invalidateAgentCaches(
+  agentId: string,
+  options?: { invalidateQuota?: boolean },
+): void {
+  latestTelemetryCache.delete(agentId);
+  evictAntigravityAgentCache(agentId, { invalidateParsedFile: true });
+  evictClaudeAgentCache(agentId, { invalidateParsedFile: true });
+  evictCodexAgentCache(agentId, { invalidateParsedFile: true });
+  contextInspectorMod?.evictInspectorCache(agentId);
+  if (options?.invalidateQuota === true) {
+    invalidateQuotaCache();
+  }
 }
 
 export function evictAgentTelemetryState(
@@ -674,11 +843,15 @@ export interface GetAgentTelemetryOptions {
    */
   allowTimelineBackfill?: boolean;
   /**
-   * Antigravity Safety Guard (Rule #1): whether explicit foreground quota RPC
-   * (`paseo.providers.listUsage()`) is permitted for whitelisted non-Antigravity providers.
-   * Must be `false` in passive background subscriptions and hooks.
+   * Whether foreground IPC sync with Paseo's host usage cache (`paseo.providers.listUsage()`)
+   * is permitted. Never sends `forceRefresh` to Paseo Daemon on its own.
    */
   allowQuotaFetch?: boolean;
+  /**
+   * Explicit manual click on the Quota Refresh button: triggers Paseo Daemon's native
+   * `forceRefresh: true` for this agent/provider via the local `paseo` CLI bridge.
+   */
+  forceHostUsageRefresh?: boolean;
   /**
    * Whether `getTodayAndMonthSummary` may trigger a full 3-provider directory discovery scan.
    * Must remain `false` for routine `getAgentTelemetry` / popover calls; full discovery runs
@@ -722,8 +895,7 @@ export async function getAgentTelemetry(
   const cwd = typeof rawAgent.cwd === "string" ? rawAgent.cwd : "";
   const status = typeof rawAgent.status === "string" ? rawAgent.status : "idle";
   const agentModel = typeof rawAgent.model === "string" ? rawAgent.model : null;
-  const thinkingOptionId =
-    typeof rawAgent.thinkingOptionId === "string" ? rawAgent.thinkingOptionId : null;
+  const thinkingOptionId = resolveThinkingOptionId(rawAgent);
   const createdAt =
     typeof rawAgent.createdAt === "string" ? rawAgent.createdAt : new Date().toISOString();
   const updatedAt =
@@ -798,12 +970,24 @@ export async function getAgentTelemetry(
         .catch(() => emptySummary)
     : Promise.resolve(getLoadedGlobalAnalytics()?.getCachedTodayAndMonthSummary() ?? emptySummary);
 
-  const [quota, summary] = await Promise.all([
+  const liveReportedMax =
+    positiveInt(parsed?.reportedContextWindow) ?? positiveInt(lastUsage?.contextWindowMaxTokens);
+  const modelKey = `${provider}:${(effectiveModelId ?? "").toLowerCase()}`;
+  const agentModelKey = `${agentId}:${modelKey}`;
+
+  const quotaModelHint = agentModel ?? effectiveModelId ?? modelLabel;
+  const [quota, summary, providerCatalogMax] = await Promise.all([
     getQuotaForProvider(provider, paseo, parsed?.embeddedQuota, {
       forceRefresh,
       allowProviderUsageQuery: opts.allowQuotaFetch === true,
+      forceHostUsageRefresh: opts.forceHostUsageRefresh === true,
+      agentId,
+      modelHint: quotaModelHint,
     }),
     summaryPromise,
+    liveReportedMax === null && effectiveModelId
+      ? lookupProviderModelContextWindow(paseo, provider, effectiveModelId)
+      : Promise.resolve<number | null>(null),
     shouldBackfillTimeline
       ? backfillTtftFromTimeline(agentId, paseo, { force: forceRefresh, updatedAt })
       : Promise.resolve(),
@@ -812,10 +996,6 @@ export async function getAgentTelemetry(
   const todayCost = { dateKey: summary.dateKey, totalCostUsd: summary.todayCostUsd };
   const live = getLiveSpeedSnapshot(agentId);
 
-  const liveReportedMax =
-    positiveInt(parsed?.reportedContextWindow) ?? positiveInt(lastUsage?.contextWindowMaxTokens);
-  const modelKey = `${provider}:${(effectiveModelId ?? "").toLowerCase()}`;
-  const agentModelKey = `${agentId}:${modelKey}`;
   if (liveReportedMax !== null) {
     setBoundedCache(observedAgentMaxTokens, agentModelKey, liveReportedMax, MAX_AGENT_CACHE_ENTRIES);
     if (effectiveModelId) {
@@ -826,6 +1006,7 @@ export async function getAgentTelemetry(
   const maxTokens =
     liveReportedMax ??
     observedAgentMaxTokens.get(agentModelKey) ??
+    providerCatalogMax ??
     (effectiveModelId ? observedModelMaxTokens.get(modelKey) : undefined) ??
     modelSpec.contextWindow;
 
@@ -961,12 +1142,12 @@ export async function getAgentTelemetry(
   }
 
   // Fallback when native log is not yet created (e.g., brand-new session or other provider)
-  const inTok = lastUsage?.inputTokens ?? 0;
-  const cachedTok = lastUsage?.cachedInputTokens ?? 0;
-  const outTok = lastUsage?.outputTokens ?? 0;
-  const uncachedIn = Math.max(0, inTok - cachedTok);
-  const totalTok = cachedTok + uncachedIn + outTok;
-  const usedTokens = lastUsage?.contextWindowUsedTokens ?? (inTok > 0 ? inTok + outTok : 0);
+  const normalizedFallback = normalizeFallbackUsageTokens(provider, lastUsage);
+  const cachedTok = normalizedFallback.cachedInputTokens;
+  const outTok = normalizedFallback.outputTokens;
+  const uncachedIn = normalizedFallback.uncachedInputTokens;
+  const totalTok = normalizedFallback.totalTokens;
+  const usedTokens = normalizedFallback.usedTokens;
   const usedPct = maxTokens > 0 ? Math.min(100, Math.round((usedTokens / maxTokens) * 1000) / 10) : 0;
   const fallbackEstimatedCost =
     lastUsage?.totalCostUsd ??
@@ -1143,10 +1324,17 @@ export async function getAgentContextInspector(
     contextWindowMaxTokens?: number;
     contextWindowUsedTokens?: number;
   } | null;
-  const maxTokens =
+  const directMax =
     cachedTel?.context.maxTokens ??
     positiveInt(lastUsage?.contextWindowMaxTokens) ??
-    observedAgentMaxTokens.get(agentModelKey) ??
+    observedAgentMaxTokens.get(agentModelKey);
+  const providerCatalogMax =
+    directMax === undefined && effectiveModelId
+      ? await lookupProviderModelContextWindow(paseo, provider, effectiveModelId)
+      : null;
+  const maxTokens =
+    directMax ??
+    providerCatalogMax ??
     (effectiveModelId ? observedModelMaxTokens.get(modelKey) : undefined) ??
     modelSpec.contextWindow;
   const fallbackUsedTokens =
@@ -1220,10 +1408,13 @@ export async function compactAgentSession(
       error: "Cannot compact an archived agent",
     };
   }
-  if (snap.status === "running") {
+  if (snap.status === "running" || snap.status === "initializing" || snap.status === "closed") {
     return {
       ok: false,
-      error: "Cannot compact while agent is actively running",
+      error:
+        snap.status === "running"
+          ? "Cannot compact while agent is actively running"
+          : `Cannot compact while agent is ${snap.status}`,
     };
   }
 
@@ -1276,6 +1467,7 @@ export function subscribeAgentTelemetry(
   let lastFullReadAtMs = 0;
   let lastUsageStatusKey = extractUsageOrStatusKey(initialSnap);
   let stopStream: (() => void) | null = null;
+  let warmedHostUsage = false;
 
   const syncStreamAttachment = (status: string) => {
     if (closed) return;
@@ -1400,6 +1592,26 @@ export function subscribeAgentTelemetry(
       lastData = data;
       lastUsageStatusKey = extractUsageOrStatusKey(agentSnapshots.get(agentId));
       await pushPayload(data, force);
+      // Non-blocking one-shot host usage cache hydration on visible tab mount when cache is cold/stale.
+      // Never delays initial local telemetry and never sends `forceRefresh` to Paseo Daemon.
+      if (
+        !closed &&
+        !warmedHostUsage &&
+        Boolean(data.provider) &&
+        data.provider !== "unknown" &&
+        isPaseoUsageCacheStale()
+      ) {
+        warmedHostUsage = true;
+        void warmPaseoUsageCache(context.paseo)
+          .then((warmed) => {
+            if (warmed && !closed) {
+              triggerFullEvent(50, false);
+            }
+          })
+          .catch(() => {
+            // ignore transient host usage cache error
+          });
+      }
     } catch {
       // ignore transient error
     } finally {

@@ -277,6 +277,13 @@ export function createCindySettingsScreen(options: {
             />
 
             <SettingsSwitch
+              label={strings.settingsSidebarProjectIcon}
+              hint={strings.settingsSidebarProjectIconHint}
+              value={values.sidebarShowProjectIcon}
+              onValueChange={(v) => applyPatch({ sidebarShowProjectIcon: v })}
+            />
+
+            <SettingsSwitch
               label={strings.settingsSidebarBranch}
               hint={strings.settingsSidebarBranchHint}
               value={values.sidebarShowBranch}

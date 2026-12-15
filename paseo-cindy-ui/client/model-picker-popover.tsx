@@ -3,8 +3,9 @@ import {
   type PluginComposerPillPopoverProps,
   useAgent,
   useComposers,
+  usePaseo,
 } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ProviderIcon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
   memo,
   useCallback,
@@ -25,6 +26,7 @@ import {
   getEngineSvgIcon,
   getFastBoltSvgIcon,
   getStarSvgIcon,
+  hasCustomCindyIcon,
 } from "./icons";
 import {
   type CindySurfaceTokens,
@@ -134,21 +136,176 @@ interface OptimisticSelection {
   readonly fastMode: boolean | null;
 }
 
-function readFastModeOption(composer: PluginComposer | null): boolean | null {
-  if (!composer) return null;
-  const opts = composer.agent.options;
-  if (typeof opts.fast_mode === "boolean") return opts.fast_mode;
-  if (typeof opts.fastMode === "boolean") return opts.fastMode;
+type OptionControlChoiceLike = {
+  readonly value: string;
+  readonly label?: string;
+};
+
+type OptionControlLike =
+  | {
+      readonly type: "toggle";
+      readonly key: string;
+      readonly defaultValue?: boolean;
+    }
+  | {
+      readonly type: "select";
+      readonly key: string;
+      readonly defaultValue?: string;
+      readonly choices: readonly OptionControlChoiceLike[];
+    };
+
+type FastModeControlSpec =
+  | {
+      readonly kind: "toggle";
+      readonly key: string;
+      readonly defaultFast: boolean;
+    }
+  | {
+      readonly kind: "select";
+      readonly key: string;
+      readonly fastValue: string;
+      readonly standardValue: string | null;
+      readonly defaultFast: boolean;
+    };
+
+const MAX_CONTROLS_CACHE = 48;
+const providerControlsCache = new Map<string, readonly OptionControlLike[] | null>();
+const providerControlsInFlight = new Map<string, Promise<readonly OptionControlLike[] | null>>();
+
+export function clearModelPickerControlsCache(): void {
+  providerControlsCache.clear();
+  providerControlsInFlight.clear();
+}
+
+function makeControlsCacheKey(provider: string, modelId: string | null | undefined): string {
+  return `${provider.toLowerCase()}\0${modelId ?? ""}`;
+}
+
+function setCachedProviderControls(
+  key: string,
+  controls: readonly OptionControlLike[] | null,
+): void {
+  if (!providerControlsCache.has(key) && providerControlsCache.size >= MAX_CONTROLS_CACHE) {
+    const oldest = providerControlsCache.keys().next().value;
+    if (oldest !== undefined) providerControlsCache.delete(oldest);
+  }
+  providerControlsCache.set(key, controls);
+}
+
+function isAntigravityProviderId(provider: string | null | undefined): boolean {
+  const p = (provider ?? "").toLowerCase();
+  return p.includes("antigravity") || p === "agy";
+}
+
+function findFastModeControlInList(
+  controls: readonly OptionControlLike[],
+): FastModeControlSpec | null {
+  for (const ctrl of controls) {
+    const k = ctrl.key.toLowerCase();
+    if (
+      ctrl.type === "toggle" &&
+      (k === "fast_mode" || k === "fastmode" || k === "fast")
+    ) {
+      return {
+        kind: "toggle",
+        key: ctrl.key,
+        defaultFast: ctrl.defaultValue === true,
+      };
+    }
+    if (
+      ctrl.type === "select" &&
+      (k === "service_tier" || k === "servicetier" || k === "speed")
+    ) {
+      const fastChoice = ctrl.choices.find((c) => /^(fast|priority)$/i.test(c.value));
+      if (!fastChoice) continue;
+      const defaultChoice =
+        ctrl.defaultValue && ctrl.defaultValue !== fastChoice.value ? ctrl.defaultValue : null;
+      const stdChoice =
+        ctrl.choices.find(
+          (c) =>
+            c.value !== fastChoice.value &&
+            /^(default|standard|auto|normal|flex)$/i.test(c.value),
+        ) ?? ctrl.choices.find((c) => c.value !== fastChoice.value);
+      return {
+        kind: "select",
+        key: ctrl.key,
+        fastValue: fastChoice.value,
+        standardValue: defaultChoice ?? stdChoice?.value ?? null,
+        defaultFast: ctrl.defaultValue === fastChoice.value,
+      };
+    }
+  }
   return null;
 }
 
-function supportsFastMode(provider: string, composer: PluginComposer | null): boolean {
-  const p = provider.toLowerCase();
-  if (p.includes("codex")) return true;
-  if (composer && ("fast_mode" in composer.agent.options || "fastMode" in composer.agent.options)) {
-    return true;
+function resolveFastModeSpec(
+  provider: string | null | undefined,
+  controls: readonly OptionControlLike[] | null | undefined,
+  composer: PluginComposer | null,
+): FastModeControlSpec | null {
+  if (controls && controls.length > 0) {
+    const matched = findFastModeControlInList(controls);
+    if (matched) return matched;
   }
-  return false;
+  if (composer) {
+    const opts = composer.agent.options;
+    if ("fast_mode" in opts && typeof opts.fast_mode === "boolean") {
+      return { kind: "toggle", key: "fast_mode", defaultFast: false };
+    }
+    if ("fastMode" in opts && typeof opts.fastMode === "boolean") {
+      return { kind: "toggle", key: "fastMode", defaultFast: false };
+    }
+    if ("service_tier" in opts) {
+      return {
+        kind: "select",
+        key: "service_tier",
+        fastValue: "fast",
+        standardValue: null,
+        defaultFast: false,
+      };
+    }
+  }
+  if (controls === undefined || controls === null) {
+    const p = (provider ?? "").toLowerCase();
+    if (p.includes("codex")) {
+      return { kind: "toggle", key: "fast_mode", defaultFast: false };
+    }
+  }
+  return null;
+}
+
+function readFastModeOption(
+  composer: PluginComposer | null,
+  spec: FastModeControlSpec | null,
+): boolean | null {
+  if (!composer) return null;
+  const opts = composer.agent.options;
+  if (spec) {
+    const raw = opts[spec.key];
+    if (spec.kind === "toggle") {
+      return typeof raw === "boolean" ? raw : spec.defaultFast;
+    }
+    if (typeof raw === "string") {
+      return raw.toLowerCase() === spec.fastValue.toLowerCase();
+    }
+    return spec.defaultFast;
+  }
+  if (typeof opts.fast_mode === "boolean") return opts.fast_mode;
+  if (typeof opts.fastMode === "boolean") return opts.fastMode;
+  if (typeof opts.service_tier === "string") {
+    return /^(fast|priority)$/i.test(opts.service_tier);
+  }
+  return null;
+}
+
+function buildFastModePatch(
+  spec: FastModeControlSpec,
+  nextFast: boolean,
+): Record<string, boolean | string | null> {
+  if (spec.kind === "select") {
+    return { [spec.key]: nextFast ? spec.fastValue : spec.standardValue };
+  }
+  return { [spec.key]: nextFast };
 }
 
 // ============================================================================
@@ -214,7 +371,7 @@ const CindyModelRow = memo(function CindyModelRow({
         styles.modelRow,
         {
           backgroundColor: isSelected
-            ? tokens.selectedBg
+            ? tokens.selectedAccentBg
             : state.pressed
               ? tokens.selectedBg
               : hovered || isStateHovered(state)
@@ -222,21 +379,32 @@ const CindyModelRow = memo(function CindyModelRow({
                 : "transparent",
           opacity: locked ? 0.8 : 1,
         },
+        isSelected && Platform.OS === "web"
+          ? ({
+              boxShadow: `inset 0 0 0 1px ${tokens.selectedAccentBorder}, inset 0 1px 0 ${tokens.dark ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.72)"}`,
+              transition: "background-color 140ms ease, box-shadow 160ms ease",
+            } as unknown as Record<string, unknown>)
+          : null,
       ]}
       {...HOVER_ROW}
     >
       {/* Row 1: 18px icon box + 8px gap + name + star + sliders + right-aligned effort pill */}
       <View style={styles.modelRowTop}>
         <View style={styles.modelIconBox}>
-          <Icon
-            icon={getBrandSvgIcon(row.provider, row.model.id, {
-              color: engineColor,
-              multicolor: showBrandColor,
-              gradientKey: `ml-${rowUid}`,
-            })}
-            size={13}
-            color={engineColor}
-          />
+          {!hasCustomCindyIcon(row.provider, row.model.id) &&
+          typeof ProviderIcon === "function" ? (
+            <ProviderIcon provider={row.provider} size={13} color={engineColor} />
+          ) : (
+            <Icon
+              icon={getBrandSvgIcon(row.provider, row.model.id, {
+                color: engineColor,
+                multicolor: showBrandColor,
+                gradientKey: `ml-${rowUid}`,
+              })}
+              size={13}
+              color={engineColor}
+            />
+          )}
         </View>
 
         <Text
@@ -313,15 +481,20 @@ const CindyModelRow = memo(function CindyModelRow({
             },
           ]}
         >
-          <Icon
-            icon={getEngineSvgIcon(row.provider, row.model.id, {
-              color: engineColor,
-              multicolor: showBrandColor,
-              gradientKey: `mr-${rowUid}`,
-            })}
-            size={12}
-            color={engineColor}
-          />
+          {!hasCustomCindyIcon(row.provider, row.model.id) &&
+          typeof ProviderIcon === "function" ? (
+            <ProviderIcon provider={row.provider} size={12} color={engineColor} />
+          ) : (
+            <Icon
+              icon={getEngineSvgIcon(row.provider, row.model.id, {
+                color: engineColor,
+                multicolor: showBrandColor,
+                gradientKey: `mr-${rowUid}`,
+              })}
+              size={12}
+              color={engineColor}
+            />
+          )}
           {effortShort ? (
             <Text
               style={[
@@ -383,6 +556,7 @@ export function createCindyModelPickerPopover(options: {
     agentId,
   }: PluginComposerPillPopoverProps) {
     const popoverIconUid = useId();
+    const paseo = usePaseo();
     const composers = useComposers(agentId ? { agentId } : { focused: true });
     const composer = composers[0] ?? null;
     const toast = useToast();
@@ -399,8 +573,97 @@ export function createCindyModelPickerPopover(options: {
     const committedModelId = composer?.agent.model ?? liveAgent?.model ?? null;
     const committedThinkingId =
       composer?.agent.thinking ?? liveAgent?.thinkingOptionId ?? null;
-    const committedFastMode = readFastModeOption(composer);
     const isRunningAgentContext = composer?.context === "agent";
+
+    // On-demand provider option controls lookup (cached, zero background polling, skips Antigravity).
+    const [controlsRevision, setControlsRevision] = useState(0);
+    const mountedPopoverRef = useRef(true);
+    useEffect(() => {
+      mountedPopoverRef.current = true;
+      return () => {
+        mountedPopoverRef.current = false;
+      };
+    }, []);
+
+    const liveAgentControls = useMemo<readonly OptionControlLike[] | null>(() => {
+      if (!agentId) return null;
+      try {
+        const snap = paseo.agents.ref(agentId).current();
+        return Array.isArray(snap?.controls) ? (snap.controls as readonly OptionControlLike[]) : null;
+      } catch {
+        return null;
+      }
+    }, [paseo, agentId, committedProvider, committedModelId, controlsRevision]);
+
+    const getControlsFor = useCallback(
+      (
+        provider: string | null | undefined,
+        modelId: string | null | undefined,
+      ): readonly OptionControlLike[] | null | undefined => {
+        if (!provider) return undefined;
+        if (
+          liveAgentControls &&
+          committedProvider &&
+          provider.toLowerCase() === committedProvider.toLowerCase() &&
+          (!modelId || modelId === committedModelId)
+        ) {
+          return liveAgentControls;
+        }
+        const key = makeControlsCacheKey(provider, modelId);
+        return providerControlsCache.has(key) ? providerControlsCache.get(key) : undefined;
+      },
+      [liveAgentControls, committedProvider, committedModelId, controlsRevision],
+    );
+
+    const ensureControlsLoaded = useCallback(
+      (provider: string | null | undefined, modelId: string | null | undefined) => {
+        if (!provider || isAntigravityProviderId(provider)) return;
+        if (
+          liveAgentControls &&
+          committedProvider &&
+          provider.toLowerCase() === committedProvider.toLowerCase() &&
+          (!modelId || modelId === committedModelId)
+        ) {
+          return;
+        }
+        const key = makeControlsCacheKey(provider, modelId);
+        if (providerControlsCache.has(key) || providerControlsInFlight.has(key)) return;
+        const cwd = liveAgent?.cwd ?? "";
+        const providerSpec = modelId ? `${provider}/${modelId}` : provider;
+        const work = paseo.providers
+          .listControls({ provider: providerSpec, cwd })
+          .then((res) => {
+            const list = Array.isArray(res?.controls)
+              ? (res.controls as readonly OptionControlLike[])
+              : [];
+            setCachedProviderControls(key, list);
+            return list;
+          })
+          .catch(() => {
+            setCachedProviderControls(key, null);
+            return null;
+          })
+          .finally(() => {
+            providerControlsInFlight.delete(key);
+            if (mountedPopoverRef.current) {
+              setControlsRevision((v) => v + 1);
+            }
+          });
+        providerControlsInFlight.set(key, work);
+      },
+      [paseo, liveAgent?.cwd, liveAgentControls, committedProvider, committedModelId],
+    );
+
+    const activeFastSpec = useMemo(
+      () =>
+        resolveFastModeSpec(
+          committedProvider,
+          getControlsFor(committedProvider, committedModelId),
+          composer,
+        ),
+      [committedProvider, committedModelId, getControlsFor, composer],
+    );
+    const committedFastMode = readFastModeOption(composer, activeFastSpec);
 
     // Frame-0 optimistic selection (reconciled automatically when host state catches up)
     const [optimistic, setOptimistic] = useState<OptimisticSelection | null>(null);
@@ -467,7 +730,7 @@ export function createCindyModelPickerPopover(options: {
     const rawPopoverId = useId();
     const popoverRootId = `cindy-model-popover-${rawPopoverId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
-    // Instance-scoped shell width unblocker so flyout expansion clears host width clamps cleanly.
+    // Instance-scoped shell width unblocker so expanding flyout clears host width clamps cleanly.
     const useIsoLayoutEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
     useIsoLayoutEffect(() => {
       if (Platform.OS !== "web" || effectiveCompact) return;
@@ -523,6 +786,15 @@ export function createCindyModelPickerPopover(options: {
       }
       return allFlattened.find((r) => r.isCurrentEngine) ?? allFlattened[0] ?? null;
     }, [rowByKey, allFlattened, inspectedKey, activeProvider, activeModelId]);
+
+    useEffect(() => {
+      if (committedProvider) {
+        ensureControlsLoaded(committedProvider, committedModelId);
+      }
+      if (inspectedRow) {
+        ensureControlsLoaded(inspectedRow.provider, inspectedRow.model.id);
+      }
+    }, [committedProvider, committedModelId, inspectedRow, ensureControlsLoaded]);
 
     const queryLower = searchText.trim().toLowerCase();
 
@@ -623,9 +895,13 @@ export function createCindyModelPickerPopover(options: {
           (activeThinkingId && row.model.thinkingOptions.some((o) => o.id === activeThinkingId)
             ? activeThinkingId
             : row.model.defaultThinkingOptionId);
+        const rowFastSpec = resolveFastModeSpec(
+          row.provider,
+          getControlsFor(row.provider, row.model.id),
+          sameProvider ? composer : null,
+        );
         const nextFast =
-          typeof applyFavoritePreset?.fastMode === "boolean" &&
-          supportsFastMode(row.provider, composer)
+          typeof applyFavoritePreset?.fastMode === "boolean" && rowFastSpec
             ? applyFavoritePreset.fastMode
             : activeFastMode;
 
@@ -666,10 +942,12 @@ export function createCindyModelPickerPopover(options: {
             }
             if (
               typeof applyFavoritePreset?.fastMode === "boolean" &&
-              supportsFastMode(row.provider, composer) &&
+              rowFastSpec &&
               seq === actionSeqRef.current
             ) {
-              await composer.setOptions({ fast_mode: applyFavoritePreset.fastMode });
+              await composer.setOptions(
+                buildFastModePatch(rowFastSpec, applyFavoritePreset.fastMode),
+              );
             }
           } catch (err) {
             if (seq === actionSeqRef.current) {
@@ -689,6 +967,7 @@ export function createCindyModelPickerPopover(options: {
         activeProvider,
         activeThinkingId,
         activeFastMode,
+        getControlsFor,
         isRunningAgentContext,
         handleOpenNativeProviderPicker,
         agentId,
@@ -813,6 +1092,13 @@ export function createCindyModelPickerPopover(options: {
           return;
         }
 
+        const rowFastSpec = resolveFastModeSpec(
+          row.provider,
+          getControlsFor(row.provider, row.model.id),
+          composer,
+        );
+        if (!rowFastSpec) return;
+
         const seq = ++actionSeqRef.current;
         setOptimistic({
           provider: activeProvider,
@@ -822,7 +1108,7 @@ export function createCindyModelPickerPopover(options: {
         });
         void (async () => {
           try {
-            await composer.setOptions({ fast_mode: nextFast });
+            await composer.setOptions(buildFastModePatch(rowFastSpec, nextFast));
             store.updateFavoritePreset(row.provider, row.model.id, { fastMode: nextFast });
           } catch (err) {
             if (seq === actionSeqRef.current) {
@@ -839,6 +1125,7 @@ export function createCindyModelPickerPopover(options: {
         activeProvider,
         activeModelId,
         activeThinkingId,
+        getControlsFor,
         isRunningAgentContext,
         handleOpenNativeProviderPicker,
         favoriteMap,
@@ -851,8 +1138,11 @@ export function createCindyModelPickerPopover(options: {
     const handleResetInspected = useCallback(
       (row: FlattenedModelRow, isRowActive: boolean) => {
         if (isRowActive) {
-          if (row.model.defaultThinkingOptionId) {
+          if (row.model.defaultThinkingOptionId && activeThinkingId !== row.model.defaultThinkingOptionId) {
             handleSelectEffort(row, row.model.defaultThinkingOptionId);
+          }
+          if (activeFastMode) {
+            handleToggleFast(row, false);
           }
           return;
         }
@@ -865,7 +1155,7 @@ export function createCindyModelPickerPopover(options: {
           });
         }
       },
-      [handleSelectEffort, favoriteMap, store],
+      [handleSelectEffort, handleToggleFast, activeThinkingId, activeFastMode, favoriteMap, store],
     );
 
     const handleToggleStar = useCallback(
@@ -899,6 +1189,7 @@ export function createCindyModelPickerPopover(options: {
       });
     }, [store, strings, toast]);
 
+
     const openRowParams = useCallback(
       (row: FlattenedModelRow) => {
         if (effectiveCompact) {
@@ -931,12 +1222,19 @@ export function createCindyModelPickerPopover(options: {
       const isEffortCustomized =
         Boolean(effectiveEffortId) &&
         effectiveEffortId !== inspectedRow.model.defaultThinkingOptionId;
-      const isFastCustomized = !isRowActive && favEntry?.fastMode === true;
+      const isFastCustomized = isRowActive ? activeFastMode === true : favEntry?.fastMode === true;
       const isCustomized = isEffortCustomized || isFastCustomized;
       const canReset =
-        (isRowActive && isEffortCustomized && Boolean(inspectedRow.model.defaultThinkingOptionId)) ||
+        (isRowActive &&
+          ((isEffortCustomized && Boolean(inspectedRow.model.defaultThinkingOptionId)) ||
+            isFastCustomized)) ||
         (!isRowActive && isStarred && isCustomized);
-      const canFast = supportsFastMode(inspectedRow.provider, isRowActive ? composer : null);
+      const inspectedFastSpec = resolveFastModeSpec(
+        inspectedRow.provider,
+        getControlsFor(inspectedRow.provider, inspectedRow.model.id),
+        isRowActive ? composer : null,
+      );
+      const canFast = Boolean(inspectedFastSpec);
       const isCrossProviderRunning = !inspectedRow.isCurrentEngine && isRunningAgentContext;
       const fastDisabled = !composer || (!isRowActive && !isStarred && !isCrossProviderRunning);
       const effectiveFast = isRowActive
@@ -1099,7 +1397,11 @@ export function createCindyModelPickerPopover(options: {
             <Text style={[styles.flyoutSectionLabel, { color: tokens.textTertiary }]}>
               {strings.flyoutEngineLabel}
             </Text>
-            <View style={styles.engineList}>
+            <ScrollView
+              style={styles.engineListScroll}
+              contentContainerStyle={styles.engineList}
+              showsVerticalScrollIndicator={false}
+            >
               {providers.map((p) => {
                 const isThis = p.provider === inspectedRow.provider;
                 const isSessionProvider =
@@ -1129,15 +1431,19 @@ export function createCindyModelPickerPopover(options: {
                       },
                     ]}
                   >
-                    <Icon
-                      icon={getEngineSvgIcon(p.provider, undefined, {
-                        color: brandColor,
-                        multicolor: true,
-                        gradientKey: `fly-${popoverIconUid}-${p.provider}`,
-                      })}
-                      size={13}
-                      color={brandColor}
-                    />
+                    {!hasCustomCindyIcon(p.provider) && typeof ProviderIcon === "function" ? (
+                      <ProviderIcon provider={p.provider} size={13} color={brandColor} />
+                    ) : (
+                      <Icon
+                        icon={getEngineSvgIcon(p.provider, undefined, {
+                          color: brandColor,
+                          multicolor: true,
+                          gradientKey: `fly-${popoverIconUid}-${p.provider}`,
+                        })}
+                        size={13}
+                        color={brandColor}
+                      />
+                    )}
                     <Text
                       style={[
                         styles.engineRowText,
@@ -1157,7 +1463,7 @@ export function createCindyModelPickerPopover(options: {
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
           </View>
 
           {inspectedRow.model.description ? (
@@ -1271,8 +1577,12 @@ export function createCindyModelPickerPopover(options: {
         ]}
         {...mainPanelSurfaceAttr(tokens.dark, effectiveCompact)}
       >
-        {/* 48px Left Source Rail */}
-        <View style={[styles.rail, { borderRightColor: tokens.border }]}>
+        {/* 48px Left Source Rail (scrollable so >9 enabled providers never clip) */}
+        <ScrollView
+          style={[styles.rail, { borderRightColor: tokens.border }]}
+          contentContainerStyle={styles.railContent}
+          showsVerticalScrollIndicator={false}
+        >
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={strings.tabAll}
@@ -1325,15 +1635,19 @@ export function createCindyModelPickerPopover(options: {
                 ]}
                 {...railActiveProps(active, tokens.dark)}
               >
-                <Icon
-                  icon={getBrandSvgIcon(entry.provider, undefined, {
-                    color: iconColor,
-                    multicolor: !active,
-                    gradientKey: `rail-${popoverIconUid}-${entry.provider}`,
-                  })}
-                  size={15}
-                  color={iconColor}
-                />
+                {!hasCustomCindyIcon(entry.provider) && typeof ProviderIcon === "function" ? (
+                  <ProviderIcon provider={entry.provider} size={15} color={iconColor} />
+                ) : (
+                  <Icon
+                    icon={getBrandSvgIcon(entry.provider, undefined, {
+                      color: iconColor,
+                      multicolor: !active,
+                      gradientKey: `rail-${popoverIconUid}-${entry.provider}`,
+                    })}
+                    size={15}
+                    color={iconColor}
+                  />
+                )}
                 {activeProvider?.toLowerCase() === entry.provider.toLowerCase() ? (
                   <View
                     style={[
@@ -1347,7 +1661,7 @@ export function createCindyModelPickerPopover(options: {
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
 
         {/* Right Content Column: Compact Search + Params Header + Grouped Model List + Footer */}
         <View style={styles.mainContent}>
@@ -1622,6 +1936,10 @@ const styles = StyleSheet.create({
   segText: {
     fontSize: 11.5,
   },
+  engineListScroll: {
+    maxHeight: 152,
+    flexGrow: 0,
+  },
   engineList: {
     gap: 2,
   },
@@ -1675,7 +1993,11 @@ const styles = StyleSheet.create({
   },
   rail: {
     width: 48,
+    flexGrow: 0,
+    flexShrink: 0,
     borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  railContent: {
     paddingVertical: 8,
     paddingHorizontal: 6,
     alignItems: "center",

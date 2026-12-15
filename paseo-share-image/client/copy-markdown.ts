@@ -17,6 +17,8 @@ export interface CopyMarkdownContext {
   workspaceName?: string | null;
   branch?: string | null;
   maskPaths?: boolean;
+  /** Whether to include reasoning/thinking blocks in Markdown export (defaults to true to match /copy-md). */
+  includeThinking?: boolean;
   /** When set, copies only the matching conversation turn (user prompt + assistant reply). */
   targetTurn?: TurnTargetHint | null;
 }
@@ -80,7 +82,10 @@ export async function copyAgentAsMarkdown(
     throw new Error("当前对话暂无可复制的消息");
   }
 
-  let messagesToExport = conv.messages;
+  const includeThinking = ctx.includeThinking ?? true;
+  let messagesToExport = includeThinking
+    ? conv.messages
+    : conv.messages.filter((m) => m.role !== "reasoning");
   let singleTurn = false;
 
   if (targetTurn) {
@@ -101,13 +106,13 @@ export async function copyAgentAsMarkdown(
     }
 
     if (match) {
-      const turnChatMessages = conv.messages.filter(
-        (m) =>
-          getMessageTurnKey(m) === match.turnKey &&
-          (m.role === "user" || m.role === "assistant"),
-      );
-      if (turnChatMessages.length > 0) {
-        messagesToExport = turnChatMessages;
+      const turnMessages = conv.messages.filter((m) => {
+        if (getMessageTurnKey(m) !== match.turnKey) return false;
+        if (m.role === "reasoning" && !includeThinking) return false;
+        return true;
+      });
+      if (turnMessages.length > 0) {
+        messagesToExport = turnMessages;
         singleTurn = true;
       } else {
         const turnAllMessages = conv.messages.filter(

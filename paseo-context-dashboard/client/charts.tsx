@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { memo, useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Animated, Platform, Pressable, Text, View } from "react-native";
 import type {
   ContextTrendPoint,
   DailyBucket,
@@ -8,7 +8,13 @@ import type {
   WeekdayBucket,
 } from "../shared/contracts.js";
 import type { DisplayCurrency } from "../shared/settings.js";
-import { ACCENT, TABULAR_NUMS } from "./design.js";
+import {
+  ACCENT,
+  getOpticalPillShadow,
+  isDarkTheme,
+  TABULAR_NUMS,
+  webStyle,
+} from "./design.js";
 import {
   formatCompactTokens,
   formatExactTokens,
@@ -109,17 +115,99 @@ export function SegmentedControl<T extends string>({
   theme: PluginTheme;
   compact?: boolean;
 }) {
+  const dark = isDarkTheme(theme);
+  const layoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+  const hasInitRef = useRef(false);
+  const animRef = useRef<Animated.CompositeAnimation | null>(null);
+  const thumbX = useRef(new Animated.Value(0)).current;
+  const thumbW = useRef(new Animated.Value(0)).current;
+  const [thumbReady, setThumbReady] = useState(false);
+
+  const syncThumb = useCallback(
+    (targetVal: T, immediate: boolean) => {
+      const rect = layoutsRef.current[targetVal];
+      if (!rect || rect.width <= 0) return;
+      animRef.current?.stop();
+      if (immediate || !hasInitRef.current) {
+        thumbX.setValue(rect.x);
+        thumbW.setValue(rect.width);
+        hasInitRef.current = true;
+        setThumbReady(true);
+        return;
+      }
+      const nextAnim = Animated.parallel([
+        Animated.spring(thumbX, {
+          toValue: rect.x,
+          tension: 290,
+          friction: 27,
+          useNativeDriver: false,
+        }),
+        Animated.spring(thumbW, {
+          toValue: rect.width,
+          tension: 290,
+          friction: 27,
+          useNativeDriver: false,
+        }),
+      ]);
+      animRef.current = nextAnim;
+      nextAnim.start(() => {
+        if (animRef.current === nextAnim) animRef.current = null;
+      });
+    },
+    [thumbX, thumbW],
+  );
+
+  useEffect(() => {
+    syncThumb(value, false);
+  }, [value, syncThumb]);
+
+  useEffect(() => {
+    return () => {
+      animRef.current?.stop();
+    };
+  }, []);
+
+  const thumbBg = dark ? theme.colors.surface1 : "#FFFFFF";
+  const pillShadow = useMemo(() => getOpticalPillShadow(theme), [theme]);
+
   return (
     <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        backgroundColor: theme.colors.surface2,
-        borderRadius: 9,
-        padding: 2.5,
-        gap: 2,
-      }}
+      style={[
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          backgroundColor: theme.colors.surface2,
+          borderRadius: 9.5,
+          padding: 2.5,
+          gap: 2,
+          position: "relative",
+        },
+        webStyle({
+          boxShadow: dark
+            ? "inset 0 1px 2px rgba(0,0,0,0.28)"
+            : "inset 0 1px 2px rgba(23,22,21,0.055)",
+        }),
+      ]}
     >
+      {thumbReady ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            {
+              position: "absolute",
+              top: 2.5,
+              bottom: 2.5,
+              left: 0,
+              borderRadius: 7,
+              backgroundColor: thumbBg,
+              width: thumbW,
+              transform: [{ translateX: thumbX }],
+            },
+            pillShadow,
+          ]}
+        />
+      ) : null}
+
       {options.map((opt) => {
         const active = opt.value === value;
         return (
@@ -127,13 +215,27 @@ export function SegmentedControl<T extends string>({
             key={opt.value}
             accessibilityRole="button"
             onPress={() => onChange(opt.value)}
-            style={({ pressed }) => ({
-              paddingHorizontal: compact ? 8.5 : 11,
-              paddingVertical: compact ? 3.5 : 5,
-              borderRadius: 6.5,
-              backgroundColor: active ? theme.colors.surface0 : "transparent",
-              opacity: pressed && !active ? 0.75 : 1,
-            })}
+            onLayout={(e) => {
+              const { x, width } = e.nativeEvent.layout;
+              const prev = layoutsRef.current[opt.value];
+              if (!prev || Math.abs(prev.x - x) > 0.5 || Math.abs(prev.width - width) > 0.5) {
+                layoutsRef.current[opt.value] = { x, width };
+                if (opt.value === value) {
+                  syncThumb(value, !hasInitRef.current);
+                }
+              }
+            }}
+            style={({ pressed }) => [
+              {
+                paddingHorizontal: compact ? 8.5 : 11,
+                paddingVertical: compact ? 3.5 : 5,
+                borderRadius: 7,
+                backgroundColor: !thumbReady && active ? thumbBg : "transparent",
+                opacity: pressed && !active ? 0.72 : 1,
+                zIndex: 1,
+              },
+              webStyle({ cursor: "pointer" }),
+            ]}
           >
             <Text
               numberOfLines={1}
@@ -542,10 +644,12 @@ function formatYAxisTick(
 }
 
 /**
- * V2 Stacked vertical bar chart:
+ * V5 Luma-Grade 0ms Scrubbing Lens Stacked Bar Chart:
  * - Clean left Y-axis with 4 ticks (max / 66% / 33% / 0)
  * - Subtle horizontal guide lines strictly inside plot area
- * - Crisp top pin dot + bar highlight on selected day (no heavy gray column box)
+ * - Top-cap-only stacked bar rounding + crisp 3-way semantic cache stack (blue / slate / emerald)
+ * - 0ms web pointer scrubbing: 22px frosted optical lens band, bottom glowing anchor dot,
+ *   column focus magnification, and smart side-avoiding frosted glass tooltip card.
  */
 export const DailyBarChart = memo(function DailyBarChart({
   buckets,
@@ -556,6 +660,9 @@ export const DailyBarChart = memo(function DailyBarChart({
   theme,
   selectedDate,
   onSelectDate,
+  weekdayLabels,
+  cacheLegendLabels,
+  requestsUnit = "次请求",
 }: {
   buckets: readonly DailyBucket[];
   mode: "cache" | "provider";
@@ -565,7 +672,14 @@ export const DailyBarChart = memo(function DailyBarChart({
   theme: PluginTheme;
   selectedDate: string | null;
   onSelectDate: (date: string) => void;
+  weekdayLabels?: readonly [string, string, string, string, string, string, string];
+  cacheLegendLabels?: { cacheRead: string; uncached: string; output: string };
+  requestsUnit?: string;
 }) {
+  const dark = isDarkTheme(theme);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [plotWidth, setPlotWidth] = useState<number>(480);
+
   const maxVal = useMemo(() => {
     const m = buckets.reduce((acc, b) => Math.max(acc, bucketMetricTotal(b, metric)), 0);
     return m > 0 ? m : 1;
@@ -578,6 +692,32 @@ export const DailyBarChart = memo(function DailyBarChart({
   const barMaxH = Math.max(24, plotHeight - 12);
 
   const yTicks = [maxVal, maxVal * (2 / 3), maxVal * (1 / 3), 0];
+  const isScrubbing = hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < buckets.length;
+  const hoveredBucket = isScrubbing ? buckets[hoveredIdx] ?? null : null;
+
+  const hoverCenterPx = isScrubbing
+    ? ((hoveredIdx + 0.5) / Math.max(1, buckets.length)) * plotWidth
+    : 0;
+  const tipW = 168;
+  const tipLeft = isScrubbing
+    ? hoverCenterPx > plotWidth * 0.52
+      ? Math.max(4, hoverCenterPx - tipW - 16)
+      : Math.min(Math.max(4, plotWidth - tipW - 4), hoverCenterPx + 16)
+    : 0;
+
+  const hoverWeekday = useMemo(() => {
+    if (!hoveredBucket || !weekdayLabels) return "";
+    const parts = hoveredBucket.date.split("-").map(Number);
+    if (parts.length !== 3) return "";
+    const d = new Date(parts[0]!, (parts[1]! || 1) - 1, parts[2]! || 1);
+    return weekdayLabels[(d.getDay() + 6) % 7] ?? "";
+  }, [hoveredBucket, weekdayLabels]);
+
+  const cacheLabels = cacheLegendLabels ?? {
+    cacheRead: "缓存读取",
+    uncached: "未缓存输入",
+    output: "输出",
+  };
 
   return (
     <View style={{ gap: 6 }}>
@@ -604,8 +744,15 @@ export const DailyBarChart = memo(function DailyBarChart({
           ))}
         </View>
 
-        {/* Plot Area */}
-        <View style={{ flex: 1, position: "relative" }}>
+        {/* Plot Area with 0ms Frosted Scrubbing Lens */}
+        <View
+          onLayout={(e) => {
+            const w = Math.round(e.nativeEvent.layout.width);
+            if (w > 60 && Math.abs(w - plotWidth) >= 2) setPlotWidth(w);
+          }}
+          onPointerLeave={() => setHoveredIdx(null)}
+          style={[{ flex: 1, position: "relative" }, webStyle({ cursor: "crosshair" })]}
+        >
           {/* Horizontal guide lines */}
           <View
             pointerEvents="none"
@@ -630,32 +777,105 @@ export const DailyBarChart = memo(function DailyBarChart({
             ))}
           </View>
 
+          {/* 22px Frosted Optical Lens Band + Hairline + Glowing Anchor Dot */}
+          {isScrubbing ? (
+            <View
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                top: plotTopPad - 4,
+                bottom: -2,
+                left: Math.max(0, Math.min(plotWidth - 22, hoverCenterPx - 11)),
+                width: 22,
+                alignItems: "center",
+                zIndex: 2,
+              }}
+            >
+              <View
+                style={[
+                  {
+                    position: "absolute",
+                    top: 0,
+                    bottom: 2,
+                    left: 0,
+                    right: 0,
+                    borderRadius: 7,
+                    backgroundColor: dark
+                      ? "rgba(96, 165, 250, 0.11)"
+                      : "rgba(37, 99, 235, 0.08)",
+                    borderWidth: Platform.OS === "web" ? 0 : 1,
+                    borderColor: dark
+                      ? "rgba(96, 165, 250, 0.28)"
+                      : "rgba(37, 99, 235, 0.20)",
+                  },
+                  webStyle({
+                    backdropFilter: "blur(1.5px) saturate(1.25)",
+                    WebkitBackdropFilter: "blur(1.5px) saturate(1.25)",
+                    boxShadow: dark
+                      ? "inset 0 1px 0 rgba(255,255,255,0.18), 0 0 0 0.75px rgba(96,165,250,0.26)"
+                      : "inset 0 1px 0 rgba(255,255,255,0.58), 0 0 0 0.75px rgba(37,99,235,0.18)",
+                  }),
+                ]}
+              />
+              <View
+                style={{
+                  width: 1.5,
+                  flex: 1,
+                  backgroundColor: dark ? "rgba(96, 165, 250, 0.55)" : "rgba(37, 99, 235, 0.42)",
+                }}
+              />
+              <View
+                style={[
+                  {
+                    width: 9,
+                    height: 9,
+                    borderRadius: 4.5,
+                    backgroundColor: dark ? theme.colors.surface1 : "#FFFFFF",
+                    borderWidth: 2.2,
+                    borderColor: ACCENT.blue,
+                    marginBottom: -2,
+                  },
+                  webStyle({
+                    boxShadow: "0 2px 6px rgba(17, 36, 69, 0.28)",
+                  }),
+                ]}
+              />
+            </View>
+          ) : null}
+
           {/* Bars */}
           <View
             style={{
               flex: 1,
               flexDirection: "row",
               alignItems: "flex-end",
-              gap: isDense ? 3 : 6,
+              gap: isDense ? 3 : 5.5,
               paddingTop: plotTopPad,
               paddingBottom: 1,
               paddingHorizontal: 2,
+              zIndex: 3,
             }}
           >
-            {buckets.map((b) => {
+            {buckets.map((b, idx) => {
               const val = bucketMetricTotal(b, metric);
               const totalBarHeight =
                 val > 0 ? Math.max(4, Math.round((val / maxVal) * barMaxH)) : 0;
               const isSelected = selectedDate === b.date;
+              const isFocused = hoveredIdx === idx;
 
               const stacks: Array<{ key: string; h: number; color: string }> = [];
               if (totalBarHeight > 0) {
                 if (mode === "cache" && metric === "tokens") {
-                  const cacheRatio = b.totalTokens > 0 ? b.cacheReadTokens / b.totalTokens : 0;
-                  const cacheH = Math.round(totalBarHeight * cacheRatio);
-                  const otherH = Math.max(0, totalBarHeight - cacheH);
-                  if (otherH > 0) stacks.push({ key: "other", h: otherH, color: ACCENT.amber });
-                  if (cacheH > 0) stacks.push({ key: "cache", h: cacheH, color: ACCENT.blue });
+                  const cr = b.cacheReadTokens;
+                  const uc = b.uncachedInputTokens + b.cacheWriteTokens;
+                  const ot = b.outputTokens;
+                  const denom = Math.max(1, cr + uc + ot);
+                  const otH = ot > 0 ? Math.max(1, Math.round((totalBarHeight * ot) / denom)) : 0;
+                  const ucH = uc > 0 ? Math.max(1, Math.round((totalBarHeight * uc) / denom)) : 0;
+                  const crH = Math.max(0, totalBarHeight - otH - ucH);
+                  if (otH > 0) stacks.push({ key: "out", h: otH, color: ACCENT.emerald });
+                  if (ucH > 0) stacks.push({ key: "uncached", h: ucH, color: ACCENT.slateMid });
+                  if (crH > 0) stacks.push({ key: "cache", h: crH, color: ACCENT.blue });
                 } else {
                   const agy =
                     metric === "cost"
@@ -690,15 +910,30 @@ export const DailyBarChart = memo(function DailyBarChart({
                   key={b.date}
                   accessibilityRole="button"
                   onPress={() => onSelectDate(b.date)}
-                  style={({ pressed }) => ({
-                    flex: 1,
-                    height: "100%",
-                    justifyContent: "flex-end",
-                    alignItems: "center",
-                    opacity: pressed ? 0.72 : selectedDate && !isSelected ? 0.82 : 1,
-                  })}
+                  onPointerEnter={() => setHoveredIdx(idx)}
+                  style={({ pressed }) => [
+                    {
+                      flex: 1,
+                      height: "100%",
+                      justifyContent: "flex-end",
+                      alignItems: "center",
+                      opacity: pressed
+                        ? 0.72
+                        : isScrubbing
+                          ? isFocused
+                            ? 1
+                            : 0.46
+                          : selectedDate && !isSelected
+                            ? 0.84
+                            : 1,
+                      transform: [{ scaleX: isFocused ? 1.12 : 1 }],
+                    },
+                    webStyle({
+                      transition: "opacity 140ms ease, transform 120ms ease",
+                    }),
+                  ]}
                 >
-                  {isSelected ? (
+                  {isSelected && !isScrubbing ? (
                     <View
                       style={{
                         width: 5,
@@ -711,17 +946,18 @@ export const DailyBarChart = memo(function DailyBarChart({
                   ) : null}
                   <View
                     style={{
-                      width: isDense ? "82%" : "70%",
-                      maxWidth: 26,
-                      borderTopLeftRadius: 3.5,
-                      borderTopRightRadius: 3.5,
-                      borderBottomLeftRadius: 1,
-                      borderBottomRightRadius: 1,
+                      width: isDense ? "82%" : "72%",
+                      maxWidth: 24,
+                      borderTopLeftRadius: 4,
+                      borderTopRightRadius: 4,
+                      borderBottomLeftRadius: 1.5,
+                      borderBottomRightRadius: 1.5,
                       overflow: "hidden",
                       minHeight: val > 0 ? 4 : 2,
                       backgroundColor: val > 0 ? "transparent" : theme.colors.surface2,
-                      borderWidth: isSelected && val > 0 ? 1 : 0,
+                      borderWidth: isSelected && val > 0 ? 1.25 : 0,
                       borderColor: isSelected ? ACCENT.blue : "transparent",
+                      gap: 0.75,
                     }}
                   >
                     {stacks.map((st) => (
@@ -739,13 +975,148 @@ export const DailyBarChart = memo(function DailyBarChart({
               );
             })}
           </View>
+
+          {/* Floating Frosted Glass Scrubbing Tooltip Card */}
+          {hoveredBucket ? (
+            <View
+              pointerEvents="none"
+              style={[
+                {
+                  position: "absolute",
+                  top: 2,
+                  left: tipLeft,
+                  width: tipW,
+                  paddingHorizontal: 10.5,
+                  paddingVertical: 8,
+                  borderRadius: 11,
+                  backgroundColor: dark
+                    ? "rgba(28, 31, 40, 0.90)"
+                    : "rgba(255, 255, 255, 0.88)",
+                  borderWidth: Platform.OS === "web" ? 0 : 1,
+                  borderColor: theme.colors.border,
+                  gap: 3,
+                  zIndex: 10,
+                },
+                webStyle({
+                  backdropFilter: "blur(16px) saturate(1.4)",
+                  WebkitBackdropFilter: "blur(16px) saturate(1.4)",
+                  boxShadow: dark
+                    ? "0 14px 30px rgba(0,0,0,0.56), 0 0 0 0.75px rgba(218,230,255,0.16), inset 0 1px 0 rgba(255,255,255,0.12)"
+                    : "0 12px 26px -6px rgba(20,18,16,0.22), 0 0 0 0.75px rgba(23,22,21,0.15), inset 0 1px 0 rgba(255,255,255,0.72)",
+                }),
+              ]}
+            >
+              <Text style={[{ fontSize: 10, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
+                {hoveredBucket.date}
+                {hoverWeekday ? ` · ${hoverWeekday}` : ""}
+              </Text>
+              <Text
+                style={[
+                  {
+                    fontSize: 13.5,
+                    fontWeight: "700",
+                    letterSpacing: -0.3,
+                    color: theme.colors.foreground,
+                    marginBottom: 2,
+                  },
+                  TABULAR_NUMS,
+                ]}
+              >
+                {metric === "cost"
+                  ? formatMoney(hoveredBucket.estimatedCostUsd, currency)
+                  : metric === "requests"
+                    ? `${formatExactTokens(hoveredBucket.requests)} ${requestsUnit}`
+                    : `${formatCompactTokens(hoveredBucket.totalTokens)} toks`}
+              </Text>
+              {mode === "cache" && metric === "tokens" ? (
+                <>
+                  {[
+                    { lbl: cacheLabels.cacheRead, val: hoveredBucket.cacheReadTokens, col: ACCENT.blue },
+                    {
+                      lbl: cacheLabels.uncached,
+                      val: hoveredBucket.uncachedInputTokens + hoveredBucket.cacheWriteTokens,
+                      col: ACCENT.slateMid,
+                    },
+                    { lbl: cacheLabels.output, val: hoveredBucket.outputTokens, col: ACCENT.emerald },
+                  ].map((r) => (
+                    <View
+                      key={r.lbl}
+                      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                        <View style={{ width: 5.5, height: 5.5, borderRadius: 3, backgroundColor: r.col }} />
+                        <Text style={{ fontSize: 10.5, color: theme.colors.foregroundMuted }}>{r.lbl}</Text>
+                      </View>
+                      <Text style={[{ fontSize: 10.5, fontWeight: "600", color: theme.colors.foreground }, TABULAR_NUMS]}>
+                        {formatCompactTokens(r.val)}
+                      </Text>
+                    </View>
+                  ))}
+                </>
+              ) : (
+                <>
+                  {[
+                    {
+                      lbl: "Antigravity",
+                      col: PROVIDER_COLORS.antigravity,
+                      v:
+                        metric === "cost"
+                          ? hoveredBucket.antigravityCostUsd
+                          : metric === "requests"
+                            ? hoveredBucket.antigravityRequests
+                            : hoveredBucket.antigravityTokens,
+                    },
+                    {
+                      lbl: "Claude",
+                      col: PROVIDER_COLORS.claude,
+                      v:
+                        metric === "cost"
+                          ? hoveredBucket.claudeCostUsd
+                          : metric === "requests"
+                            ? hoveredBucket.claudeRequests
+                            : hoveredBucket.claudeTokens,
+                    },
+                    {
+                      lbl: "Codex",
+                      col: PROVIDER_COLORS.codex,
+                      v:
+                        metric === "cost"
+                          ? hoveredBucket.codexCostUsd
+                          : metric === "requests"
+                            ? hoveredBucket.codexRequests
+                            : hoveredBucket.codexTokens,
+                    },
+                  ]
+                    .filter((r) => r.v > 0)
+                    .map((r) => (
+                      <View
+                        key={r.lbl}
+                        style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}
+                      >
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                          <View style={{ width: 5.5, height: 5.5, borderRadius: 3, backgroundColor: r.col }} />
+                          <Text style={{ fontSize: 10.5, color: theme.colors.foregroundMuted }}>{r.lbl}</Text>
+                        </View>
+                        <Text style={[{ fontSize: 10.5, fontWeight: "600", color: theme.colors.foreground }, TABULAR_NUMS]}>
+                          {metric === "cost"
+                            ? formatMoney(r.v, currency)
+                            : metric === "requests"
+                              ? formatExactTokens(r.v)
+                              : formatCompactTokens(r.v)}
+                        </Text>
+                      </View>
+                    ))}
+                </>
+              )}
+            </View>
+          ) : null}
         </View>
       </View>
 
       {/* X-axis labels aligned with plot area */}
-      <View style={{ flexDirection: "row", paddingLeft: 44, gap: isDense ? 3 : 6, paddingHorizontal: 2 }}>
+      <View style={{ flexDirection: "row", paddingLeft: 44, gap: isDense ? 3 : 5.5, paddingHorizontal: 2 }}>
         {buckets.map((b, idx) => {
-          const isSelected = selectedDate === b.date;
+          const isSelected = selectedDate === b.date || hoveredIdx === idx;
           const show =
             isSelected ||
             idx === 0 ||
@@ -871,14 +1242,28 @@ export const WeekdayDistributionChart = memo(function WeekdayDistributionChart({
   );
 });
 
-// Restrained blue scale calibrated for both Light and Dark Paseo themes
-const HEATMAP_BLUE_COLORS = [
-  null,
-  "rgba(59, 130, 246, 0.20)",
-  "rgba(59, 130, 246, 0.44)",
-  "rgba(37, 99, 235, 0.72)",
-  "#1D4ED8",
-] as const;
+// Theme-calibrated & metric-aware heatmap palettes (luminous in Dark, crisp paper-ink in Light)
+function getHeatmapScale(metric: HeatmapMetricMode, dark: boolean): readonly (string | null)[] {
+  const rgb =
+    metric === "cost"
+      ? dark
+        ? "251, 191, 36"
+        : "217, 119, 6"
+      : metric === "sessions"
+        ? dark
+          ? "52, 211, 153"
+          : "14, 159, 110"
+        : dark
+          ? "96, 165, 250"
+          : "37, 99, 235";
+  return [
+    null,
+    `rgba(${rgb}, 0.22)`,
+    `rgba(${rgb}, 0.46)`,
+    `rgba(${rgb}, 0.72)`,
+    `rgba(${rgb}, 0.96)`,
+  ];
+}
 
 export type HeatmapMetricMode = "tokens" | "sessions" | "cost";
 
@@ -901,6 +1286,7 @@ const HeatmapDayCell = memo(function HeatmapDayCell({
   selectedBorderColor: string;
   onSelectDate: (date: string) => void;
 }) {
+  const [hovered, setHovered] = useState(false);
   const handlePress = useCallback(() => {
     onSelectDate(date);
   }, [onSelectDate, date]);
@@ -911,19 +1297,22 @@ const HeatmapDayCell = memo(function HeatmapDayCell({
       height: cellHeight,
       borderRadius: 3,
       backgroundColor: fill,
-      borderWidth: isSelected ? 1.5 : isToday ? 1 : 0,
+      borderWidth: isSelected ? 1.5 : hovered ? 1.25 : isToday ? 1 : 0,
       borderColor: isSelected
-        ? selectedBorderColor
-        : isToday
-          ? ACCENT.blue
-          : "transparent",
+        ? ACCENT.blue
+        : hovered
+          ? selectedBorderColor
+          : isToday
+            ? ACCENT.blue
+            : "transparent",
     }),
-    [cellHeight, fill, isSelected, isToday, selectedBorderColor],
+    [cellHeight, fill, isSelected, hovered, isToday, selectedBorderColor],
   );
 
   const resolveStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       baseStyle,
+      webStyle({ cursor: inFuture ? "default" : "pointer" }),
       { opacity: inFuture ? 0.25 : pressed ? 0.72 : 1 },
     ],
     [baseStyle, inFuture],
@@ -934,6 +1323,10 @@ const HeatmapDayCell = memo(function HeatmapDayCell({
       accessibilityRole="button"
       disabled={inFuture}
       onPress={handlePress}
+      onPointerEnter={() => {
+        if (!inFuture) setHovered(true);
+      }}
+      onPointerLeave={() => setHovered(false)}
       style={resolveStyle}
     />
   );
@@ -1002,6 +1395,8 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
     return `${y}-${m}-${day}`;
   }, []);
 
+  const dark = isDarkTheme(theme);
+  const heatScale = useMemo(() => getHeatmapScale(metric, dark), [metric, dark]);
   const gap = compact ? 3 : 3.5;
   const cellHeight = compact ? 13 : 14;
   const totalWeeks = Math.max(1, weeks.length);
@@ -1064,7 +1459,7 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
                       ? cell.costLevel
                       : cell.tokenLevel;
                 const fill =
-                  HEATMAP_BLUE_COLORS[Math.max(0, Math.min(4, level))] ?? theme.colors.surface2;
+                  heatScale[Math.max(0, Math.min(4, level))] ?? theme.colors.surface2;
                 return (
                   <HeatmapDayCell
                     key={cell.date}
@@ -1098,7 +1493,7 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
                 width: 10,
                 height: 10,
                 borderRadius: 2.5,
-                backgroundColor: HEATMAP_BLUE_COLORS[lvl] ?? theme.colors.surface2,
+                backgroundColor: heatScale[lvl] ?? theme.colors.surface2,
               }}
             />
           ))}

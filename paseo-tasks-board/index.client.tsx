@@ -90,49 +90,52 @@ export default function contribute(client: PluginClientContext) {
     syncSidebarPlacement();
   });
 
-  const removeGlobalQuickApprove = registerGlobalQuickApprove((choice) => {
-    const settings = store.getSettings();
-    // Use real DOM visibility on web so hidden-mounted Tasks Board screen never blocks global 1/2/3.
-    const boardCurrentlyVisible = store.isBoardShortcutActive() && isBoardRootVisible();
-    if (!settings.globalQuickApprove || boardCurrentlyVisible) {
-      return false;
-    }
-    const target = store.getQuickApproveTarget(null, { unfiltered: true });
-    if (
-      !target ||
-      isAntigravityProvider(target.task.provider, target.task.providerLabel) ||
-      store.isAgentBusy(target.task.id)
-    ) {
-      return false;
-    }
-    if (choice === "session") {
-      const strings = store.getStrings();
-      const resolved = resolvePermissionChoices(target.permission, {
-        allowOnce: strings.actionAllowOnce,
-        allowSession: strings.actionAllowSession,
-        deny: strings.actionDeny,
-      });
-      if (!resolved?.session) {
+  const removeGlobalQuickApprove = registerGlobalQuickApprove(
+    () => store.getSettings().globalQuickApprove,
+    (choice) => {
+      const settings = store.getSettings();
+      // Use real DOM visibility on web so hidden-mounted Tasks Board screen never blocks global 1/2/3.
+      const boardCurrentlyVisible = store.isBoardShortcutActive() && isBoardRootVisible();
+      if (!settings.globalQuickApprove || boardCurrentlyVisible) {
         return false;
       }
-    }
-    void store.quickApprovePermission(choice, target.task.id, { unfiltered: true }).then((res) => {
-      if (!res.handled) return;
-      const strings = store.getStrings();
-      if (res.ok) {
-        const msg =
-          choice === "once"
-            ? strings.toastPermissionOnce(res.taskTitle)
-            : choice === "session"
-              ? strings.toastPermissionSession(res.taskTitle)
-              : strings.toastPermissionDenied(res.taskTitle);
-        showWebQuickToast(msg, choice === "deny" ? "info" : "success");
-      } else {
-        showWebQuickToast(strings.toastActionFailed(res.error ?? "Unknown error"), "error");
+      const target = store.getQuickApproveTarget(null, { unfiltered: true });
+      if (
+        !target ||
+        isAntigravityProvider(target.task.provider, target.task.providerLabel) ||
+        store.isAgentBusy(target.task.id)
+      ) {
+        return false;
       }
-    });
-    return true;
-  });
+      if (choice === "session") {
+        const strings = store.getStrings();
+        const resolved = resolvePermissionChoices(target.permission, {
+          allowOnce: strings.actionAllowOnce,
+          allowSession: strings.actionAllowSession,
+          deny: strings.actionDeny,
+        });
+        if (!resolved?.session) {
+          return false;
+        }
+      }
+      void store.quickApprovePermission(choice, target.task.id, { unfiltered: true }).then((res) => {
+        if (!res.handled) return;
+        const strings = store.getStrings();
+        if (res.ok) {
+          const msg =
+            choice === "once"
+              ? strings.toastPermissionOnce(res.taskTitle)
+              : choice === "session"
+                ? strings.toastPermissionSession(res.taskTitle)
+                : strings.toastPermissionDenied(res.taskTitle);
+          showWebQuickToast(msg, choice === "deny" ? "info" : "success");
+        } else {
+          showWebQuickToast(strings.toastActionFailed(res.error ?? "Unknown error"), "error");
+        }
+      });
+      return true;
+    },
+  );
 
   return () => {
     removeGlobalQuickApprove();

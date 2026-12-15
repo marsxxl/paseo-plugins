@@ -752,6 +752,7 @@ export class ChromeRenderer {
 
   private staleProfilesPruned = false;
   private onIdleShutdownCb?: () => void;
+  private launchAbortCallback: (() => void) | null = null;
 
   setOnIdleShutdown(cb: (() => void) | undefined): void {
     this.onIdleShutdownCb = cb;
@@ -880,6 +881,9 @@ export class ChromeRenderer {
 
         const cleanup = () => {
           clearTimeout(timer);
+          if (this.launchAbortCallback === abortLaunch) {
+            this.launchAbortCallback = null;
+          }
           proc.stderr?.off("data", onStderrData);
           proc.stderr?.resume();
           proc.off("error", onProcError);
@@ -899,6 +903,15 @@ export class ChromeRenderer {
           cleanup();
           reject(err);
         };
+
+        const abortLaunch = () => {
+          finishReject(new NonRetryableRenderError("Chrome renderer disposed during launch"));
+        };
+        this.launchAbortCallback = abortLaunch;
+        if (this.disposed) {
+          abortLaunch();
+          return;
+        }
 
         const timer = setTimeout(() => {
           finishReject(new Error(`启动无头 Chrome 超时。stderr: ${stderrBuf.slice(-400)}`));
@@ -1531,6 +1544,7 @@ export class ChromeRenderer {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.cancelIdleShutdown();
+    this.launchAbortCallback?.();
     await this.shutdownBrowser();
     await this.launchPromise?.catch(() => undefined);
     await this.queue.catch(() => undefined);

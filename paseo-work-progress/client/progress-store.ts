@@ -25,7 +25,7 @@ import {
   computeStepStats,
   describeToolCall,
   extractProgressFromTimelineItem,
-  isProgressToolName,
+  isProgressToolCall,
   type ParsedProgressUpdate,
   type StepSummaryStats,
   type SynthesizedStage,
@@ -67,6 +67,7 @@ export interface AgentProgressSnapshot {
   agentStatus: PaseoAgent["status"];
   isRunning: boolean;
   waitingCount: number;
+  heartbeatCount: number;
   isWaitingBackground: boolean;
   lastTurnOutcome: TurnOutcome;
   source: ProgressSource | null;
@@ -114,6 +115,8 @@ interface InternalAgentState {
   provider: string;
   agentStatus: PaseoAgent["status"];
   waitingCount: number;
+  heartbeatCount: number;
+  awaitingNextTurn: boolean;
   lastTurnOutcome: TurnOutcome;
   source: ProgressSource | null;
   steps: TrackedStep[];
@@ -195,26 +198,60 @@ function isAgentActiveStatus(status: PaseoAgent["status"]): boolean {
   return status === "running" || status === "initializing";
 }
 
-function extractWaitingCount(agent: PaseoAgent): number {
-  const rawWaitingOn = (agent as { waitingOn?: unknown }).waitingOn;
-  const waitingOn =
-    typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn > 0
-      ? Math.floor(rawWaitingOn)
-      : 0;
-  const bg = agent.backgroundWork as
-    | { count?: unknown; runningCount?: unknown }
-    | undefined;
-  const rawBg = bg?.runningCount ?? bg?.count;
-  const bgCount =
-    typeof rawBg === "number" && Number.isFinite(rawBg) && rawBg > 0
-      ? Math.floor(rawBg)
-      : 0;
-  return Math.max(waitingOn, bgCount);
+function asNonNegativeInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
 }
 
+function extractHeartbeatCount(agent: PaseoAgent): number {
+  const bg = agent.backgroundWork as { heartbeatCount?: unknown } | undefined;
+  return asNonNegativeInt(bg?.heartbeatCount) ?? 0;
+}
+
+function extractWaitingCount(agent: PaseoAgent): number {
+  const rawWaitingOn = asNonNegativeInt((agent as { waitingOn?: unknown }).waitingOn);
+  if (rawWaitingOn !== null) {
+    return rawWaitingOn;
+  }
+  const bg = agent.backgroundWork as
+    | { count?: unknown; runningCount?: unknown; heartbeatCount?: unknown }
+    | undefined;
+  const runningCount = asNonNegativeInt(bg?.runningCount);
+  if (runningCount !== null) {
+    return runningCount;
+  }
+  const totalCount = asNonNegativeInt(bg?.count);
+  if (totalCount !== null) {
+    const heartbeatCount = asNonNegativeInt(bg?.heartbeatCount) ?? 0;
+    return Math.max(0, totalCount - heartbeatCount);
+  }
+  return 0;
+}
+
+function resolveEffectiveAgentStatus(agent: PaseoAgent): PaseoAgent["status"] {
+  if (agent.status === "idle" && agent.nextTurnPending === true) {
+    return "running";
+  }
+  return agent.status;
+}
+
+const ANTIGRAVITY_PROVIDER_RE = /antigravity|\bagy\b|(?:^|[_/-])agy(?:$|[_/-])/i;
+
 function isAntigravityProvider(provider: string | null | undefined): boolean {
-  const low = (provider ?? "").trim().toLowerCase();
-  return low === "antigravity" || low === "agy" || low.includes("antigravity");
+  return typeof provider === "string" && ANTIGRAVITY_PROVIDER_RE.test(provider);
+}
+
+function tryResolveHostId(client: PluginClientContext): string | null {
+  try {
+    const serverId = client.paseo.agents.ref("_host_probe_").address?.serverId;
+    if (typeof serverId === "string" && serverId.trim()) {
+      return serverId.trim();
+    }
+  } catch {
+    // Host server info may not be available yet; fallback to component host.id or default key.
+  }
+  return null;
 }
 
 function areStepsTerminal(stats: StepSummaryStats): boolean {
@@ -314,10 +351,9 @@ export class WorkProgressStore {
   >();
   private persistCacheTimer: ReturnType<typeof setTimeout> | null = null;
   private persistCacheDirty = false;
-  private foregroundHydrateTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingForegroundAgentId: string | null = null;
-  private pendingForegroundPriority: "focused" | "mounted" | null = null;
-  private lastForegroundAgentId: string | null = null;
+  private readonly foregroundHydrateTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly activeForegroundAgentIds = new Set<string>();
+  private readonly lastStatusRefreshAt = new Map<string, number>();
   private readonly hydrateQueue: Array<{
     state: InternalAgentState;
     attempt: number;
@@ -334,6 +370,7 @@ export class WorkProgressStore {
 
   private settings: WorkProgressSettingsValues;
   private lastCachedSettingsJson: string | null;
+  private hostId: string | null;
   private hasLiveUpdate = false;
   private agentListSub: OwnedAgentListSubscription | null = null;
   private agentListObserverUnsub: (() => void) | null = null;
@@ -350,7 +387,55 @@ export class WorkProgressStore {
     const cached = readCachedWorkProgressSettings();
     this.settings = cached ?? DEFAULT_WORK_PROGRESS_SETTINGS;
     this.lastCachedSettingsJson = cached ? JSON.stringify(cached) : null;
-    this.cachedProgressMap = readCachedAgentProgressMap();
+    this.hostId = tryResolveHostId(client);
+    this.cachedProgressMap = readCachedAgentProgressMap(this.hostId);
+  }
+
+  setHostId(hostId: string | null | undefined): void {
+    if (this.disposed) return;
+    const normalized = typeof hostId === "string" ? hostId.trim() : "";
+    if (!normalized || this.hostId === normalized) return;
+    if (this.hostId !== null) return;
+    this.hostId = normalized;
+
+    const hostCache = readCachedAgentProgressMap(normalized);
+    const preserved = new Map<string, CachedAgentProgressEntry>();
+    for (const [id, entry] of this.cachedProgressMap.entries()) {
+      if (this.states.has(id)) {
+        preserved.set(id, entry);
+      }
+    }
+    this.cachedProgressMap.clear();
+    for (const [id, entry] of hostCache.entries()) {
+      this.cachedProgressMap.set(id, entry);
+    }
+    for (const [id, entry] of preserved.entries()) {
+      const existing = this.cachedProgressMap.get(id);
+      if (!existing || entry.savedAtMs >= existing.savedAtMs) {
+        this.cachedProgressMap.set(id, entry);
+      }
+    }
+    for (const [id, state] of this.states.entries()) {
+      if (state.hydrated || isAgentActiveStatus(state.agentStatus) || state.steps.length > 0) {
+        continue;
+      }
+      const cached = this.cachedProgressMap.get(id);
+      if (cached && cached.steps.length > 0) {
+        state.source = cached.source;
+        state.steps = cached.steps.map((s) => ({ ...s }));
+        state.planNote = cached.planNote;
+        state.turnStartedAtMs = cached.turnStartedAtMs;
+        state.turnEndedAtMs = cached.turnEndedAtMs;
+        state.stepsStartedAtMs = cached.stepsStartedAtMs;
+        state.stepsEndedAtMs = cached.stepsEndedAtMs;
+        state.lastTurnOutcome =
+          state.agentStatus === "error" ? "failed" : cached.lastTurnOutcome;
+        state.cachedAgentUpdatedAtMs = cached.cachedAgentUpdatedAtMs ?? null;
+        state.seededFromCache = true;
+        this.rebuildSnapshot(state);
+        this.emitAgent(state);
+      }
+    }
   }
 
   getSettings(): WorkProgressSettingsValues {
@@ -568,6 +653,7 @@ export class WorkProgressStore {
         void Promise.resolve(result.subscription?.release()).catch(() => {});
         return;
       }
+      this.setHostId(tryResolveHostId(this.client));
       this.agentListSub = result.subscription ?? null;
       if (this.agentListSub) {
         let syncedFromSub = false;
@@ -609,9 +695,13 @@ export class WorkProgressStore {
       }
       if (isActive) {
         this.ensureSubscribed(existing);
-        // Self-heal if an active->idle transition was missed while disconnected or paused.
+        // Self-heal if an active->idle transition was missed while disconnected or paused,
+        // with a 25s per-agent cooldown so long silent runs never hammer `ref.refresh()`.
+        const nowMs = Date.now();
+        const lastRefreshMs = this.lastStatusRefreshAt.get(agentId) ?? 0;
         if (
-          Date.now() - existing.lastUpdatedAtMs > 25_000 &&
+          nowMs - existing.lastUpdatedAtMs > 25_000 &&
+          nowMs - lastRefreshMs > 25_000 &&
           !this.pendingFetches.has(agentId)
         ) {
           void this.refreshAgentStatus(agentId);
@@ -639,29 +729,20 @@ export class WorkProgressStore {
    */
   scheduleForegroundHydrate(
     agentId: string,
-    priority: "focused" | "mounted" = "mounted",
+    _priority: "focused" | "mounted" = "mounted",
   ): void {
     if (this.disposed || !agentId || this.archivedAgentIds.has(agentId)) return;
-    // Never let a hidden keep-alive mounted composer overwrite a pending focused composer slot.
-    if (
-      priority === "mounted" &&
-      this.foregroundHydrateTimer !== null &&
-      this.pendingForegroundPriority === "focused" &&
-      this.pendingForegroundAgentId !== agentId
-    ) {
-      return;
+
+    // Track up to 16 active foreground panes independently so split-pane tabs never cancel
+    // or evict each other's hydration timers.
+    if (this.activeForegroundAgentIds.has(agentId)) {
+      this.activeForegroundAgentIds.delete(agentId);
+    } else if (this.activeForegroundAgentIds.size >= 16) {
+      const oldest = this.activeForegroundAgentIds.values().next().value;
+      if (oldest !== undefined) this.activeForegroundAgentIds.delete(oldest);
     }
-    if (
-      priority === "focused" &&
-      this.foregroundHydrateTimer !== null &&
-      this.pendingForegroundAgentId !== agentId
-    ) {
-      clearTimeout(this.foregroundHydrateTimer);
-      this.foregroundHydrateTimer = null;
-      this.pendingForegroundAgentId = null;
-      this.pendingForegroundPriority = null;
-    }
-    this.lastForegroundAgentId = agentId;
+    this.activeForegroundAgentIds.add(agentId);
+
     const existing = this.states.get(agentId);
     if (existing) {
       if (existing.hydrated || existing.hydrating) return;
@@ -685,26 +766,39 @@ export class WorkProgressStore {
         return;
       }
     }
-    if (this.pendingForegroundAgentId === agentId && this.foregroundHydrateTimer !== null) {
-      if (priority === "focused") {
-        this.pendingForegroundPriority = "focused";
-      }
+
+    if (this.foregroundHydrateTimers.has(agentId)) {
       return;
     }
-    if (this.foregroundHydrateTimer !== null) {
-      clearTimeout(this.foregroundHydrateTimer);
-    }
-    this.pendingForegroundAgentId = agentId;
-    this.pendingForegroundPriority = priority;
-    this.foregroundHydrateTimer = setTimeout(() => {
-      const targetId = this.pendingForegroundAgentId;
-      this.foregroundHydrateTimer = null;
-      this.pendingForegroundAgentId = null;
-      this.pendingForegroundPriority = null;
-      if (!this.disposed && targetId && !this.archivedAgentIds.has(targetId)) {
-        this.ensureTracked(targetId, { hydrateIdle: true });
+    if (this.foregroundHydrateTimers.size >= 16) {
+      const oldestEntry = this.foregroundHydrateTimers.entries().next().value;
+      if (oldestEntry) {
+        clearTimeout(oldestEntry[1]);
+        this.foregroundHydrateTimers.delete(oldestEntry[0]);
       }
-    }, FOREGROUND_HYDRATE_DEBOUNCE_MS);
+    }
+
+    // If initial `agents.list()` has not populated yet, wait slightly longer so provider metadata
+    // arrives first and idle Antigravity sessions skip unnecessary `ref.refresh()` calls.
+    const delayMs =
+      !existing && !this.hasLiveUpdate
+        ? Math.max(FOREGROUND_HYDRATE_DEBOUNCE_MS, 320)
+        : FOREGROUND_HYDRATE_DEBOUNCE_MS;
+
+    const timer = setTimeout(() => {
+      this.foregroundHydrateTimers.delete(agentId);
+      if (this.disposed || this.archivedAgentIds.has(agentId)) return;
+      const latest = this.states.get(agentId);
+      if (
+        latest &&
+        !isAgentActiveStatus(latest.agentStatus) &&
+        isAntigravityProvider(latest.provider)
+      ) {
+        return;
+      }
+      this.ensureTracked(agentId, { hydrateIdle: true });
+    }, delayMs);
+    this.foregroundHydrateTimers.set(agentId, timer);
   }
 
   /**
@@ -827,38 +921,84 @@ export class WorkProgressStore {
     if (data.deltaAction && !state.seededHasReplace && !state.seededFromCache) {
       if (data.deltaAction.kind === "create" && data.steps.length > 0) {
         const incoming = data.steps[0];
-        if (state.steps.some((s) => s.id === incoming.id)) return false;
-        state.source = data.source;
-        state.steps = [
-          ...state.steps,
-          {
+        const existingIdx = state.steps.findIndex(
+          (s) => s.id === incoming.id || (s.callId !== undefined && s.callId === data.callId),
+        );
+        if (existingIdx >= 0) {
+          const prev = state.steps[existingIdx];
+          const nextStep: TrackedStep = {
+            ...prev,
             id: incoming.id,
             callId: data.callId,
             title: incoming.title,
             ...(incoming.activeLabel ? { activeLabel: incoming.activeLabel } : {}),
             status: incoming.status,
-          },
-        ];
+          };
+          if (sameTrackedStep(prev, nextStep)) return false;
+          const nextSteps = [...state.steps];
+          nextSteps[existingIdx] = nextStep;
+          state.steps = nextSteps;
+        } else {
+          state.source = data.source;
+          state.steps = [
+            ...state.steps,
+            {
+              id: incoming.id,
+              callId: data.callId,
+              title: incoming.title,
+              ...(incoming.activeLabel ? { activeLabel: incoming.activeLabel } : {}),
+              status: incoming.status,
+            },
+          ];
+        }
         if (timestampMs > state.lastUpdatedAtMs) {
           state.lastUpdatedAtMs = timestampMs;
         }
         return true;
       }
-      if (data.deltaAction.kind === "update" && data.deltaAction.status) {
-        const title = data.deltaAction.title;
+      if (data.deltaAction.kind === "update") {
+        const targetId = data.deltaAction.taskId;
+        const rawTitle = data.deltaAction.title;
+        const isPlaceholderTitle = Boolean(targetId && rawTitle === `#${targetId}`);
+        const renamedTitle = !isPlaceholderTitle && rawTitle ? rawTitle : undefined;
         const nextStatus = data.deltaAction.status;
+        if (!renamedTitle && !nextStatus) return false;
+
         let updated = false;
+        const matchById = Boolean(targetId && state.steps.some((s) => s.id === targetId));
         const nextSteps = state.steps.map((s) => {
-          if (s.title === title || `#${s.id}` === title) {
-            if (s.status !== nextStatus) {
-              updated = true;
-              return { ...s, status: nextStatus };
-            }
+          const matched = matchById
+            ? s.id === targetId
+            : s.title === rawTitle || `#${s.id}` === rawTitle;
+          if (!matched) return s;
+          const resolvedTitle = matchById && renamedTitle ? renamedTitle : s.title;
+          const resolvedStatus = nextStatus ?? s.status;
+          if (s.title !== resolvedTitle || s.status !== resolvedStatus) {
+            updated = true;
+            return { ...s, title: resolvedTitle, status: resolvedStatus };
           }
           return s;
         });
         if (updated) {
           state.steps = nextSteps;
+          if (timestampMs > state.lastUpdatedAtMs) {
+            state.lastUpdatedAtMs = timestampMs;
+          }
+          return true;
+        }
+      }
+      if (data.deltaAction.kind === "delete") {
+        const targetId = data.deltaAction.taskId;
+        const rawTitle = data.deltaAction.title;
+        const matchById = Boolean(targetId && state.steps.some((s) => s.id === targetId));
+        const nextSteps = state.steps.filter((s) =>
+          matchById ? s.id !== targetId : s.title !== rawTitle && `#${s.id}` !== rawTitle,
+        );
+        if (nextSteps.length !== state.steps.length) {
+          state.steps = nextSteps;
+          if (timestampMs > state.lastUpdatedAtMs) {
+            state.lastUpdatedAtMs = timestampMs;
+          }
           return true;
         }
       }
@@ -971,11 +1111,22 @@ export class WorkProgressStore {
   private flushCachedProgress(): void {
     if (!this.persistCacheDirty) return;
     this.persistCacheDirty = false;
-    writeCachedAgentProgressMap(this.cachedProgressMap);
+    if (!this.hostId) {
+      const detected = tryResolveHostId(this.client);
+      if (detected) {
+        this.hostId = detected;
+      }
+    }
+    writeCachedAgentProgressMap(this.cachedProgressMap, this.hostId);
   }
 
   private async refreshAgentStatus(agentId: string): Promise<void> {
     if (this.disposed || this.pendingFetches.has(agentId)) return;
+    if (this.lastStatusRefreshAt.size >= MAX_TRACKED_STATES) {
+      const oldest = this.lastStatusRefreshAt.keys().next().value;
+      if (oldest !== undefined) this.lastStatusRefreshAt.delete(oldest);
+    }
+    this.lastStatusRefreshAt.set(agentId, Date.now());
     this.pendingFetches.add(agentId);
     try {
       const refreshed = await this.client.paseo.agents.ref(agentId).refresh();
@@ -983,8 +1134,9 @@ export class WorkProgressStore {
       const existing = this.states.get(agentId);
       if (!existing) return;
       if (
-        existing.agentStatus !== refreshed.agent.status ||
-        existing.waitingCount !== extractWaitingCount(refreshed.agent)
+        existing.agentStatus !== resolveEffectiveAgentStatus(refreshed.agent) ||
+        existing.waitingCount !== extractWaitingCount(refreshed.agent) ||
+        existing.heartbeatCount !== extractHeartbeatCount(refreshed.agent)
       ) {
         this.handleAgentUpdate({ kind: "upsert", agent: refreshed.agent });
       }
@@ -996,13 +1148,12 @@ export class WorkProgressStore {
   }
 
   dispose(): void {
-    if (this.foregroundHydrateTimer !== null) {
-      clearTimeout(this.foregroundHydrateTimer);
-      this.foregroundHydrateTimer = null;
+    for (const timer of this.foregroundHydrateTimers.values()) {
+      clearTimeout(timer);
     }
-    this.pendingForegroundAgentId = null;
-    this.pendingForegroundPriority = null;
-    this.lastForegroundAgentId = null;
+    this.foregroundHydrateTimers.clear();
+    this.activeForegroundAgentIds.clear();
+    this.lastStatusRefreshAt.clear();
     if (this.persistCacheTimer !== null) {
       clearTimeout(this.persistCacheTimer);
       this.persistCacheTimer = null;
@@ -1078,19 +1229,20 @@ export class WorkProgressStore {
       const prevStatus = this.states.get(agent.id)?.agentStatus;
       const state = this.upsertAgentFromSnapshot(agent);
       state.lastTouchedAtMs = now;
-      if (isAgentActiveStatus(agent.status)) {
+      const effectiveStatus = resolveEffectiveAgentStatus(agent);
+      if (isAgentActiveStatus(effectiveStatus)) {
         this.ensureSubscribed(state);
         if (!state.hydrated) {
           toHydrate.push(state);
         }
       } else if (prevStatus && isAgentActiveStatus(prevStatus)) {
-        this.handleActiveToIdleTransition(state, agent.status);
+        this.handleActiveToIdleTransition(state, effectiveStatus);
       }
     }
 
     if (!result.pageInfo.hasMore) {
       for (const [agentId, state] of [...this.states.entries()]) {
-        if (!seenIds.has(agentId) && agentId !== this.lastForegroundAgentId) {
+        if (!seenIds.has(agentId) && !this.activeForegroundAgentIds.has(agentId)) {
           this.removeState(agentId, state);
           this.emitAgentById(agentId, state.workspaceId);
         }
@@ -1170,18 +1322,18 @@ export class WorkProgressStore {
     }
   }
 
+  private clearForegroundHydrateForAgent(agentId: string): void {
+    this.activeForegroundAgentIds.delete(agentId);
+    this.lastStatusRefreshAt.delete(agentId);
+    const timer = this.foregroundHydrateTimers.get(agentId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.foregroundHydrateTimers.delete(agentId);
+    }
+  }
+
   private markArchivedAgent(agentId: string): void {
-    if (this.lastForegroundAgentId === agentId) {
-      this.lastForegroundAgentId = null;
-    }
-    if (this.pendingForegroundAgentId === agentId) {
-      this.pendingForegroundAgentId = null;
-      this.pendingForegroundPriority = null;
-      if (this.foregroundHydrateTimer !== null) {
-        clearTimeout(this.foregroundHydrateTimer);
-        this.foregroundHydrateTimer = null;
-      }
-    }
+    this.clearForegroundHydrateForAgent(agentId);
     if (this.cachedProgressMap.delete(agentId)) {
       this.schedulePersistCachedProgress();
     }
@@ -1221,7 +1373,7 @@ export class WorkProgressStore {
       this.archivedAgentIds.delete(agentId);
       const state = this.upsertAgentFromSnapshot(agent);
       this.pruneIdleStatesIfNeeded();
-      if (isAgentActiveStatus(agent.status)) {
+      if (isAgentActiveStatus(resolveEffectiveAgentStatus(agent))) {
         this.ensureSubscribed(state);
         this.requestHydrate(state, { forceRehydrate: false, explicitOpen });
       } else if (explicitOpen || hydrateIdle) {
@@ -1237,17 +1389,7 @@ export class WorkProgressStore {
   private handleAgentUpdate(update: PaseoAgentUpdate): void {
     if (this.disposed) return;
     if (update.kind === "remove") {
-      if (this.lastForegroundAgentId === update.agentId) {
-        this.lastForegroundAgentId = null;
-      }
-      if (this.pendingForegroundAgentId === update.agentId) {
-        this.pendingForegroundAgentId = null;
-        this.pendingForegroundPriority = null;
-        if (this.foregroundHydrateTimer !== null) {
-          clearTimeout(this.foregroundHydrateTimer);
-          this.foregroundHydrateTimer = null;
-        }
-      }
+      this.clearForegroundHydrateForAgent(update.agentId);
       if (this.cachedProgressMap.delete(update.agentId)) {
         this.schedulePersistCachedProgress();
       }
@@ -1279,7 +1421,8 @@ export class WorkProgressStore {
     const hadSub = Boolean(prevState?.timelineSub);
     const state = this.upsertAgentFromSnapshot(agent);
     this.pruneIdleStatesIfNeeded();
-    const nowRunning = isAgentActiveStatus(agent.status);
+    const effectiveStatus = resolveEffectiveAgentStatus(agent);
+    const nowRunning = isAgentActiveStatus(effectiveStatus);
 
     if (nowRunning) {
       this.cancelIdleRelease(state);
@@ -1290,7 +1433,7 @@ export class WorkProgressStore {
         this.hydrateOnceSubscribed(state);
       }
     } else if (prevStatus && isAgentActiveStatus(prevStatus)) {
-      this.handleActiveToIdleTransition(state, agent.status);
+      this.handleActiveToIdleTransition(state, effectiveStatus);
     }
 
     this.syncTicker();
@@ -1300,6 +1443,8 @@ export class WorkProgressStore {
     const now = Date.now();
     const existing = this.states.get(agent.id);
     const prevWorkspaceId = existing?.workspaceId ?? null;
+    const effectiveStatus = resolveEffectiveAgentStatus(agent);
+    const effectiveActive = isAgentActiveStatus(effectiveStatus);
 
     if (!existing) {
       const turnStartedAtMs = agent.activeTurn?.startedAt
@@ -1309,9 +1454,11 @@ export class WorkProgressStore {
         agentId: agent.id,
         workspaceId: agent.workspaceId ?? null,
         provider: agent.provider,
-        agentStatus: agent.status,
+        agentStatus: effectiveStatus,
         waitingCount: extractWaitingCount(agent),
-        lastTurnOutcome: agent.status === "error" ? "failed" : null,
+        heartbeatCount: extractHeartbeatCount(agent),
+        awaitingNextTurn: agent.status === "idle" && agent.nextTurnPending === true,
+        lastTurnOutcome: effectiveStatus === "error" ? "failed" : null,
         source: null,
         steps: [],
         planNote: null,
@@ -1326,8 +1473,8 @@ export class WorkProgressStore {
         hadToolCall: false,
         thinkingStartedAtMs: null,
         responseStartedAtMs: null,
-        phaseStartedAtMs: isAgentActiveStatus(agent.status) ? (turnStartedAtMs ?? now) : null,
-        currentPhase: isAgentActiveStatus(agent.status) ? "thinking" : "idle",
+        phaseStartedAtMs: effectiveActive ? (turnStartedAtMs ?? now) : null,
+        currentPhase: effectiveActive ? "thinking" : "idle",
         recentActions: [],
         lastUpdatedAtMs: parseIsoMs(agent.updatedAt, now),
         cachedAgentUpdatedAtMs: null,
@@ -1355,7 +1502,7 @@ export class WorkProgressStore {
         cachedEffectiveStats: EMPTY_STEP_STATS,
         snapshot: null as unknown as AgentProgressSnapshot,
       };
-      if (!isAgentActiveStatus(agent.status)) {
+      if (!effectiveActive) {
         const cached = this.cachedProgressMap.get(agent.id);
         if (cached && cached.steps.length > 0) {
           created.source = cached.source;
@@ -1366,7 +1513,7 @@ export class WorkProgressStore {
           created.stepsStartedAtMs = cached.stepsStartedAtMs;
           created.stepsEndedAtMs = cached.stepsEndedAtMs;
           created.lastTurnOutcome =
-            agent.status === "error" ? "failed" : cached.lastTurnOutcome;
+            effectiveStatus === "error" ? "failed" : cached.lastTurnOutcome;
           created.cachedAgentUpdatedAtMs = cached.cachedAgentUpdatedAtMs ?? null;
           created.seededFromCache = true;
         }
@@ -1402,14 +1549,24 @@ export class WorkProgressStore {
       state.provider = agent.provider;
       changed = true;
     }
-    if (state.agentStatus !== agent.status) {
-      state.agentStatus = agent.status;
+    if (state.agentStatus !== effectiveStatus) {
+      state.agentStatus = effectiveStatus;
       state.lifecycleSeq += 1;
       changed = true;
+    }
+    if (!effectiveActive && state.awaitingNextTurn) {
+      state.awaitingNextTurn = false;
+    } else if (agent.status === "idle" && agent.nextTurnPending === true) {
+      state.awaitingNextTurn = true;
     }
     const nextWaitingCount = extractWaitingCount(agent);
     if (state.waitingCount !== nextWaitingCount) {
       state.waitingCount = nextWaitingCount;
+      changed = true;
+    }
+    const nextHeartbeatCount = extractHeartbeatCount(agent);
+    if (state.heartbeatCount !== nextHeartbeatCount) {
+      state.heartbeatCount = nextHeartbeatCount;
       changed = true;
     }
 
@@ -1419,6 +1576,7 @@ export class WorkProgressStore {
         ? parseIsoMs(agent.activeTurn.startedAt, now)
         : now;
       const adoptsSameRunningTurn =
+        !state.awaitingNextTurn &&
         isAgentActiveStatus(state.agentStatus) &&
         state.turnId === null &&
         state.turnStartedAtMs !== null &&
@@ -1441,7 +1599,7 @@ export class WorkProgressStore {
         state.turnEndedAtMs = null;
         changed = true;
       }
-    } else if (!isAgentActiveStatus(agent.status) && state.currentPhase !== "idle") {
+    } else if (!effectiveActive && state.currentPhase !== "idle") {
       state.currentPhase = "idle";
       if (!state.turnEndedAtMs && state.turnStartedAtMs) {
         state.turnEndedAtMs = now;
@@ -1707,13 +1865,14 @@ export class WorkProgressStore {
 
       const lifecycleChanged = state.lifecycleSeq !== startLifecycleSeq;
       const liveEventsAdvanced = state.liveEventSeq !== startLiveEventSeq;
+      const payloadAgentActive = Boolean(
+        payload.agent && isAgentActiveStatus(resolveEffectiveAgentStatus(payload.agent)),
+      );
       const stalePayload =
         lifecycleChanged &&
         (state.turnId !== startTurnId ||
-          (!isAgentActiveStatus(state.agentStatus) &&
-            Boolean(payload.agent && isAgentActiveStatus(payload.agent.status))) ||
-          (isAgentActiveStatus(state.agentStatus) &&
-            Boolean(payload.agent && !isAgentActiveStatus(payload.agent.status))));
+          (!isAgentActiveStatus(state.agentStatus) && payloadAgentActive) ||
+          (isAgentActiveStatus(state.agentStatus) && Boolean(payload.agent) && !payloadAgentActive));
 
       if (stalePayload) {
         if (attempt < 1) {
@@ -1732,6 +1891,7 @@ export class WorkProgressStore {
         }
         state.provider = payload.agent.provider;
         state.waitingCount = extractWaitingCount(payload.agent);
+        state.heartbeatCount = extractHeartbeatCount(payload.agent);
         if (payload.agent.updatedAt) {
           const agentUpdatedMs = parseIsoMs(payload.agent.updatedAt, 0);
           if (agentUpdatedMs > state.lastUpdatedAtMs) {
@@ -1739,16 +1899,17 @@ export class WorkProgressStore {
           }
         }
 
+        const payloadEffectiveStatus = resolveEffectiveAgentStatus(payload.agent);
         const isTerminalSameTurn =
           !isAgentActiveStatus(state.agentStatus) &&
           state.lastTurnOutcome !== null &&
-          isAgentActiveStatus(payload.agent.status) &&
+          isAgentActiveStatus(payloadEffectiveStatus) &&
           (!payload.agent.activeTurn?.turnId ||
             payload.agent.activeTurn.turnId === state.turnId);
 
         if (!isTerminalSameTurn) {
           const prevStatus = state.agentStatus;
-          state.agentStatus = payload.agent.status;
+          state.agentStatus = payloadEffectiveStatus;
           if (payload.agent.activeTurn?.startedAt) {
             state.turnId = payload.agent.activeTurn.turnId;
             state.turnStartedAtMs = parseIsoMs(payload.agent.activeTurn.startedAt, Date.now());
@@ -1876,7 +2037,7 @@ export class WorkProgressStore {
               for (const entry of backfill.entries) {
                 if (
                   entry.item.type === "tool_call" &&
-                  !isProgressToolName(entry.item.name) &&
+                  !isProgressToolCall(entry.item) &&
                   parseIsoMs(entry.timestamp, 0) > seedEndMs + 1_000
                 ) {
                   backfillSawLaterToolCall = true;
@@ -2190,6 +2351,49 @@ export class WorkProgressStore {
       return;
     }
 
+    if (ev.type === "rewind") {
+      this.cancelFinalizeFallback(state);
+      state.lifecycleSeq += 1;
+      state.hydrated = false;
+      state.awaitingNextTurn = false;
+      state.steps = [];
+      state.source = null;
+      state.planNote = null;
+      state.turnId = null;
+      state.turnStartedAtMs = null;
+      state.turnEndedAtMs = null;
+      state.stepsStartedAtMs = null;
+      state.stepsEndedAtMs = null;
+      state.lastStepCompletedAtMs = null;
+      state.lastTurnOutcome = null;
+      state.hadThinking = false;
+      state.hadResponse = false;
+      state.hadToolCall = false;
+      state.thinkingStartedAtMs = null;
+      state.responseStartedAtMs = null;
+      state.phaseStartedAtMs = isAgentActiveStatus(state.agentStatus) ? now : null;
+      state.currentPhase = isAgentActiveStatus(state.agentStatus) ? "thinking" : "idle";
+      state.recentActions = [];
+      state.frozenActionCallIds.clear();
+      state.seededFromCache = false;
+      state.cachedAgentUpdatedAtMs = null;
+      state.seededMilestoneTsMs = null;
+      state.seededMilestoneScore = 0;
+      state.seededHasReplace = false;
+      state.lastUpdatedAtMs = now;
+      state.lastTouchedAtMs = now;
+      this.pendingMilestoneSeeds.delete(state.agentId);
+      if (this.cachedProgressMap.delete(state.agentId)) {
+        this.schedulePersistCachedProgress();
+      }
+      this.rebuildSnapshot(state);
+      this.emitAgent(state);
+      this.syncTicker();
+      // Respects the idle Antigravity guard inside requestHydrate().
+      this.requestHydrate(state);
+      return;
+    }
+
     const eventTs =
       "timestamp" in wrapper && typeof wrapper.timestamp === "string"
         ? parseIsoMs(wrapper.timestamp, now)
@@ -2201,11 +2405,13 @@ export class WorkProgressStore {
         this.cancelFinalizeFallback(state);
         const incomingTurnId = ev.turnId ?? null;
         const isDuplicateSameTurn =
+          !state.awaitingNextTurn &&
           isAgentActiveStatus(state.agentStatus) &&
           state.turnStartedAtMs !== null &&
           ((incomingTurnId !== null && state.turnId === incomingTurnId) ||
             ((incomingTurnId === null || state.turnId === null) &&
               Math.abs(eventTs - state.turnStartedAtMs) <= DUPLICATE_TURN_START_WINDOW_MS));
+        state.awaitingNextTurn = false;
         state.agentStatus = "running";
         if (isDuplicateSameTurn) {
           if (!state.turnId && incomingTurnId) {
@@ -2221,14 +2427,26 @@ export class WorkProgressStore {
       }
       case "turn_completed": {
         this.cancelFinalizeFallback(state);
-        state.agentStatus = "idle";
         state.lifecycleSeq += 1;
-        this.finalizeRunningState(state, eventTs, "completed");
-        this.scheduleIdleRelease(state);
+        if (ev.nextTurnPending === true) {
+          state.awaitingNextTurn = true;
+          state.agentStatus = "running";
+          this.finalizeRunningState(state, eventTs, "completed");
+          state.currentPhase = "thinking";
+          state.phaseStartedAtMs = eventTs;
+          state.turnEndedAtMs = null;
+          this.cancelIdleRelease(state);
+        } else {
+          state.awaitingNextTurn = false;
+          state.agentStatus = "idle";
+          this.finalizeRunningState(state, eventTs, "completed");
+          this.scheduleIdleRelease(state);
+        }
         break;
       }
       case "turn_failed": {
         this.cancelFinalizeFallback(state);
+        state.awaitingNextTurn = false;
         state.agentStatus = "error";
         state.lifecycleSeq += 1;
         this.finalizeRunningState(state, eventTs, "failed");
@@ -2237,10 +2455,21 @@ export class WorkProgressStore {
       }
       case "turn_canceled": {
         this.cancelFinalizeFallback(state);
-        state.agentStatus = "idle";
         state.lifecycleSeq += 1;
-        this.finalizeRunningState(state, eventTs, "canceled");
-        this.scheduleIdleRelease(state);
+        if (ev.nextTurnPending === true) {
+          state.awaitingNextTurn = true;
+          state.agentStatus = "running";
+          this.finalizeRunningState(state, eventTs, "canceled");
+          state.currentPhase = "thinking";
+          state.phaseStartedAtMs = eventTs;
+          state.turnEndedAtMs = null;
+          this.cancelIdleRelease(state);
+        } else {
+          state.awaitingNextTurn = false;
+          state.agentStatus = "idle";
+          this.finalizeRunningState(state, eventTs, "canceled");
+          this.scheduleIdleRelease(state);
+        }
         break;
       }
       case "timeline": {
@@ -2267,6 +2496,7 @@ export class WorkProgressStore {
     turnId: string | null,
     startedAtMs: number,
   ): void {
+    state.awaitingNextTurn = false;
     state.steps = [];
     state.source = null;
     state.planNote = null;
@@ -2470,7 +2700,7 @@ export class WorkProgressStore {
     }
 
     if (item.type === "tool_call") {
-      if (!isProgressToolName(item.name)) {
+      if (!isProgressToolCall(item)) {
         state.hadToolCall = true;
       }
       const toolChanged = this.applyToolActivity(state, item, timestampMs);
@@ -2539,8 +2769,8 @@ export class WorkProgressStore {
 
       const nextSteps: TrackedStep[] = update.steps.map((incoming) => {
         const prev = hasOverlap
-          ? prevByTitle.get(incoming.title) ??
-            (isExplicitStepId(incoming.id) ? prevById.get(incoming.id) : undefined)
+          ? (isExplicitStepId(incoming.id) ? prevById.get(incoming.id) : undefined) ??
+            prevByTitle.get(incoming.title)
           : undefined;
         let startedAtMs = prev?.startedAtMs;
         let completedAtMs = prev?.completedAtMs;
@@ -2663,6 +2893,21 @@ export class WorkProgressStore {
       return finalizeDiff(nextSteps, nextEndedAtMs);
     }
 
+    if (update.kind === "task_delete" && update.taskId) {
+      const nextSteps = state.steps.filter((s) => s.id !== update.taskId);
+      if (nextSteps.length === state.steps.length) {
+        return prevSource !== state.source || prevPlanNote !== state.planNote;
+      }
+      const stats = computeStepStats(nextSteps);
+      const nextEndedAtMs =
+        nextSteps.length === 0
+          ? null
+          : stats.allDone || stats.failed > 0
+            ? (prevStepsEndedAtMs ?? timestampMs)
+            : null;
+      return finalizeDiff(nextSteps, nextEndedAtMs);
+    }
+
     if (update.kind === "task_update" && update.taskId) {
       const idx = state.steps.findIndex((s) => s.id === update.taskId);
       if (idx < 0) {
@@ -2756,7 +3001,7 @@ export class WorkProgressStore {
     item: ToolCallTimelineItem,
     timestampMs: number,
   ): boolean {
-    if (isProgressToolName(item.name)) return false;
+    if (isProgressToolCall(item)) return false;
     const descriptor = describeToolCall(item);
     if (!descriptor) return false;
 
@@ -2925,6 +3170,7 @@ export class WorkProgressStore {
       agentStatus: state.agentStatus,
       isRunning,
       waitingCount,
+      heartbeatCount: state.heartbeatCount,
       isWaitingBackground,
       lastTurnOutcome: state.lastTurnOutcome,
       source: effectiveSource,

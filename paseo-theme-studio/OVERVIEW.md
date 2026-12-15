@@ -10,7 +10,7 @@ On desktop and web clients, Theme Studio also offers one-click theme activation,
 
 ## Setup
 
-Requires Paseo 0.19.0 or newer. No external accounts, API keys, or external binaries are required. Open Theme Studio from the sidebar, Settings > Plugins > Theme Studio, Command Center, or the `/theme` slash command.
+Requires Paseo 0.21.0 or newer. No external accounts, API keys, or external binaries are required. Open Theme Studio from the sidebar, Settings > Plugins > Theme Studio, Command Center, or the `/theme` slash command.
 
 ## Data and privacy
 

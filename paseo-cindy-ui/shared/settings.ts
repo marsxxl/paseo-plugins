@@ -64,6 +64,8 @@ export const CindyUiSettingsSchema = z.object({
   sidebarBreathingRunning: z.boolean().default(true),
   /** Show overflowing signal arc on workspaces hosted on remote Paseo hosts. */
   sidebarShowRemoteSignal: z.boolean().default(true),
+  /** Show Paseo ProjectIcon badges instead of monochrome Folder icons on project folders. */
+  sidebarShowProjectIcon: z.boolean().default(false),
   /** Show subtle Git branch tag on rows when branch info is present. */
   sidebarShowBranch: z.boolean().default(false),
   /** Compact vertical padding for dense task lists. */
@@ -90,6 +92,7 @@ export const DEFAULT_CINDY_UI_SETTINGS: CindyUiSettings = {
   sidebarShowTimestamps: true,
   sidebarBreathingRunning: true,
   sidebarShowRemoteSignal: true,
+  sidebarShowProjectIcon: false,
   sidebarShowBranch: false,
   sidebarCompact: false,
   collapsedProjectKeys: [],
@@ -100,7 +103,7 @@ export const DEFAULT_CINDY_UI_SETTINGS: CindyUiSettings = {
 export const cindyUiSettings = defineSettings({
   id: "preferences",
   scope: "device",
-  version: 3,
+  version: 6,
   schema: CindyUiSettingsSchema,
   migrate(values, fromVersion) {
     if (values && typeof values === "object" && !Array.isArray(values)) {
@@ -117,6 +120,9 @@ export const cindyUiSettings = defineSettings({
         // v3 matches Cindy's on-demand flyout: closed by default until user clicks a row's effort/params trigger
         next.showSideFlyoutByDefault = false;
       }
+      delete next.deleteProviderNativeSession;
+      delete next.modelPickerStyle;
+      delete next.t4StardustMotion;
       return next;
     }
     return values;

@@ -80,7 +80,15 @@ type WebEventListenerOptions =
       once?: boolean;
     };
 
-interface WebElement {
+interface WebNode {
+  readonly nodeType: number;
+  readonly nodeValue?: string | null;
+  readonly textContent?: string | null;
+  readonly parentElement?: WebElement | null;
+  readonly childNodes?: ArrayLike<WebNode>;
+}
+
+interface WebElement extends WebNode {
   id: string;
   tagName: string;
   nodeType: number;
@@ -90,6 +98,7 @@ interface WebElement {
   parentElement: WebElement | null;
   firstElementChild: WebElement | null;
   children: ArrayLike<WebElement>;
+  childNodes?: ArrayLike<WebNode>;
   style: WebStyleDecl;
   src?: string;
   href?: string;
@@ -114,7 +123,7 @@ interface WebElement {
   querySelector(selector: string): WebElement | null;
   querySelectorAll(selector: string): ArrayLike<WebElement>;
   getBoundingClientRect(): WebRect;
-  appendChild(child: WebElement): WebElement;
+  appendChild(child: WebElement | WebNode): WebElement;
   remove(): void;
   click?(): void;
   focus?(): void;
@@ -183,6 +192,9 @@ interface WebComputedStyle {
   visibility?: string;
   opacity?: string;
   pointerEvents?: string;
+  overflow?: string;
+  overflowX?: string;
+  overflowY?: string;
   getPropertyValue?(name: string): string;
 }
 
@@ -217,6 +229,7 @@ interface WebNavigator {
 interface WebRange {
   readonly commonAncestorContainer: unknown;
   getBoundingClientRect(): WebRect;
+  cloneContents?(): WebNode;
 }
 
 interface WebSelection {
@@ -270,17 +283,26 @@ interface WebMutationObserver {
   disconnect(): void;
 }
 
+interface WebResizeObserver {
+  observe(target: WebElement): void;
+  disconnect(): void;
+}
+
 declare const document: WebDocument | undefined;
 declare const window: WebWindow | undefined;
 declare const navigator: WebNavigator | undefined;
 declare const MutationObserver:
   | (new (callback: (records: readonly WebMutationRecord[]) => void) => WebMutationObserver)
   | undefined;
+declare const ResizeObserver:
+  | (new (callback: () => void) => WebResizeObserver)
+  | undefined;
 declare const ClipboardItem: (new (items: Record<string, unknown>) => unknown) | undefined;
 declare const URL: { createObjectURL?(blob: unknown): string; revokeObjectURL?(url: string): void } | undefined;
 declare const devicePixelRatio: number | undefined;
 declare const requestAnimationFrame: ((cb: () => void) => number) | undefined;
 declare const cancelAnimationFrame: ((id: number) => void) | undefined;
+declare const File: { readonly prototype?: Record<string, unknown> } | undefined;
 
 export interface WebFileTarget {
   readonly rawPath: string;
@@ -375,12 +397,15 @@ const INLINE_COPY_NATIVE_CONTAINER_SELECTOR = [
   '[data-testid="markdown-preview-frame"]',
 ].join(", ");
 
-const CHAT_RICH_CONTENT_SELECTOR = ".enrm-text, [data-bcblock]";
-const CHAT_TABLE_SELECTOR = ".enrm-text table, [data-bcblock] table";
+const CHAT_RICH_CONTENT_SELECTOR =
+  '.enrm-text, [data-bcblock], [data-testid="markdown-preview-frame"], [data-testid="pfd-preview-body"]';
+const CHAT_TABLE_SELECTOR =
+  '.enrm-text table, [data-bcblock] table, [data-testid="markdown-preview-frame"] table, [data-testid="pfd-preview-body"] table';
 
 const CHAT_MARKDOWN_CONTAINER_SELECTOR = [
   INLINE_COPY_NATIVE_CONTAINER_SELECTOR,
   "[data-bcblock]",
+  PREVIEW_BODY_SELECTOR,
 ].join(", ");
 
 const INLINE_COPY_EXCLUDED_SELECTOR = [
@@ -402,6 +427,7 @@ const SELECTION_ALLOWED_SELECTOR = [
   CHAT_MARKDOWN_CONTAINER_SELECTOR,
   PREVIEW_BODY_SELECTOR,
   EXPLORER_SELECTOR,
+  '[data-testid="workspace-file-pane"]',
 ].join(", ");
 
 const SELECTION_EXCLUDED_SELECTOR = [
@@ -427,11 +453,15 @@ const SELECTION_EXCLUDED_SELECTOR = [
   "#ptb-quick-toast",
   "textarea",
   "input",
-  '[contenteditable="true"]',
+  '[contenteditable="true"]:not(.cm-content)',
 ].join(", ");
 
 const EXCLUDED_ANCESTOR_SELECTOR = [
-  '[data-testid="workspace-explorer-sidebar"]',
+  '[data-testid="file-explorer-tree-scroll"]',
+  '[data-testid="changes-file-tree"]',
+  '[data-testid="files-pane-header"]',
+  '[data-testid="changes-header"]',
+  '[data-testid="workspace-tabs-row"]',
   '[data-testid="settings-detail-pane"]',
   'nav[data-testid="settings-sidebar"]',
   '[data-testid="message-input-root"]',
@@ -753,11 +783,11 @@ ${kindRules}
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06);
 }
 @media (prefers-color-scheme: light) {
-  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.pluginDark) :is(#${CONTEXT_MENU_ID}, #${SELECTION_TOOLBAR_ID}, #${TRANSLATE_POPOVER_ID}, #${TABLE_TOOLBAR_ID}) {
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.darkNikus):not(.pluginDark) :is(#${CONTEXT_MENU_ID}, #${SELECTION_TOOLBAR_ID}, #${TRANSLATE_POPOVER_ID}, #${TABLE_TOOLBAR_ID}) {
     background-color: var(--ts-raised, var(--colors-surface1, #ffffff));
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06);
   }
-  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.pluginDark) :is(#${CONTEXT_MENU_ID} .pfd-menu-item, #${SELECTION_TOOLBAR_ID} .pfd-sel-btn, #${TRANSLATE_POPOVER_ID} .pfd-tr-btn, #${TABLE_TOOLBAR_ID} .pfd-tbl-btn):is(:hover, :focus-visible) {
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.darkNikus):not(.pluginDark) :is(#${CONTEXT_MENU_ID} .pfd-menu-item, #${SELECTION_TOOLBAR_ID} .pfd-sel-btn, #${TRANSLATE_POPOVER_ID} .pfd-tr-btn, #${TABLE_TOOLBAR_ID} .pfd-tbl-btn):is(:hover, :focus-visible) {
     background-color: var(--ts-control, var(--colors-surface2));
   }
 }
@@ -1055,11 +1085,11 @@ ${kindRules}
   background-color: var(--ts-rule, var(--colors-border));
   flex-shrink: 0;
 }
-:is(.enrm-text, [data-bcblock]) table :is(th, td)[data-pfd-cell-sel="1"] {
+:is(.enrm-text, [data-bcblock], [data-testid="markdown-preview-frame"], [data-testid="pfd-preview-body"]) table :is(th, td)[data-pfd-cell-sel="1"] {
   background-color: color-mix(in srgb, var(--colors-accent, #3b82f6) 18%, transparent) !important;
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--colors-accent, #3b82f6) 72%, transparent) !important;
 }
-:root[data-pfd-lightbox="1"] :is(.enrm-text, [data-bcblock]) img {
+:root[data-pfd-lightbox="1"] :is(.enrm-text, [data-bcblock], [data-testid="markdown-preview-frame"], [data-testid="pfd-preview-body"]) img {
   cursor: zoom-in;
 }
 :root[data-pfd-lightbox="1"] [data-testid="user-message"] img {
@@ -1253,7 +1283,11 @@ function detectDarkSurface(anchorEl?: WebElement | null): boolean {
   // 4. Inspect root light/dark theme classes
   const rootClass = document.documentElement.getAttribute("class") ?? "";
   if (/\b(?:light|pluginLight)\b/.test(rootClass)) return false;
-  if (/\b(?:dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkPureBlack|pluginDark)\b/.test(rootClass)) {
+  if (
+    /\b(?:dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkPureBlack|darkNikus|pluginDark)\b/.test(
+      rootClass,
+    )
+  ) {
     return true;
   }
 
@@ -1398,28 +1432,65 @@ function collectDomContextHint(
 ): string | null {
   const parts: string[] = [];
 
+  const newWsHeader = doc.querySelector('[data-testid="new-workspace-header"]');
+  const isNewWorkspaceVisible = Boolean(newWsHeader && isElementVisible(newWsHeader, win));
+
   let deck: WebElement | null = anchorEl?.closest(DECK_SELECTOR) ?? null;
-  if (!deck) {
+  if (deck && !isElementVisible(deck, win)) {
+    deck = null;
+  }
+  if (!deck && !isNewWorkspaceVisible) {
     const decks = Array.from(doc.querySelectorAll(DECK_SELECTOR));
-    deck = decks.find((d) => isElementVisible(d, win)) ?? decks[0] ?? null;
+    // Never fall back to a hidden/inactive decks[0]
+    deck = decks.find((d) => isElementVisible(d, win)) ?? null;
   }
 
-  if (deck) {
+  if (isNewWorkspaceVisible && (!deck || !anchorEl?.closest(DECK_SELECTOR))) {
+    parts.push("pfd-ctx:new-workspace");
+  } else if (deck) {
     const deckId = deck.getAttribute("data-testid");
     if (deckId) parts.push(deckId);
 
-    // Find active agent tab inside this exact deck (excluding right-side explorer tabs)
+    // Find active agent/draft tab inside this exact deck (excluding right-side explorer tabs)
+    let hasSelectedTab = false;
+    let hasSelectedAgentTab = false;
+    let hasSelectedDraftTab = false;
     const tabs = Array.from(deck.querySelectorAll(EXPLORER_TAB_SELECTOR));
     for (const tab of tabs) {
       if (tab.closest(EXPLORER_SELECTOR)) continue;
+      if (!isElementVisible(tab, win)) continue;
       if (
         tab.getAttribute("aria-selected") === "true" ||
         tab.getAttribute("data-state") === "active"
       ) {
+        hasSelectedTab = true;
         const tid = tab.getAttribute("data-testid");
-        if (tid) parts.push(tid);
+        if (tid) {
+          parts.push(tid);
+          if (/draft/i.test(tid) || /^workspace-tab-new(?:[-_:]|$)/i.test(tid)) {
+            hasSelectedDraftTab = true;
+          } else if (
+            tid.startsWith("workspace-tab-agent_") ||
+            /^workspace-tab-agent[-:]/i.test(tid)
+          ) {
+            hasSelectedAgentTab = true;
+          }
+        }
       }
     }
+
+    if (hasSelectedDraftTab) {
+      parts.push("pfd-ctx:draft");
+    } else if (!hasSelectedAgentTab) {
+      const hasVisibleAgentScroll = Array.from(
+        deck.querySelectorAll('[data-testid="agent-chat-scroll"]'),
+      ).some((s) => isElementVisible(s, win));
+      if (!hasVisibleAgentScroll && (hasSelectedTab || Boolean(anchorEl?.closest(COMPOSER_SELECTOR)))) {
+        parts.push("pfd-ctx:draft");
+      }
+    }
+  } else if (anchorEl?.closest(COMPOSER_SELECTOR)) {
+    parts.push("pfd-ctx:embedded");
   }
 
   const loc = getCurrentLocationHint();
@@ -1428,8 +1499,105 @@ function collectDomContextHint(
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
-function extractExternalFilePaths(dt: WebDataTransfer | null | undefined): string[] | null {
+type GetPathForFileFn = (file: WebFile) => unknown;
+
+function getHostFilePathResolver(win?: WebWindow | null): GetPathForFileFn | null {
+  if (!win) return null;
+  const host = win as unknown as {
+    paseoDesktop?: {
+      getPathForFile?: GetPathForFileFn;
+      webUtils?: { getPathForFile?: GetPathForFileFn };
+    };
+    electron?: { webUtils?: { getPathForFile?: GetPathForFileFn } };
+    webUtils?: { getPathForFile?: GetPathForFileFn };
+  };
+  // Paseo Desktop (Electron 44 preload.js) exposes `window.paseoDesktop.webUtils.getPathForFile`.
+  if (typeof host.paseoDesktop?.webUtils?.getPathForFile === "function") {
+    return (file) => host.paseoDesktop!.webUtils!.getPathForFile!(file);
+  }
+  if (typeof host.paseoDesktop?.getPathForFile === "function") {
+    return (file) => host.paseoDesktop!.getPathForFile!(file);
+  }
+  if (typeof host.electron?.webUtils?.getPathForFile === "function") {
+    return (file) => host.electron!.webUtils!.getPathForFile!(file);
+  }
+  if (typeof host.webUtils?.getPathForFile === "function") {
+    return (file) => host.webUtils!.getPathForFile!(file);
+  }
+  return null;
+}
+
+function hasLegacyFilePathSupport(): boolean {
+  return typeof File !== "undefined" && Boolean(File?.prototype && "path" in File.prototype);
+}
+
+function resolveFilePathFromObject(file: WebFile, resolver: GetPathForFileFn | null): string | null {
+  if (resolver) {
+    try {
+      const bridged = resolver(file);
+      if (typeof bridged === "string" && bridged.trim()) {
+        return bridged.trim();
+      }
+    } catch {
+      // Electron webUtils.getPathForFile throws for synthetic/non-native File instances.
+    }
+  }
+  if (typeof file.path === "string" && file.path.trim()) {
+    return file.path.trim();
+  }
+  return null;
+}
+
+function extractStrictlyAbsoluteLocalPaths(rawText: string): string[] | null {
+  if (!rawText || rawText.length > 4096) return null;
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0 || lines.length > 32) return null;
+
+  const paths: string[] = [];
+  for (const rawLine of lines) {
+    if (/[\x00-\x1f]/.test(rawLine)) return null;
+    const unquoted =
+      (rawLine.startsWith('"') && rawLine.endsWith('"') && rawLine.length > 2) ||
+      (rawLine.startsWith("'") && rawLine.endsWith("'") && rawLine.length > 2)
+        ? rawLine.slice(1, -1).trim()
+        : rawLine;
+    if (!unquoted || /\s{2,}|\t/.test(unquoted)) return null;
+    if (/[<>|?*;`]|[\u3002\uff01\uff1f\uff1b]/.test(unquoted)) return null;
+
+    const isFileUri = /^file:\/\//i.test(unquoted);
+    const isPosixAbs =
+      unquoted.startsWith("/") &&
+      !unquoted.startsWith("//") &&
+      !unquoted.startsWith("/*") &&
+      !unquoted.includes("://") &&
+      /^\/[^/\0]+\/[^/\0]+/.test(unquoted);
+    const isHomeAbs = /^~\/[^/\0]+/.test(unquoted);
+    const isWinDrive = /^[A-Za-z]:[\\/][^\\/\0]+/.test(unquoted);
+    const isWinUnc = /^\\\\[^\\/\s]+\\[^\\/\s]+/.test(unquoted);
+    if (!isFileUri && !isPosixAbs && !isHomeAbs && !isWinDrive && !isWinUnc) {
+      return null;
+    }
+
+    const parsed = parseLocalFileReference(unquoted);
+    if (!parsed) return null;
+    const ext = extractExtension(parsed.rawPath);
+    if (describeFileType(ext, false).strategy === "image") {
+      return null;
+    }
+    paths.push(parsed.rawPath);
+  }
+  return paths.length > 0 ? paths : null;
+}
+
+function extractExternalFilePaths(
+  dt: WebDataTransfer | null | undefined,
+  win?: WebWindow | null,
+): string[] | null {
   if (!dt) return null;
+  const resolver = getHostFilePathResolver(win);
   const files = dt.files ? Array.from(dt.files) : [];
   if (files.length > 0) {
     // Never hijack image drags — preserve Paseo's built-in image upload!
@@ -1438,8 +1606,12 @@ function extractExternalFilePaths(dt: WebDataTransfer | null | undefined): strin
 
     const paths: string[] = [];
     for (const file of files) {
-      if (typeof file.path === "string" && file.path.trim()) {
-        paths.push(file.path.trim());
+      const resolved = resolveFilePathFromObject(file, resolver);
+      if (resolved) {
+        if (describeFileType(extractExtension(resolved), false).strategy === "image") {
+          return null;
+        }
+        paths.push(resolved);
       }
     }
     if (paths.length > 0) return paths;
@@ -1469,7 +1641,34 @@ function extractExternalFilePaths(dt: WebDataTransfer | null | undefined): strin
   } catch {
     // getData may be empty during dragover
   }
+
+  // Final fallback to text/plain strictly when every line is a valid local absolute path
+  try {
+    const plain = dt.getData("text/plain");
+    if (plain) {
+      const parsedPaths = extractStrictlyAbsoluteLocalPaths(plain);
+      if (parsedPaths && parsedPaths.length > 0) return parsedPaths;
+    }
+  } catch {
+    // getData may be empty during dragover
+  }
+
   return null;
+}
+
+function canResolveExternalDropOnDragOver(
+  dt: WebDataTransfer | null | undefined,
+  win: WebWindow,
+): boolean {
+  if (!dt) return false;
+  if (getHostFilePathResolver(win) !== null) return true;
+  if (hasLegacyFilePathSupport()) return true;
+  const immediate = extractExternalFilePaths(dt, win);
+  if (immediate && immediate.length > 0) return true;
+  const types = dt.types ? Array.from(dt.types) : [];
+  // In Electron 44 without a getPathForFile bridge, do not hijack native Files drags over
+  // the composer — only intercept URI-list-only drags that Paseo's native upload does not claim.
+  return types.includes("text/uri-list") && !types.includes("Files");
 }
 
 function hasExternalFilesType(dt: WebDataTransfer | null | undefined): boolean {
@@ -1522,6 +1721,7 @@ const MENU_SVGS = {
 interface TableCellInfo {
   readonly el: WebElement;
   readonly text: string;
+  readonly visualText: string;
   readonly isHeader: boolean;
   readonly align: "left" | "center" | "right";
   readonly row: number;
@@ -1533,6 +1733,297 @@ interface TableSelectionBounds {
   readonly r1: number;
   readonly c0: number;
   readonly c1: number;
+}
+
+const MATH_SKIP_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "MATH",
+  "ANNOTATION",
+  "ANNOTATION-XML",
+]);
+
+const SELECTION_BLOCK_TAGS = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "DD",
+  "DIV",
+  "DL",
+  "DT",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "HR",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "TABLE",
+  "TR",
+  "UL",
+]);
+
+function isDisplayMathElement(el: WebElement): boolean {
+  const dataDisplay = (el.getAttribute("data-display") ?? "").trim().toLowerCase();
+  const dataMathDisplay = (el.getAttribute("data-math-display") ?? "").trim().toLowerCase();
+  const dataPaseoDisplay = (el.getAttribute("data-paseo-math-display") ?? "").trim().toLowerCase();
+  if (
+    dataDisplay === "block" ||
+    dataDisplay === "true" ||
+    dataMathDisplay === "block" ||
+    dataMathDisplay === "true" ||
+    dataPaseoDisplay === "block" ||
+    dataPaseoDisplay === "true"
+  ) {
+    return true;
+  }
+  if (
+    dataDisplay === "inline" ||
+    dataDisplay === "false" ||
+    dataMathDisplay === "inline" ||
+    dataMathDisplay === "false"
+  ) {
+    return false;
+  }
+  const cls = el.getAttribute("class") ?? "";
+  if (/\bkatex-display\b/.test(cls)) return true;
+  if (el.tagName.toUpperCase() === "DIV") return true;
+  return Boolean(el.querySelector(".katex-display"));
+}
+
+function isAlreadyDelimitedMath(text: string): boolean {
+  if (text.length >= 4 && text.startsWith("$$") && text.endsWith("$$")) {
+    return !text.slice(2, -2).includes("$$");
+  }
+  if (
+    text.length >= 3 &&
+    text.startsWith("$") &&
+    text.endsWith("$") &&
+    !text.startsWith("$$") &&
+    !text.endsWith("$$")
+  ) {
+    return !/(^|[^\\])\$/.test(text.slice(1, -1));
+  }
+  if (text.length >= 4 && text.startsWith("\\[") && text.endsWith("\\]")) {
+    return true;
+  }
+  if (text.length >= 4 && text.startsWith("\\(") && text.endsWith("\\)")) {
+    return true;
+  }
+  return false;
+}
+
+function formatMathSource(source: string, display: boolean, preserveNewlines = false): string {
+  const trimmed = source.trim();
+  if (!trimmed) return "";
+  if (isAlreadyDelimitedMath(trimmed)) {
+    return preserveNewlines ? trimmed : trimmed.replace(/\r?\n+/g, " ").trim();
+  }
+  const cleaned = preserveNewlines ? trimmed : trimmed.replace(/\r?\n+/g, " ").trim();
+  if (!cleaned) return "";
+  return display ? `$$${cleaned}$$` : `$${cleaned}$`;
+}
+
+function readKatexAnnotation(el: WebElement): string {
+  const ann =
+    el.querySelector('annotation[encoding="application/x-tex"]') ?? el.querySelector("annotation");
+  return (ann?.textContent ?? "").trim();
+}
+
+function extractCleanCellText(cell: WebElement, mode: "markdown" | "visual"): string {
+  const parts: string[] = [];
+
+  const walk = (node: WebNode): void => {
+    if (node.nodeType === 3) {
+      if (node.nodeValue) parts.push(node.nodeValue);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as unknown as WebElement;
+    const tag = (el.tagName || "").toUpperCase();
+    if (MATH_SKIP_TAGS.has(tag)) return;
+    const cls = el.getAttribute("class") ?? "";
+    if (/\bkatex-mathml\b/.test(cls)) return;
+    if (tag === "BR") {
+      parts.push(" ");
+      return;
+    }
+
+    const isMathRole = el.getAttribute("role") === "math";
+    const mathSrc = isMathRole ? (el.getAttribute("data-math-source") ?? "").trim() : "";
+    const isKatexRoot = /\bkatex(?:-display)?\b/.test(cls);
+
+    if (mode === "markdown") {
+      if (mathSrc) {
+        parts.push(formatMathSource(mathSrc, isDisplayMathElement(el)));
+        return;
+      }
+      if (isMathRole || isKatexRoot) {
+        const ann = readKatexAnnotation(el);
+        if (ann) {
+          parts.push(formatMathSource(ann, isDisplayMathElement(el)));
+          return;
+        }
+      }
+    } else if (isMathRole || isKatexRoot) {
+      const katexHtml = el.querySelector(".katex-html");
+      if (katexHtml) {
+        const visual = (katexHtml.textContent ?? "").replace(/\u200B/g, "");
+        if (visual.trim()) {
+          parts.push(visual);
+          return;
+        }
+      }
+      if (mathSrc) {
+        parts.push(mathSrc);
+        return;
+      }
+    }
+
+    const children = el.childNodes;
+    if (children && children.length > 0) {
+      for (let i = 0; i < children.length; i += 1) {
+        walk(children[i]);
+      }
+    } else if (el.textContent) {
+      parts.push(el.textContent);
+    }
+  };
+
+  walk(cell);
+  return parts.join("").replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function extractFragmentTextWithBlocks(root: WebElement): string {
+  const parts: string[] = [];
+
+  const appendNewline = () => {
+    if (parts.length === 0) return;
+    const last = parts[parts.length - 1];
+    if (!last.endsWith("\n")) {
+      parts.push("\n");
+    }
+  };
+
+  const walk = (node: WebNode): void => {
+    if (node.nodeType === 3) {
+      const val = node.nodeValue ?? "";
+      if (val) parts.push(val);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as unknown as WebElement;
+    const tag = (el.tagName || "").toUpperCase();
+    if (MATH_SKIP_TAGS.has(tag)) return;
+    const cls = el.getAttribute("class") ?? "";
+    if (/\bkatex-mathml\b/.test(cls)) return;
+    if (tag === "BR") {
+      parts.push("\n");
+      return;
+    }
+
+    const isBlock = SELECTION_BLOCK_TAGS.has(tag);
+    if (isBlock) appendNewline();
+
+    const children = el.childNodes;
+    if (children && children.length > 0) {
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i];
+        if (tag === "TR" && i > 0 && child.nodeType === 1) {
+          const childTag = ((child as unknown as WebElement).tagName || "").toUpperCase();
+          if (childTag === "TD" || childTag === "TH") {
+            parts.push("\t");
+          }
+        }
+        walk(child);
+      }
+    } else if (el.textContent) {
+      parts.push(el.textContent);
+    }
+
+    if (isBlock) appendNewline();
+  };
+
+  walk(root);
+  return parts.join("").replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function extractCleanSelectedText(
+  sel: WebSelection,
+  range: WebRange,
+  doc: WebDocument,
+): string {
+  const fallback = sel.toString();
+  if (!range.cloneContents) return fallback;
+
+  const commonEl = resolveElementFromTarget(range.commonAncestorContainer);
+  const mathAncestor =
+    commonEl?.closest('[role="math"][data-math-source], .katex, .katex-mathml, math') ?? null;
+  const hasMathInside =
+    mathAncestor !== null ||
+    Boolean(
+      commonEl?.querySelector(
+        '[role="math"][data-math-source], .katex, .katex-mathml, math, annotation, annotation-xml',
+      ),
+    );
+  if (!hasMathInside) {
+    return fallback;
+  }
+
+  try {
+    const wrapper = doc.createElement("div");
+    wrapper.appendChild(range.cloneContents());
+
+    const enclosingMath = commonEl?.closest('[role="math"][data-math-source]') ?? null;
+    if (enclosingMath && !wrapper.querySelector('[role="math"][data-math-source]')) {
+      const src = (enclosingMath.getAttribute("data-math-source") ?? "").trim();
+      if (src) {
+        return formatMathSource(src, isDisplayMathElement(enclosingMath), true);
+      }
+    }
+
+    const mathNodes = Array.from(wrapper.querySelectorAll('[role="math"][data-math-source]'));
+    for (const node of mathNodes) {
+      const src = (node.getAttribute("data-math-source") ?? "").trim();
+      if (src) {
+        node.textContent = formatMathSource(src, isDisplayMathElement(node), true);
+      }
+    }
+
+    const katexNodes = Array.from(wrapper.querySelectorAll(".katex-display, .katex"));
+    for (const node of katexNodes) {
+      if (node.closest('[role="math"][data-math-source]')) continue;
+      const ann = readKatexAnnotation(node);
+      if (ann) {
+        node.textContent = formatMathSource(ann, isDisplayMathElement(node), true);
+      }
+    }
+
+    const mathmlNodes = Array.from(
+      wrapper.querySelectorAll(".katex-mathml, math, annotation, annotation-xml"),
+    );
+    for (const node of mathmlNodes) {
+      node.remove();
+    }
+
+    const cleaned = extractFragmentTextWithBlocks(wrapper);
+    return cleaned || fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function parseTableGrid(table: WebElement, win: WebWindow): TableCellInfo[][] {
@@ -1548,7 +2039,8 @@ function parseTableGrid(table: WebElement, win: WebWindow): TableCellInfo[][] {
     let colIdx = 0;
     for (const cell of cells) {
       const span = Math.max(1, Math.min(24, cell.colSpan ?? 1));
-      const text = (cell.textContent ?? "").replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
+      const text = extractCleanCellText(cell, "markdown");
+      const visualText = extractCleanCellText(cell, "visual") || text;
       const isHeader = cell.tagName.toUpperCase() === "TH" || Boolean(cell.closest("thead"));
       const rawAlign =
         (cell.getAttribute("data-paseo-markdown-align") ??
@@ -1558,7 +2050,15 @@ function parseTableGrid(table: WebElement, win: WebWindow): TableCellInfo[][] {
       const align: "left" | "center" | "right" =
         rawAlign === "center" ? "center" : rawAlign === "right" ? "right" : "left";
       for (let s = 0; s < span; s += 1) {
-        row.push({ el: cell, text: s === 0 ? text : "", isHeader, align, row: r, col: colIdx });
+        row.push({
+          el: cell,
+          text: s === 0 ? text : "",
+          visualText: s === 0 ? visualText : "",
+          isHeader,
+          align,
+          row: r,
+          col: colIdx,
+        });
         colIdx += 1;
       }
     }
@@ -1727,7 +2227,7 @@ async function renderTableGridToPngBlob(
     const isHdr = r === 0 && sliced[r].some((c) => c.isHeader);
     ctx.font = `${isHdr ? 600 : 400} ${fontSize}px ${fontFamily}`;
     for (let c = 0; c < colCount; c += 1) {
-      const txt = sliced[r][c]?.text ?? "";
+      const txt = sliced[r][c]?.visualText ?? sliced[r][c]?.text ?? "";
       const measured = Math.ceil(ctx.measureText(txt).width) + cellPadX * 2 + 4;
       colWidths[c] = Math.max(colWidths[c], Math.min(maxColW, measured));
     }
@@ -1741,7 +2241,11 @@ async function renderTableGridToPngBlob(
     const rowLines: string[][] = [];
     let maxLines = 1;
     for (let c = 0; c < colCount; c += 1) {
-      const lines = wrapCanvasText(ctx, sliced[r][c]?.text ?? "", colWidths[c] - cellPadX * 2);
+      const lines = wrapCanvasText(
+        ctx,
+        sliced[r][c]?.visualText ?? sliced[r][c]?.text ?? "",
+        colWidths[c] - cellPadX * 2,
+      );
       rowLines.push(lines);
       if (lines.length > maxLines) maxLines = lines.length;
     }
@@ -1751,13 +2255,16 @@ async function renderTableGridToPngBlob(
 
   const tableW = colWidths.reduce((a, b) => a + b, 0);
   const tableH = rowHeights.reduce((a, b) => a + b, 0);
-  const totalW = Math.min(2600, tableW + outerPad * 2);
-  const totalH = Math.min(4800, tableH + outerPad * 2);
+  const rawTotalW = tableW + outerPad * 2;
+  const rawTotalH = tableH + outerPad * 2;
+  const fitScale = Math.min(1, 2600 / Math.max(1, rawTotalW), 4800 / Math.max(1, rawTotalH));
+  const totalW = rawTotalW;
+  const totalH = rawTotalH;
   const dpr = Math.min(2, Math.max(1.5, typeof devicePixelRatio === "number" ? devicePixelRatio : 2));
 
-  canvas.width = Math.round(totalW * dpr);
-  canvas.height = Math.round(totalH * dpr);
-  ctx.scale(dpr, dpr);
+  canvas.width = Math.max(1, Math.round(totalW * fitScale * dpr));
+  canvas.height = Math.max(1, Math.round(totalH * fitScale * dpr));
+  ctx.scale(dpr * fitScale, dpr * fitScale);
 
   ctx.fillStyle = outerBg;
   ctx.fillRect(0, 0, totalW, totalH);
@@ -2249,11 +2756,37 @@ export function installFileDockWebBridge(
     lastDragHoverCoord = null;
   };
 
+  let tableResizeObserver: WebResizeObserver | null = null;
+  let observedResizeTable: WebElement | null = null;
+
+  const stopTableResizeObserver = () => {
+    tableResizeObserver?.disconnect();
+    tableResizeObserver = null;
+    observedResizeTable = null;
+  };
+
+  const watchTableResize = (table: WebElement) => {
+    if (typeof ResizeObserver !== "function" || observedResizeTable === table) return;
+    stopTableResizeObserver();
+    observedResizeTable = table;
+    tableResizeObserver = new ResizeObserver(() => {
+      if (disposed || !tableToolbarEl || tableToolbarTable !== table || table.isConnected === false) {
+        return;
+      }
+      const nextRect = table.getBoundingClientRect();
+      if (nextRect.width >= 40 && nextRect.height >= 24) {
+        positionTableToolbar(tableToolbarEl, table, nextRect);
+      }
+    });
+    tableResizeObserver.observe(table);
+  };
+
   const closeTableToolbar = () => {
     if (tableHideTimer !== null) {
       clearTimeout(tableHideTimer);
       tableHideTimer = null;
     }
+    stopTableResizeObserver();
     hoveredTable = null;
     tableToolbarEl?.remove();
     doc.getElementById(TABLE_TOOLBAR_ID)?.remove();
@@ -2347,18 +2880,75 @@ export function installFileDockWebBridge(
     return null;
   };
 
-  const positionTableToolbar = (bar: WebElement, rect: WebRect) => {
+  const findTableClipRect = (table: WebElement): WebRect => {
+    let left = 0;
+    let top = 0;
+    let right = win.innerWidth;
+    let bottom = win.innerHeight;
+    let cur: WebElement | null = table.parentElement;
+    for (let depth = 0; cur && cur !== doc.body && cur !== doc.documentElement && depth < 24; depth += 1) {
+      const cs = win.getComputedStyle?.(cur);
+      const ovX = (cs?.overflowX ?? cs?.overflow ?? "").toLowerCase();
+      const ovY = (cs?.overflowY ?? cs?.overflow ?? "").toLowerCase();
+      const clipsX = ovX === "hidden" || ovX === "auto" || ovX === "scroll" || ovX === "clip";
+      const clipsY = ovY === "hidden" || ovY === "auto" || ovY === "scroll" || ovY === "clip";
+      const isScrollHost =
+        cur.matches('[data-testid="agent-chat-scroll"]') ||
+        cur.matches(".enrm-text") ||
+        cur.matches("[data-bcblock]");
+      if (clipsX || clipsY || isScrollHost) {
+        const cr = cur.getBoundingClientRect();
+        if (cr.width > 0 && cr.height > 0) {
+          if (clipsX || isScrollHost) {
+            left = Math.max(left, cr.left);
+            right = Math.min(right, cr.right);
+          }
+          if (clipsY || isScrollHost) {
+            top = Math.max(top, cr.top);
+            bottom = Math.min(bottom, cr.bottom);
+          }
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return {
+      left,
+      top,
+      right,
+      bottom,
+      width: Math.max(0, right - left),
+      height: Math.max(0, bottom - top),
+    };
+  };
+
+  const positionTableToolbar = (bar: WebElement, table: WebElement, rect: WebRect) => {
     const barRect = bar.getBoundingClientRect();
-    const leftX = Math.max(
-      10,
-      Math.min(rect.right - barRect.width, win.innerWidth - barRect.width - 10),
-    );
+    const clipRect = findTableClipRect(table);
+    const anchorLeft = Math.max(rect.left, clipRect.left);
+    const anchorRight = Math.min(rect.right, clipRect.right);
+    if (anchorRight <= anchorLeft + 16) {
+      bar.style.visibility = "hidden";
+      bar.style.pointerEvents = "none";
+      return;
+    }
+    const minLeft = Math.max(10, clipRect.left + 4);
+    const maxRight = Math.min(win.innerWidth - 10, clipRect.right - 4);
+    const maxLeft = Math.max(10, maxRight - barRect.width);
+    const preferredLeft = anchorRight - barRect.width;
+    const leftX =
+      minLeft <= maxLeft
+        ? Math.max(minLeft, Math.min(preferredLeft, maxLeft))
+        : Math.max(10, Math.min(preferredLeft, win.innerWidth - barRect.width - 10));
+    const minTop = Math.max(14, clipRect.top + 6);
+    const maxTop = Math.max(minTop, Math.min(win.innerHeight - barRect.height - 14, clipRect.bottom - barRect.height - 6));
     const anchorTop = Math.max(
-      14,
-      Math.min(rect.top - barRect.height - 6, win.innerHeight - barRect.height - 14),
+      minTop,
+      Math.min(rect.top - barRect.height - 6, maxTop),
     );
     const topY =
-      rect.top < 46 ? Math.max(12, Math.min(rect.bottom - barRect.height - 6, 52)) : anchorTop;
+      rect.top < minTop + barRect.height + 6
+        ? Math.max(minTop, Math.min(Math.min(rect.bottom, clipRect.bottom) - barRect.height - 6, minTop + 38))
+        : anchorTop;
     const nextLeft = `${Math.round(leftX)}px`;
     const nextTop = `${Math.round(topY)}px`;
     if (bar.style.left !== nextLeft) bar.style.left = nextLeft;
@@ -2411,7 +3001,8 @@ export function installFileDockWebBridge(
           tableToolbarCountEl.textContent = nextCountText;
         }
       }
-      positionTableToolbar(tableToolbarEl, rect);
+      positionTableToolbar(tableToolbarEl, table, rect);
+      watchTableResize(table);
       return;
     }
 
@@ -2542,7 +3133,8 @@ export function installFileDockWebBridge(
     tableToolbarMode = desiredMode;
     tableToolbarCountEl = countEl;
     tableToolbarStrings = s;
-    positionTableToolbar(bar, rect);
+    positionTableToolbar(bar, table, rect);
+    watchTableResize(table);
   };
 
   const closeImageLightbox = () => {
@@ -2636,14 +3228,19 @@ export function installFileDockWebBridge(
       const w = img.naturalWidth || img.width || 0;
       const h = img.naturalHeight || img.height || 0;
       if (w > 0 && h > 0) {
+        let cv: WebElement | null = null;
+        let releaseInCallback = false;
         try {
-          const cv = doc.createElement("canvas");
+          cv = doc.createElement("canvas");
           cv.width = w;
           cv.height = h;
           const ctx = cv.getContext?.("2d");
           if (ctx && cv.toBlob) {
             ctx.drawImage(img, 0, 0);
+            const canvasRef = cv;
             cv.toBlob((blob) => {
+              canvasRef.width = 0;
+              canvasRef.height = 0;
               void writePngBlobToClipboardOrDownload(doc, blob, "paseo-image.png").then((status) => {
                 if (status === "copied") {
                   callbacks.onNotify(s.toastImageCopied, "success");
@@ -2656,10 +3253,16 @@ export function installFileDockWebBridge(
                 }
               });
             }, "image/png");
+            releaseInCallback = true;
             return;
           }
         } catch {
           // Cross-origin image tainted canvas — fall back to copying URL.
+        } finally {
+          if (cv && !releaseInCallback) {
+            cv.width = 0;
+            cv.height = 0;
+          }
         }
       }
       void copyTextWithWebFallback(src).then((ok) => {
@@ -2768,14 +3371,23 @@ export function installFileDockWebBridge(
   };
 
   const findVisibleComposerForElement = (sourceEl: WebElement | null): WebElement | null => {
-    const deck =
-      sourceEl?.closest(DECK_SELECTOR) ??
+    const directComposer = sourceEl?.closest(COMPOSER_SELECTOR) ?? null;
+    if (directComposer && isElementVisible(directComposer, win)) {
+      return directComposer;
+    }
+    const sourceDeck = sourceEl?.closest(DECK_SELECTOR) ?? null;
+    const visibleDeck =
+      (sourceDeck && isElementVisible(sourceDeck, win) ? sourceDeck : null) ??
       Array.from(doc.querySelectorAll(DECK_SELECTOR)).find((d) => isElementVisible(d, win)) ??
       null;
-    const scope = deck ?? doc.body;
-    if (!scope) return null;
-    const composers = Array.from(scope.querySelectorAll(COMPOSER_SELECTOR));
-    return composers.find((c) => isElementVisible(c, win)) ?? composers[0] ?? null;
+    if (visibleDeck) {
+      const deckComposers = Array.from(visibleDeck.querySelectorAll(COMPOSER_SELECTOR));
+      const visibleInDeck = deckComposers.find((c) => isElementVisible(c, win));
+      if (visibleInDeck) return visibleInDeck;
+    }
+    if (!doc.body) return null;
+    const allComposers = Array.from(doc.body.querySelectorAll(COMPOSER_SELECTOR));
+    return allComposers.find((c) => isElementVisible(c, win)) ?? null;
   };
 
   const focusComposerForElement = (sourceEl: WebElement | null): WebElement | null => {
@@ -2797,13 +3409,18 @@ export function installFileDockWebBridge(
       return null;
     }
 
-    const selectedText = sel.toString();
-    if (selectedText.trim().length < 2) {
+    const rawSelectedText = sel.toString();
+    if (rawSelectedText.trim().length < 2) {
       return null;
     }
 
     const range = sel.getRangeAt?.(0);
     if (!range) return null;
+
+    const selectedText = extractCleanSelectedText(sel, range, doc);
+    if (selectedText.trim().length < 2) {
+      return null;
+    }
 
     const rawAnchor = resolveElementFromTarget(sel.anchorNode);
     const rawFocus = resolveElementFromTarget(sel.focusNode);
@@ -3076,8 +3693,7 @@ export function installFileDockWebBridge(
     if (!tid.startsWith(DECK_PREFIX)) return null;
     const rest = tid.slice(DECK_PREFIX.length);
     const colonIdx = rest.indexOf(":");
-    if (colonIdx < 0) return null;
-    const wsId = rest.slice(colonIdx + 1).trim();
+    const wsId = (colonIdx < 0 ? rest : rest.slice(colonIdx + 1)).trim();
     return wsId || null;
   };
 
@@ -3456,7 +4072,15 @@ export function installFileDockWebBridge(
     } else {
       removeAttrIfPresent(el, "data-pfd-line-end");
     }
-    if (!el.hasAttribute("title") || el.getAttribute("data-pfd-titled") === "1") {
+    // Avoid setting native HTML `title` on `<a>` links: Paseo v0.21.2+ renders a custom
+    // React `<Tooltip>` showing link destinations on hover, so an HTML `title` causes a double tooltip.
+    const isAnchorLink = (el.tagName || "").toUpperCase() === "A";
+    if (isAnchorLink) {
+      if (el.getAttribute("data-pfd-titled") === "1") {
+        removeAttrIfPresent(el, "title");
+        removeAttrIfPresent(el, "data-pfd-titled");
+      }
+    } else if (!el.hasAttribute("title") || el.getAttribute("data-pfd-titled") === "1") {
       setAttrIfDiff(el, "title", `${rawPath}\n${config.strings.chipTooltipSuffix}`);
       setAttrIfDiff(el, "data-pfd-titled", "1");
     }
@@ -3887,8 +4511,9 @@ export function installFileDockWebBridge(
 
     if (event.button !== undefined && event.button !== 0) return;
 
-    // 0a. Markdown chat image lightbox (supports native .enrm-text & Better Paseo [data-bcblock],
-    // while excluding user attachment thumbnails which use Paseo's native viewer)
+    // 0a. Markdown chat & File Dock preview image lightbox (supports native .enrm-text,
+    // Better Paseo [data-bcblock], markdown-preview-frame, and pfd-preview-body,
+    // while excluding user attachment thumbnails and linked/button images)
     if (
       config.imageLightboxEnabled &&
       targetEl &&
@@ -3899,16 +4524,28 @@ export function installFileDockWebBridge(
       !event.altKey &&
       targetEl.closest(CHAT_RICH_CONTENT_SELECTOR) &&
       !targetEl.closest('[data-testid="user-message"]') &&
-      !targetEl.closest('a[href], button, [role="button"], [data-bccode]') &&
       !targetEl.closest(`#${IMAGE_LIGHTBOX_ID}`)
     ) {
-      const imgRect = targetEl.getBoundingClientRect();
-      if (imgRect.width >= 28 && imgRect.height >= 28) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        openImageLightbox(targetEl);
-        return;
+      // Paseo 0.21.1 sets role="button" directly on Markdown <img> (or its direct RNW
+      // pressable image wrapper), so check ancestors for real links/buttons/code blocks
+      // and allow single-image press wrappers without hijacking linked badges or UI buttons.
+      const parentEl = targetEl.parentElement;
+      const blockingAncestor = parentEl?.closest("a[href], button, [data-bccode]") ?? null;
+      const roleBtnAncestor = parentEl?.closest('[role="button"]') ?? null;
+      const isNonImageRoleButton = Boolean(
+        roleBtnAncestor &&
+          ((roleBtnAncestor.textContent ?? "").trim().length > 0 ||
+            roleBtnAncestor.querySelectorAll("img").length !== 1),
+      );
+      if (!blockingAncestor && !isNonImageRoleButton) {
+        const imgRect = targetEl.getBoundingClientRect();
+        if (imgRect.width >= 28 && imgRect.height >= 28) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation?.();
+          openImageLightbox(targetEl);
+          return;
+        }
       }
     }
 
@@ -4099,6 +4736,18 @@ export function installFileDockWebBridge(
     if (disposed) return;
     if (event.button === undefined || event.button === 0) {
       engageIframeShield();
+      // Paseo v0.21.4 (#12323) & Cindy UI switch docked sidebar workspaces on mouse-down (`onPressIn`),
+      // so sync the right Explorer sidebar on primary pointerdown in case pointer drag skips `click`.
+      if (config.hideExplorerFilesTab || config.hideExplorerChangesTab) {
+        const targetEl = resolveElementFromTarget(event.target);
+        if (
+          targetEl?.closest(
+            '[data-testid^="sidebar-workspace-row-"], [data-cindy-hover-row="1"]',
+          )
+        ) {
+          scheduleExplorerSync(50, true);
+        }
+      }
     }
   };
 
@@ -4350,8 +4999,21 @@ export function installFileDockWebBridge(
       if (doc.getElementById(IMAGE_LIGHTBOX_ID)) {
         event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation?.();
         closeImageLightbox();
         return;
+      }
+      const hadOverlay = Boolean(
+        doc.getElementById(CONTEXT_MENU_ID) ||
+          doc.getElementById(SELECTION_TOOLBAR_ID) ||
+          doc.getElementById(TRANSLATE_POPOVER_ID) ||
+          selectedTableBounds !== null ||
+          activeDrag !== null,
+      );
+      if (hadOverlay) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
       }
       releaseIframeShield();
       activeDrag = null;
@@ -4367,13 +5029,14 @@ export function installFileDockWebBridge(
       return;
     }
 
-    // Sync right Explorer sidebar after native Cmd/Ctrl+E or Cmd/Ctrl+. toggle shortcuts
+    // Sync right Explorer sidebar after native Cmd/Ctrl+E, Cmd/Ctrl+., or Ctrl+` toggle shortcuts
     if (
       (config.hideExplorerFilesTab || config.hideExplorerChangesTab) &&
-      (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
       !event.shiftKey &&
-      (event.key === "e" || event.key === "E" || event.key === ".")
+      (((event.metaKey || event.ctrlKey) &&
+        (event.key === "e" || event.key === "E" || event.key === ".")) ||
+        (event.ctrlKey && !event.metaKey && event.key === "`"))
     ) {
       scheduleExplorerSync(60, true);
     }
@@ -4475,8 +5138,18 @@ export function installFileDockWebBridge(
         clearDropVisuals();
         return;
       }
-      if (fileItems.length === 0 && files.length === 0) {
+      // In Electron 44 without a getPathForFile bridge, do NOT intercept dragover or show
+      // a misleading drop badge — let Paseo 0.21's native file upload handle the drop cleanly.
+      if (!canResolveExternalDropOnDragOver(event.dataTransfer, win)) {
+        clearDropVisuals();
         return;
+      }
+      if (fileItems.length === 0 && files.length === 0) {
+        const types = event.dataTransfer?.types ? Array.from(event.dataTransfer.types) : [];
+        if (!types.includes("text/uri-list")) {
+          clearDropVisuals();
+          return;
+        }
       }
     }
 
@@ -4509,8 +5182,13 @@ export function installFileDockWebBridge(
       return;
     }
 
-    if (!activeDrag && config.externalFinderDrop && composerEl) {
-      const externalPaths = extractExternalFilePaths(event.dataTransfer);
+    if (
+      !activeDrag &&
+      config.externalFinderDrop &&
+      composerEl &&
+      hasExternalFilesType(event.dataTransfer)
+    ) {
+      const externalPaths = extractExternalFilePaths(event.dataTransfer, win);
       if (externalPaths && externalPaths.length > 0) {
         event.preventDefault();
         event.stopPropagation();
@@ -4647,7 +5325,7 @@ export function installFileDockWebBridge(
   doc.addEventListener("keyup", onKeyUp, true);
   doc.addEventListener("click", onClick, true);
   doc.addEventListener("contextmenu", onContextMenu, true);
-  doc.addEventListener("keydown", onKeyDown, true);
+  win.addEventListener("keydown", onKeyDown, true);
   doc.addEventListener("dragstart", onDragStart, true);
   doc.addEventListener("dragenter", onDragOverOrEnter, true);
   doc.addEventListener("dragover", onDragOverOrEnter, true);
@@ -4894,7 +5572,7 @@ export function installFileDockWebBridge(
       doc.removeEventListener("keyup", onKeyUp, true);
       doc.removeEventListener("click", onClick, true);
       doc.removeEventListener("contextmenu", onContextMenu, true);
-      doc.removeEventListener("keydown", onKeyDown, true);
+      win.removeEventListener("keydown", onKeyDown, true);
       doc.removeEventListener("dragstart", onDragStart, true);
       doc.removeEventListener("dragenter", onDragOverOrEnter, true);
       doc.removeEventListener("dragover", onDragOverOrEnter, true);

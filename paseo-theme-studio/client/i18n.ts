@@ -115,6 +115,7 @@ export interface StudioStrings {
   polishTypographyHint: string;
   polishUiFont: string;
   polishMonoFont: string;
+  polishUiSize: string;
   polishContentSize: string;
   polishCodeSize: string;
   polishSyntaxTheme: string;
@@ -223,7 +224,7 @@ const ZH_STRINGS: StudioStrings = {
   sectionCurated: (count) => `精选预设主题（${count} 套）`,
   sectionCuratedHint: "全部通过 Paseo 原生 addTheme 注册，桌面端点击即可切换，移动端可在 设置 → 外观 中选用",
   sectionCustom: "我的自定义主题",
-  sectionCustomHint: "支持保存多套个人主题并同步至当前 Daemon 下的全部客户端",
+  sectionCustomHint: "支持保存多套个人主题并存储在当前设备的 Paseo 插件配置中",
   sectionBuiltin: "Paseo 原生内置主题",
   sectionBuiltinHint: "一键切回 Paseo 官方预设，或派生为自定义主题继续微调",
   emptyCuratedHint: "当前视图下已没有精选预设主题，可随时点击下方按钮恢复已删除的预设。",
@@ -275,8 +276,8 @@ const ZH_STRINGS: StudioStrings = {
   polishQuietHeaderHint: "移除顶栏工具按钮在静息态的边框与灰底，仅在鼠标悬停或展开菜单时显现柔和底色",
   polishHideHeaderGitLabel: "隐藏顶栏原生「Commit / Git」快捷按钮",
   polishHideHeaderGitHint: "隐藏工作区右上角的 Commit / Push / Pull / PR 组合按钮（默认关闭；右侧变更面板与 Cmd+K 中的 Git 操作不受影响）",
-  polishMinimalFooterLabel: "左下角底栏精简（仅保留添加项目与设置）",
-  polishMinimalFooterHint: "隐藏侧边栏左下角的用量、主机与帮助图标，保持左下角简洁干净（关闭可随时恢复）",
+  polishMinimalFooterLabel: "左下角底栏精简（仅保留常用入口）",
+  polishMinimalFooterHint: "隐藏侧边栏左下角的用量、主机、帮助及冗余溢出图标（启用 Cindy 侧边栏时同步隐藏重复的原生归档按钮，关闭 Cindy 时自动保留）",
   polishHideSchedulesLabel: "隐藏侧边栏原生「计划 (Schedules)」入口",
   polishHideSchedulesHint: "收起左侧导航栏中不常用的「计划」项，需要时仍可通过 Cmd+K 打开或关闭开关恢复",
   polishCenterFontLabel: "低基线界面字体自动垂直居中",
@@ -289,6 +290,7 @@ const ZH_STRINGS: StudioStrings = {
   polishTypographyHint: "直接读写 Paseo 原生外观字体配置，应用后会刷新窗口生效",
   polishUiFont: "界面字体 (UI Font)",
   polishMonoFont: "代码等宽字体 (Mono Font)",
+  polishUiSize: "界面字号",
   polishContentSize: "正文字号",
   polishCodeSize: "代码字号",
   polishSyntaxTheme: "代码高亮主题",
@@ -413,7 +415,7 @@ const EN_STRINGS: StudioStrings = {
   sectionCurated: (count) => `Curated Presets (${count})`,
   sectionCuratedHint: "Registered natively via Paseo addTheme. One-click apply on Desktop/Web; also selectable in Settings → Appearance on mobile.",
   sectionCustom: "My Custom Themes",
-  sectionCustomHint: "Synced through your Paseo daemon settings across every connected client.",
+  sectionCustomHint: "Saved locally in this device's Paseo plugin settings.",
   sectionBuiltin: "Paseo Built-in Themes",
   sectionBuiltinHint: "Switch back to native Paseo themes or fork any of them into the editor.",
   emptyCuratedHint: "No curated presets left in this view. Restore any removed preset anytime.",
@@ -465,8 +467,8 @@ const EN_STRINGS: StudioStrings = {
   polishQuietHeaderHint: "Removes resting borders and fills on top header buttons, revealing a soft tint on hover or when open.",
   polishHideHeaderGitLabel: "Hide native header 'Commit / Git' action button",
   polishHideHeaderGitHint: "Hides the Commit / Push / Pull / PR split button in the top-right workspace header (off by default; Changes pane and Cmd+K actions remain available).",
-  polishMinimalFooterLabel: "Minimal sidebar footer (keep Add Project & Settings)",
-  polishMinimalFooterHint: "Hides the Usage, Hosts, and Help icons in the bottom-left footer while keeping Add Project and Settings.",
+  polishMinimalFooterLabel: "Minimal sidebar footer (keep essentials)",
+  polishMinimalFooterHint: "Hides the Usage, Hosts, Help, and redundant overflow icons in the bottom-left footer (auto-hides the native Archived icon when Cindy sidebar is active, keeps it otherwise).",
   polishHideSchedulesLabel: "Hide native 'Schedules' sidebar navigation item",
   polishHideSchedulesHint: "Hides the Schedules entry in the left sidebar (still reachable via Cmd+K or by toggling off).",
   polishCenterFontLabel: "Auto-center low-baseline UI fonts in controls",
@@ -479,6 +481,7 @@ const EN_STRINGS: StudioStrings = {
   polishTypographyHint: "Reads and updates Paseo's own font settings, then reloads the window.",
   polishUiFont: "Interface Font",
   polishMonoFont: "Code Monospace Font",
+  polishUiSize: "Interface Size",
   polishContentSize: "Body Size",
   polishCodeSize: "Code Size",
   polishSyntaxTheme: "Code Syntax Theme",

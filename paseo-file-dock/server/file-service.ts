@@ -21,6 +21,8 @@ import { guessMimeType, type LocalPreviewServer } from "./preview-server";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_MAX_TEXT_BYTES = 512 * 1024;
+const UNKNOWN_TEXT_SNIFF_MAX_BYTES = 256 * 1024;
+const UNKNOWN_TEXT_PROBE_BYTES = 4096;
 const MAX_DIR_ENTRIES = 300;
 const DIR_STAT_CONCURRENCY = 24;
 const SHELL_ACTION_TIMEOUT_MS = 10_000;
@@ -304,34 +306,72 @@ export class FileService {
     }
 
     const includeContent = input.includeContent !== false;
-    const shouldReadText =
-      includeContent &&
-      (desc.strategy === "code" ||
-        desc.strategy === "markdown" ||
-        desc.strategy === "csv" ||
-        desc.strategy === "html" ||
-        resolved.extension === "svg");
+    const isKnownTextStrategy =
+      desc.strategy === "code" ||
+      desc.strategy === "markdown" ||
+      desc.strategy === "csv" ||
+      desc.strategy === "html" ||
+      resolved.extension === "svg";
+    const shouldSniffUnknownBinary = includeContent && desc.strategy === "binary";
+    const shouldReadText = includeContent && isKnownTextStrategy;
 
     let text: string | null = null;
     let truncated = false;
+    let actualSize = resolved.size;
 
-    if (shouldReadText) {
+    if (shouldReadText || shouldSniffUnknownBinary) {
       const limit = Math.min(input.maxBytes ?? DEFAULT_MAX_TEXT_BYTES, 2 * 1024 * 1024);
       try {
         const fileStat = await fs.stat(resolved.path).catch(() => null);
         if (fileStat?.isFile()) {
-          const handle = await fs.open(resolved.path, "r");
-          try {
-            const readLen = Math.min(resolved.size, limit);
-            const buf = Buffer.alloc(readLen);
-            const { bytesRead } = await handle.read(buf, 0, readLen, 0);
-            const slice = buf.subarray(0, bytesRead);
-            if (!looksBinary(slice)) {
-              text = slice.toString("utf8").replace(/^\uFEFF/, "");
-              truncated = resolved.size > bytesRead;
+          actualSize = fileStat.size;
+          if (shouldReadText) {
+            const handle = await fs.open(resolved.path, "r");
+            try {
+              const readLen = Math.min(fileStat.size, limit);
+              const buf = Buffer.alloc(readLen);
+              const { bytesRead } = await handle.read(buf, 0, readLen, 0);
+              const slice = buf.subarray(0, bytesRead);
+              if (!looksBinary(slice)) {
+                text = slice.toString("utf8").replace(/^\uFEFF/, "");
+                truncated = fileStat.size > bytesRead;
+              }
+            } finally {
+              await handle.close();
             }
-          } finally {
-            await handle.close();
+          } else if (shouldSniffUnknownBinary && fileStat.size <= UNKNOWN_TEXT_SNIFF_MAX_BYTES) {
+            // For small unknown-extension files (<= 256 KB), sniff the first 4 KB to allow
+            // clean text preview instead of refusing text files with custom extensions.
+            const handle = await fs.open(resolved.path, "r");
+            try {
+              const probeLen = Math.min(fileStat.size, UNKNOWN_TEXT_PROBE_BYTES);
+              const probeBuf = Buffer.alloc(probeLen);
+              const { bytesRead: probeRead } = await handle.read(probeBuf, 0, probeLen, 0);
+              const probeSlice = probeBuf.subarray(0, probeRead);
+              if (!looksBinary(probeSlice)) {
+                const readLen = Math.min(fileStat.size, limit, UNKNOWN_TEXT_SNIFF_MAX_BYTES);
+                if (readLen <= probeRead) {
+                  text = probeSlice.toString("utf8").replace(/^\uFEFF/, "");
+                  truncated = fileStat.size > probeRead;
+                } else {
+                  const fullBuf = Buffer.alloc(readLen);
+                  probeSlice.copy(fullBuf, 0, 0, probeRead);
+                  const { bytesRead: restRead } = await handle.read(
+                    fullBuf,
+                    probeRead,
+                    readLen - probeRead,
+                    probeRead,
+                  );
+                  const slice = fullBuf.subarray(0, probeRead + restRead);
+                  if (!looksBinary(slice)) {
+                    text = slice.toString("utf8").replace(/^\uFEFF/, "");
+                    truncated = fileStat.size > slice.byteLength;
+                  }
+                }
+              }
+            } finally {
+              await handle.close();
+            }
           }
         }
       } catch (err) {
@@ -346,7 +386,7 @@ export class FileService {
       displayPath: resolved.displayPath,
       name: resolved.name,
       extension: resolved.extension,
-      size: resolved.size,
+      size: actualSize,
       modifiedAt: resolved.modifiedAt,
       mimeType,
       fileUrl: resolved.fileUrl,

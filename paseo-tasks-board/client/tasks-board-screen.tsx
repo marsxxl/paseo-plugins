@@ -1,15 +1,14 @@
-import {
-  useProjects,
-  type PluginClientContext,
-  type PluginScreenProps,
-  type ProjectRef,
+import type {
+  PluginClientContext,
+  PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import {
+  AgentChat,
   Icon,
   Loading,
   Markdown,
-  ProjectIcon,
   ScrollView,
+  Shortcut,
   TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
@@ -32,6 +31,14 @@ import {
 } from "../shared/contracts";
 import type { BoardStrings } from "./i18n";
 import {
+  getOpticalCardStyle,
+  getOpticalChipStyle,
+  getOpticalKeycapStyle,
+  getOpticalLaneStyle,
+  VendorMicroBadge,
+  webStyle,
+} from "./optical-ui";
+import {
   isQuickApprovablePermission,
   resolvePermissionChoices,
   type AgentPermissionRequest,
@@ -41,6 +48,7 @@ import {
   useTasksBoardSnapshot,
   type BoardTaskItem,
   type LaneCounts,
+  type RelatedTaskMeta,
   type TasksBoardFilters,
   type TasksBoardStore,
 } from "./tasks-store";
@@ -330,15 +338,6 @@ function getWaitingBgTint(isDark: boolean): { fg: string; bg: string; border: st
   };
 }
 
-function renderProjectIcon(
-  projectRef: ProjectRef | null,
-  displayName: string,
-  size = 13,
-): ReactNode {
-  if (typeof ProjectIcon !== "function" || !projectRef) return null;
-  return <ProjectIcon project={projectRef} size={size} displayName={displayName} />;
-}
-
 function PillToggle({
   label,
   active,
@@ -356,21 +355,21 @@ function PillToggle({
   leading?: ReactNode;
   typo?: BoardTypography;
 }) {
+  const dark = isDarkSurface(colors.surface0);
   return (
     <Pressable
       accessibilityRole="button"
       onPress={onPress}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 4.5,
-        height: typo?.controlHeight ?? 28,
-        paddingHorizontal: 9,
-        borderRadius: 7,
-        borderWidth: 1,
-        borderColor: active ? colors.accent : colors.border,
-        backgroundColor: active ? colors.surface2 : colors.surface1,
-      }}
+      style={[
+        getOpticalChipStyle(colors, dark, Boolean(active)),
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4.5,
+          height: typo?.controlHeight ?? 28,
+          paddingHorizontal: 9.5,
+        },
+      ]}
     >
       {leading ? (
         leading
@@ -382,7 +381,7 @@ function PillToggle({
         style={{
           fontSize: typo?.sm ?? 12,
           fontWeight: active ? "600" : "500",
-          color: active ? colors.foreground : colors.foregroundMuted,
+          color: active ? colors.accent : colors.foregroundMuted,
         }}
       >
         {label}
@@ -408,6 +407,7 @@ function CycleButton<T extends string>({
   leading?: ReactNode;
   typo?: BoardTypography;
 }) {
+  const dark = isDarkSurface(colors.surface0);
   const idx = Math.max(
     0,
     options.findIndex((o) => o.value === value),
@@ -418,17 +418,16 @@ function CycleButton<T extends string>({
     <Pressable
       accessibilityRole="button"
       onPress={() => onChange(next.value)}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 4.5,
-        height: typo?.controlHeight ?? 28,
-        paddingHorizontal: 9,
-        borderRadius: 7,
-        borderWidth: 1,
-        borderColor: colors.border,
-        backgroundColor: colors.surface1,
-      }}
+      style={[
+        getOpticalChipStyle(colors, dark, false),
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4.5,
+          height: typo?.controlHeight ?? 28,
+          paddingHorizontal: 9.5,
+        },
+      ]}
     >
       {leading ? (
         leading
@@ -523,6 +522,7 @@ interface TaskCardProps {
   onSelect: (taskId: string) => void;
   onOpen: (task: BoardTaskItem) => void;
   onStop: (task: BoardTaskItem) => void;
+  onStopBackgroundWork: (task: BoardTaskItem) => void;
   onMarkRead: (task: BoardTaskItem) => void;
   onMarkUnread: (task: BoardTaskItem) => void;
   onArchive: (task: BoardTaskItem) => void;
@@ -534,6 +534,25 @@ interface TaskCardProps {
   ) => void;
   onCopyText: (value: string, label: string) => void;
   onFilterProject: (projectId: string) => void;
+  onFilterLabel: (label: string) => void;
+}
+
+function isTaskError(task: BoardTaskItem): boolean {
+  return task.status === "error" || task.attentionReason === "error" || Boolean(task.lastError);
+}
+
+function formatStatusBadgeLabel(task: BoardTaskItem, strings: BoardStrings): string {
+  if (task.status === "initializing") {
+    return strings.statusInitializing;
+  }
+  const base = strings.lanes[task.lane];
+  if (task.status === "closed" && !task.archivedAt) {
+    return `${base} · ${strings.statusClosed}`;
+  }
+  if (isTaskError(task) && task.lane !== "archived") {
+    return `${base} · ${strings.badgeError}`;
+  }
+  return base;
 }
 
 const TaskCard = memo(function TaskCard({
@@ -557,6 +576,7 @@ const TaskCard = memo(function TaskCard({
   onSelect,
   onOpen,
   onStop,
+  onStopBackgroundWork,
   onMarkRead,
   onMarkUnread,
   onArchive,
@@ -564,11 +584,17 @@ const TaskCard = memo(function TaskCard({
   onPermission,
   onCopyText,
   onFilterProject,
+  onFilterLabel,
 }: TaskCardProps) {
   const [hovered, setHovered] = useState(false);
-  const [confirmStop, setConfirmStop] = useState(false);
+  const [confirmStopMode, setConfirmStopMode] = useState<"turn" | "bg" | null>(null);
   const lastTapRef = useRef(0);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isWaitingBg =
+    task.isWaitingBackground && task.status !== "running" && task.status !== "initializing";
+  const isActivelyRunning = task.lane === "running" && !isWaitingBg;
+  const canStopBgWork = isWaitingBg && task.backgroundWorkCount > 0;
 
   useEffect(() => {
     return () => {
@@ -577,18 +603,26 @@ const TaskCard = memo(function TaskCard({
   }, []);
 
   useEffect(() => {
-    if (task.lane !== "running") setConfirmStop(false);
-  }, [task.lane]);
+    setConfirmStopMode((prev) => {
+      if (prev === "turn" && !isActivelyRunning) return null;
+      if (prev === "bg" && !canStopBgWork) return null;
+      return prev;
+    });
+  }, [isActivelyRunning, canStopBgWork]);
 
-  const handleStopPress = () => {
-    if (!confirmStop) {
-      setConfirmStop(true);
+  const handleStopPress = (mode: "turn" | "bg") => {
+    if (confirmStopMode !== mode) {
+      setConfirmStopMode(mode);
       if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
-      confirmTimerRef.current = setTimeout(() => setConfirmStop(false), 3200);
+      confirmTimerRef.current = setTimeout(() => setConfirmStopMode(null), 3200);
       return;
     }
-    setConfirmStop(false);
-    onStop(task);
+    setConfirmStopMode(null);
+    if (mode === "turn") {
+      onStop(task);
+    } else {
+      onStopBackgroundWork(task);
+    }
   };
 
   const handlePress = () => {
@@ -617,12 +651,19 @@ const TaskCard = memo(function TaskCard({
       { kind: "item", label: strings.actionOpen, onSelect: () => onOpen(task) },
       { kind: "separator" },
     ];
-    if (task.lane === "running") {
+    if (isActivelyRunning) {
       items.push({
         kind: "item",
         label: strings.actionStop,
         danger: true,
         onSelect: () => onStop(task),
+      });
+    } else if (canStopBgWork) {
+      items.push({
+        kind: "item",
+        label: strings.actionStopBgWork,
+        danger: true,
+        onSelect: () => onStopBackgroundWork(task),
       });
     }
     if (task.lane === "review") {
@@ -640,7 +681,7 @@ const TaskCard = memo(function TaskCard({
         label: strings.actionUnarchive,
         onSelect: () => onUnarchive(task),
       });
-    } else if (task.lane !== "running") {
+    } else if (!task.isArchiving) {
       items.push({ kind: "item", label: strings.actionArchive, onSelect: () => onArchive(task) });
     }
     items.push(
@@ -667,11 +708,8 @@ const TaskCard = memo(function TaskCard({
     openBoardContextMenu(x, y, items);
   };
 
-  const isWaitingBg =
-    task.isWaitingBackground && task.status !== "running" && task.status !== "initializing";
-  const isActivelyRunning = task.lane === "running" && !isWaitingBg;
   const waitTint = getWaitingBgTint(isDark);
-  const dotColor = task.lastError
+  const dotColor = isTaskError(task)
     ? colors.statusDanger
     : isWaitingBg
       ? waitTint.fg
@@ -713,23 +751,22 @@ const TaskCard = memo(function TaskCard({
     <Pressable
       {...webCardProps}
       onPress={handlePress}
-      style={{
-        position: "relative",
-        borderRadius: 10,
-        borderWidth: selected || focused ? 1.5 : 1,
-        borderColor: selected
-          ? colors.accent
-          : focused
-            ? colors.foregroundMuted
-            : hovered
-              ? colors.foregroundMuted
-              : colors.border,
-        backgroundColor: selected ? colors.surface2 : colors.surface1,
-        paddingHorizontal: isCompact ? 10 : 12,
-        paddingVertical: isCompact ? 8 : 10,
-        gap: isCompact ? 5 : 7,
-        opacity: busy ? 0.72 : 1,
-      }}
+      style={[
+        getOpticalCardStyle(colors, isDark, {
+          radius: 11,
+          active: selected,
+          focused,
+          hovered,
+          lift: true,
+        }),
+        {
+          position: "relative",
+          paddingHorizontal: isCompact ? 10 : 12,
+          paddingVertical: isCompact ? 8 : 10,
+          gap: isCompact ? 5 : 7,
+          opacity: busy ? 0.72 : 1,
+        },
+      ]}
     >
       {/* Top Row: Project › Workspace + Time / Hover Quick Actions */}
       <View
@@ -751,12 +788,17 @@ const TaskCard = memo(function TaskCard({
               flexShrink: 0,
             }}
           />
+          {task.isPinned ? (
+            <Icon name="Pin" size={10.5} color={colors.foregroundMuted} />
+          ) : null}
           {task.parentAgentId ? (
             <Text style={{ fontSize: typo.meta, fontWeight: "700", color: colors.accent }}>↳</Text>
           ) : null}
           {showProject ? (
             <>
-              {renderProjectIcon(task.projectRef, task.projectName, 13)}
+              {task.projectName ? (
+                <Icon name="Folder" size={12} color={colors.foregroundMuted} />
+              ) : null}
               <Text
                 numberOfLines={1}
                 style={{
@@ -803,30 +845,59 @@ const TaskCard = memo(function TaskCard({
                 {strings.actionOpen}
               </Text>
             </Pressable>
-            {task.lane === "running" ? (
+            {isActivelyRunning ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={(e) => {
                   e.stopPropagation();
-                  handleStopPress();
+                  handleStopPress("turn");
                 }}
                 style={{
                   paddingHorizontal: 6,
                   paddingVertical: 2,
                   borderRadius: 5,
-                  backgroundColor: confirmStop ? colors.statusDanger : colors.surface2,
+                  backgroundColor: confirmStopMode === "turn" ? colors.statusDanger : colors.surface2,
                   borderWidth: 1,
-                  borderColor: confirmStop ? colors.statusDanger : colors.border,
+                  borderColor: confirmStopMode === "turn" ? colors.statusDanger : colors.border,
                 }}
               >
                 <Text
                   style={{
                     fontSize: 10.5,
                     fontWeight: "600",
-                    color: confirmStop ? colors.accentForeground : colors.statusDanger,
+                    color: confirmStopMode === "turn" ? colors.accentForeground : colors.statusDanger,
                   }}
                 >
-                  {confirmStop ? strings.actionConfirmStop : strings.actionStop}
+                  {confirmStopMode === "turn" ? strings.actionConfirmStop : strings.actionStop}
+                </Text>
+              </Pressable>
+            ) : null}
+            {canStopBgWork ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={(e) => {
+                  e.stopPropagation();
+                  handleStopPress("bg");
+                }}
+                style={{
+                  paddingHorizontal: 6,
+                  paddingVertical: 2,
+                  borderRadius: 5,
+                  backgroundColor: confirmStopMode === "bg" ? colors.statusDanger : colors.surface2,
+                  borderWidth: 1,
+                  borderColor: confirmStopMode === "bg" ? colors.statusDanger : colors.border,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: "600",
+                    color: confirmStopMode === "bg" ? colors.accentForeground : colors.statusDanger,
+                  }}
+                >
+                  {confirmStopMode === "bg"
+                    ? strings.actionConfirmStopBgWork
+                    : strings.actionStopBgWork}
                 </Text>
               </Pressable>
             ) : null}
@@ -851,7 +922,28 @@ const TaskCard = memo(function TaskCard({
                 </Text>
               </Pressable>
             ) : null}
-            {task.lane === "done" || task.lane === "review" ? (
+            {task.lane === "done" ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={(e) => {
+                  e.stopPropagation();
+                  onMarkUnread(task);
+                }}
+                style={{
+                  paddingHorizontal: 6,
+                  paddingVertical: 2,
+                  borderRadius: 5,
+                  backgroundColor: colors.surface2,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                }}
+              >
+                <Text style={{ fontSize: 10.5, fontWeight: "500", color: colors.foregroundMuted }}>
+                  {strings.actionMarkUnread}
+                </Text>
+              </Pressable>
+            ) : null}
+            {task.lane !== "archived" && !task.isArchiving ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={(e) => {
@@ -923,35 +1015,65 @@ const TaskCard = memo(function TaskCard({
         {task.title}
       </Text>
 
-      {/* Compact Waiting-on-Background Calm Badge */}
-      {isCompact && isWaitingBg ? (
-        <View style={{ flexDirection: "row", alignItems: "center" }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 6,
-              paddingVertical: 2,
-              borderRadius: 5,
-              backgroundColor: waitTint.bg,
-              borderWidth: 1,
-              borderColor: waitTint.border,
-            }}
-          >
-            <Icon name="Clock" size={10} color={waitTint.fg} />
-            <Text
-              numberOfLines={1}
+      {/* Compact Waiting-on-Background / Archiving / Initializing Badges */}
+      {isCompact && (isWaitingBg || task.isArchiving || task.status === "initializing") ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+          {isWaitingBg ? (
+            <View
               style={{
-                fontSize: typo.xs,
-                fontWeight: "600",
-                color: waitTint.fg,
-                fontVariant: ["tabular-nums"],
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: waitTint.bg,
+                borderWidth: 1,
+                borderColor: waitTint.border,
               }}
             >
-              {strings.badgeWaitingBg(task.waitingCount)}
-            </Text>
-          </View>
+              <Icon name="Clock" size={10} color={waitTint.fg} />
+              <Text
+                numberOfLines={1}
+                style={{
+                  fontSize: typo.xs,
+                  fontWeight: "600",
+                  color: waitTint.fg,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {strings.badgeWaitingBg(task.waitingCount)}
+              </Text>
+            </View>
+          ) : null}
+          {task.status === "initializing" ? (
+            <View
+              style={{
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: colors.surface2,
+              }}
+            >
+              <Text numberOfLines={1} style={{ fontSize: typo.xs, fontWeight: "500", color: colors.accent }}>
+                {strings.statusInitializing}
+              </Text>
+            </View>
+          ) : null}
+          {task.isArchiving ? (
+            <View
+              style={{
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: colors.surface2,
+              }}
+            >
+              <Text numberOfLines={1} style={{ fontSize: typo.xs, fontWeight: "500", color: colors.foregroundMuted }}>
+                {strings.badgeArchiving}
+              </Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -1178,13 +1300,14 @@ const TaskCard = memo(function TaskCard({
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 3,
+                gap: 4.5,
                 paddingHorizontal: 6,
                 paddingVertical: 2,
-                borderRadius: 5,
+                borderRadius: 6,
                 backgroundColor: colors.surface2,
               }}
             >
+              <VendorMicroBadge provider={task.provider} isDark={isDark} />
               <Text
                 numberOfLines={1}
                 style={{ fontSize: typo.xs, fontWeight: "500", color: colors.foreground }}
@@ -1254,14 +1377,38 @@ const TaskCard = memo(function TaskCard({
           {showContextUsage && task.contextPercent !== null ? (
             <View
               style={{
-                paddingHorizontal: 5,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 6,
                 paddingVertical: 2,
-                borderRadius: 5,
-                backgroundColor: colors.surface0,
-                borderWidth: 1,
-                borderColor: colors.border,
+                borderRadius: 6,
+                backgroundColor: colors.surface2,
               }}
             >
+              <View
+                style={{
+                  width: 28,
+                  height: 3.5,
+                  borderRadius: 99,
+                  backgroundColor: colors.border,
+                  overflow: "hidden",
+                }}
+              >
+                <View
+                  style={{
+                    width: `${Math.max(4, Math.min(100, task.contextPercent))}%`,
+                    height: "100%",
+                    borderRadius: 99,
+                    backgroundColor:
+                      task.contextPercent >= 90
+                        ? colors.statusDanger
+                        : task.contextPercent >= 75
+                          ? colors.statusWarning
+                          : colors.accent,
+                  }}
+                />
+              </View>
               <Text
                 style={{
                   fontSize: typo.xs,
@@ -1305,10 +1452,90 @@ const TaskCard = memo(function TaskCard({
             </View>
           ) : null}
 
+          {task.heartbeatCount > 0 ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 3,
+                paddingHorizontal: 5,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: colors.surface0,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <Icon name="Activity" size={9.5} color={colors.foregroundMuted} />
+              <Text
+                style={{
+                  fontSize: typo.xs,
+                  fontWeight: "500",
+                  color: colors.foregroundMuted,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {strings.badgeHeartbeat(task.heartbeatCount)}
+              </Text>
+            </View>
+          ) : null}
+
+          {task.status === "initializing" ? (
+            <View
+              style={{
+                paddingHorizontal: 5,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: colors.surface2,
+              }}
+            >
+              <Text style={{ fontSize: typo.xs, fontWeight: "600", color: colors.accent }}>
+                {strings.statusInitializing}
+              </Text>
+            </View>
+          ) : null}
+
+          {task.status === "closed" && !task.archivedAt ? (
+            <View
+              style={{
+                paddingHorizontal: 5,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: colors.surface0,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <Text style={{ fontSize: typo.xs, fontWeight: "500", color: colors.foregroundMuted }}>
+                {strings.statusClosed}
+              </Text>
+            </View>
+          ) : null}
+
+          {task.isArchiving ? (
+            <View
+              style={{
+                paddingHorizontal: 5,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: colors.surface2,
+              }}
+            >
+              <Text style={{ fontSize: typo.xs, fontWeight: "500", color: colors.foregroundMuted }}>
+                {strings.badgeArchiving}
+              </Text>
+            </View>
+          ) : null}
+
           {showLabels &&
             task.labels.slice(0, isFull ? 4 : 2).map((lbl) => (
-              <View
+              <Pressable
                 key={lbl}
+                accessibilityRole="button"
+                onPress={(e) => {
+                  e.stopPropagation();
+                  onFilterLabel(lbl);
+                }}
                 style={{
                   paddingHorizontal: 6,
                   paddingVertical: 2,
@@ -1319,7 +1546,7 @@ const TaskCard = memo(function TaskCard({
                 <Text numberOfLines={1} style={{ fontSize: typo.xs, color: colors.foregroundMuted }}>
                   {lbl}
                 </Text>
-              </View>
+              </Pressable>
             ))}
         </View>
       ) : null}
@@ -1354,6 +1581,7 @@ interface BoardLanesAreaProps {
   onSelect: (taskId: string) => void;
   onOpen: (task: BoardTaskItem) => void;
   onStop: (task: BoardTaskItem) => void;
+  onStopBackgroundWork: (task: BoardTaskItem) => void;
   onMarkRead: (task: BoardTaskItem) => void;
   onMarkUnread: (task: BoardTaskItem) => void;
   onArchive: (task: BoardTaskItem) => void;
@@ -1365,6 +1593,7 @@ interface BoardLanesAreaProps {
   ) => void;
   onCopyText: (value: string, label: string) => void;
   onFilterProject: (projectId: string) => void;
+  onFilterLabel: (label: string) => void;
 }
 
 const BoardLanesArea = memo(function BoardLanesArea({
@@ -1394,6 +1623,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
   onSelect,
   onOpen,
   onStop,
+  onStopBackgroundWork,
   onMarkRead,
   onMarkUnread,
   onArchive,
@@ -1401,6 +1631,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
   onPermission,
   onCopyText,
   onFilterProject,
+  onFilterLabel,
 }: BoardLanesAreaProps) {
   return (
     <ScrollView
@@ -1478,31 +1709,48 @@ const BoardLanesArea = memo(function BoardLanesArea({
         return (
           <View
             key={lane}
-            style={{
-              width: colWidth,
-              borderRadius: 11,
-              borderWidth: 1,
-              borderColor: c.border,
-              backgroundColor: c.surface0,
-              overflow: "hidden",
-              flexDirection: "column",
-            }}
+            style={[
+              getOpticalLaneStyle(c, isDark),
+              {
+                width: colWidth,
+                overflow: "hidden",
+                flexDirection: "column",
+              },
+            ]}
           >
-            {/* Lane Header */}
+            {/* Lane Header with subtle top accent strip */}
             <Pressable
               accessibilityRole="button"
               onPress={() => onToggleLaneCollapsed(lane)}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingHorizontal: 11,
-                paddingVertical: 9,
-                borderBottomWidth: 1,
-                borderBottomColor: c.border,
-                backgroundColor: c.surface1,
-              }}
+              style={[
+                {
+                  position: "relative",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingHorizontal: 11,
+                  paddingVertical: 9.5,
+                  borderBottomWidth: 1,
+                  borderBottomColor: c.border,
+                  backgroundColor: c.surface1,
+                },
+                webStyle({ cursor: "pointer" }),
+              ]}
             >
+              <View
+                pointerEvents="none"
+                style={{
+                  position: "absolute",
+                  left: 12,
+                  right: 12,
+                  top: 0,
+                  height: 2,
+                  borderBottomLeftRadius: 3,
+                  borderBottomRightRadius: 3,
+                  backgroundColor: dotColor,
+                  opacity: lane === "done" || lane === "archived" ? 0.35 : 0.85,
+                }}
+              />
               <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                 <View
                   style={{
@@ -1579,6 +1827,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
                     onSelect={onSelect}
                     onOpen={onOpen}
                     onStop={onStop}
+                    onStopBackgroundWork={onStopBackgroundWork}
                     onMarkRead={onMarkRead}
                     onMarkUnread={onMarkUnread}
                     onArchive={onArchive}
@@ -1586,6 +1835,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
                     onPermission={onPermission}
                     onCopyText={onCopyText}
                     onFilterProject={onFilterProject}
+                    onFilterLabel={onFilterLabel}
                   />
                 ))
               )}
@@ -1619,12 +1869,16 @@ const BoardLanesArea = memo(function BoardLanesArea({
 const ConversationExcerpts = memo(function ConversationExcerpts({
   loading,
   data,
+  error,
+  onRetry,
   strings,
   colors: c,
   typo,
 }: {
   loading: boolean;
   data: AgentDetailOutput | null;
+  error: string | null;
+  onRetry?: () => void;
   strings: BoardStrings;
   colors: PluginScreenProps["theme"]["colors"];
   typo: BoardTypography;
@@ -1636,7 +1890,7 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
         padding: 10,
         backgroundColor: c.surface0,
         borderWidth: 1,
-        borderColor: c.border,
+        borderColor: error && !data ? c.statusDanger : c.border,
         gap: 10,
       }}
     >
@@ -1736,6 +1990,36 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
             </Text>
           ) : null}
         </>
+      ) : error ? (
+        <View style={{ gap: 8 }}>
+          <Text style={{ fontSize: typo.sm, color: c.statusDanger }}>
+            {strings.detailsLoadFailed(error)}
+          </Text>
+          {onRetry ? (
+            <View style={{ flexDirection: "row" }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={onRetry}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                  backgroundColor: c.surface1,
+                }}
+              >
+                <Icon name="RefreshCw" size={11} color={c.foreground} />
+                <Text style={{ fontSize: typo.meta, fontWeight: "600", color: c.foreground }}>
+                  {strings.actionRetry}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
       ) : (
         <Text style={{ fontSize: typo.sm, color: c.foregroundMuted }}>{strings.detailsNoMessages}</Text>
       )}
@@ -1744,17 +2028,24 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
 });
 
 interface DetailsPanelBodyProps {
+  hostId: string;
+  boardVisible: boolean;
+  inspectorTab: "overview" | "chat";
+  onChangeInspectorTab: (tab: "overview" | "chat") => void;
   selectedTask: BoardTaskItem | null;
   detailLoading: boolean;
   detailData: AgentDetailOutput | null;
+  detailError: string | null;
+  onRetryDetail: (agentId: string) => void;
   selectedBusy: boolean;
   showKeycaps: boolean;
   quickApproveTargetTaskId: string | null;
   quickApproveTargetPermId: string | null;
   taskById: ReadonlyMap<string, BoardTaskItem>;
+  relatedTaskMeta: ReadonlyMap<string, RelatedTaskMeta>;
   visibleLanes: readonly TaskLane[];
   counts: LaneCounts;
-  projects: readonly { id: string; name: string; ref: ProjectRef | null }[];
+  projects: readonly { id: string; name: string }[];
   providers: readonly { id: string; label: string }[];
   filters: TasksBoardFilters;
   isZh: boolean;
@@ -1765,6 +2056,7 @@ interface DetailsPanelBodyProps {
   onCloseDetails: () => void;
   onOpen: (task: BoardTaskItem) => void;
   onStop: (task: BoardTaskItem) => void;
+  onStopBackgroundWork: (task: BoardTaskItem) => void;
   onMarkRead: (task: BoardTaskItem) => void;
   onMarkUnread: (task: BoardTaskItem) => void;
   onArchive: (task: BoardTaskItem) => void;
@@ -1775,20 +2067,28 @@ interface DetailsPanelBodyProps {
     choice: PermissionQuickChoice,
   ) => void;
   onCopyText: (value: string, label: string) => void;
-  onSelectOrOpenAgent: (agentId: string) => void;
+  onSelectOrOpenAgent: (agentId: string, serverId?: string | null) => void;
   onToggleProjectFilter: (projectId: string, currentlyActive: boolean) => void;
   onToggleProviderFilter: (providerId: string, currentlyActive: boolean) => void;
+  onFilterLabel: (label: string) => void;
 }
 
 const DetailsPanelBody = memo(function DetailsPanelBody({
+  hostId,
+  boardVisible,
+  inspectorTab,
+  onChangeInspectorTab,
   selectedTask,
   detailLoading,
   detailData,
+  detailError,
+  onRetryDetail,
   selectedBusy,
   showKeycaps,
   quickApproveTargetTaskId,
   quickApproveTargetPermId,
   taskById,
+  relatedTaskMeta,
   visibleLanes,
   counts,
   projects,
@@ -1802,6 +2102,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
   onCloseDetails,
   onOpen,
   onStop,
+  onStopBackgroundWork,
   onMarkRead,
   onMarkUnread,
   onArchive,
@@ -1811,6 +2112,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
   onSelectOrOpenAgent,
   onToggleProjectFilter,
   onToggleProviderFilter,
+  onFilterLabel,
 }: DetailsPanelBodyProps) {
   if (!selectedTask) {
     return (
@@ -1829,16 +2131,16 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
           {visibleLanes.map((lane) => (
             <View
               key={lane}
-              style={{
-                minWidth: 96,
-                flex: 1,
-                padding: 9,
-                borderRadius: 9,
-                backgroundColor: c.surface0,
-                borderWidth: 1,
-                borderColor: c.border,
-                gap: 4,
-              }}
+              style={[
+                getOpticalCardStyle(c, isDark, { radius: 10 }),
+                {
+                  minWidth: 96,
+                  flex: 1,
+                  padding: 9.5,
+                  gap: 4,
+                },
+                webStyle({ cursor: "default" }),
+              ]}
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <View
@@ -1883,7 +2185,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                     active={active}
                     onPress={() => onToggleProjectFilter(p.id, active)}
                     colors={c}
-                    leading={renderProjectIcon(p.ref, p.name, 13)}
+                    icon={active ? "FolderOpen" : "Folder"}
                     typo={typo}
                   />
                 );
@@ -1908,6 +2210,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                     active={active}
                     onPress={() => onToggleProviderFilter(p.id, active)}
                     colors={c}
+                    leading={<VendorMicroBadge provider={p.id} isDark={isDark} />}
                     typo={typo}
                   />
                 );
@@ -1918,18 +2221,33 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
 
         {/* Shortcuts Card */}
         <View
-          style={{
-            borderRadius: 9,
-            padding: 10,
-            backgroundColor: c.surface0,
-            borderWidth: 1,
-            borderColor: c.border,
-            gap: 6,
-          }}
+          style={[
+            getOpticalCardStyle(c, isDark, { radius: 11 }),
+            {
+              padding: 11,
+              gap: 7,
+            },
+            webStyle({ cursor: "default" }),
+          ]}
         >
           <Text style={{ fontSize: typo.sm, fontWeight: "700", color: c.foregroundMuted }}>
             {strings.detailsShortcutsTitle}
           </Text>
+          {typeof Shortcut === "function" ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <Text style={{ fontSize: typo.sm, color: c.foregroundMuted }}>
+                {strings.detailsShortcutOpenBoard}
+              </Text>
+              <Shortcut action="open-tasks-board" />
+            </View>
+          ) : null}
           {strings.detailsShortcutList.map(([kbd, desc]) => (
             <View
               key={kbd}
@@ -1941,16 +2259,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               }}
             >
               <Text style={{ fontSize: typo.sm, color: c.foregroundMuted }}>{desc}</Text>
-              <View
-                style={{
-                  paddingHorizontal: 6,
-                  paddingVertical: 2,
-                  borderRadius: 5,
-                  backgroundColor: c.surface2,
-                  borderWidth: 1,
-                  borderColor: c.border,
-                }}
-              >
+              <View style={getOpticalKeycapStyle(c, isDark)}>
                 <Text style={{ fontSize: typo.xs, fontWeight: "600", color: c.foreground }}>
                   {kbd}
                 </Text>
@@ -1966,12 +2275,26 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
     selectedTask.isWaitingBackground &&
     selectedTask.status !== "running" &&
     selectedTask.status !== "initializing";
+  const selectedIsActivelyRunning = selectedTask.lane === "running" && !selectedIsWaitingBg;
+  const selectedCanStopBgWork = selectedIsWaitingBg && selectedTask.backgroundWorkCount > 0;
   const selectedWaitTint = getWaitingBgTint(isDark);
+  const supportsLiveChat = typeof AgentChat === "function";
+  const showLiveChat = supportsLiveChat && inspectorTab === "chat" && boardVisible;
 
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
-      {/* Selected Header */}
-      <View style={{ gap: 8 }}>
+    <View style={{ flex: 1, minHeight: 0 }}>
+      {/* Selected Header (always anchored above Overview or Live Chat) */}
+      <View
+        style={{
+          flexShrink: 0,
+          paddingHorizontal: 14,
+          paddingTop: 14,
+          paddingBottom: 10,
+          gap: 8,
+          borderBottomWidth: 1,
+          borderBottomColor: c.border,
+        }}
+      >
         <View
           style={{
             flexDirection: "row",
@@ -1980,70 +2303,136 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
             gap: 8,
           }}
         >
-          {selectedIsWaitingBg ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 5,
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 999,
-                backgroundColor: selectedWaitTint.bg,
-                borderWidth: 1,
-                borderColor: selectedWaitTint.border,
-              }}
-            >
-              <Icon name="Clock" size={11.5} color={selectedWaitTint.fg} />
-              <Text
-                style={{
-                  fontSize: typo.sm,
-                  fontWeight: "600",
-                  color: selectedWaitTint.fg,
-                  fontVariant: ["tabular-nums"],
-                }}
-              >
-                {strings.badgeWaitingBg(selectedTask.waitingCount)}
-              </Text>
-            </View>
-          ) : (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 999,
-                backgroundColor: c.surface2,
-              }}
-            >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
+            {selectedIsWaitingBg ? (
               <View
                 style={{
-                  width: 7,
-                  height: 7,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
                   borderRadius: 999,
-                  backgroundColor: laneAccentColor(selectedTask.lane, c),
+                  backgroundColor: selectedWaitTint.bg,
+                  borderWidth: 1,
+                  borderColor: selectedWaitTint.border,
                 }}
-              />
-              <Text style={{ fontSize: typo.sm, fontWeight: "600", color: c.foreground }}>
-                {strings.lanes[selectedTask.lane]}
-              </Text>
-              {selectedTask.lane === "running" ? (
-                <ElapsedBadge
-                  isRunning
-                  startedAt={selectedTask.activeTurnStartedAt}
-                  lastActivityAt={selectedTask.lastActivityAt}
-                  isZh={isZh}
+              >
+                <Icon name="Clock" size={11.5} color={selectedWaitTint.fg} />
+                <Text
                   style={{
-                    fontSize: typo.meta,
-                    color: c.accent,
+                    fontSize: typo.sm,
+                    fontWeight: "600",
+                    color: selectedWaitTint.fg,
                     fontVariant: ["tabular-nums"],
                   }}
+                >
+                  {strings.badgeWaitingBg(selectedTask.waitingCount)}
+                </Text>
+              </View>
+            ) : (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                  backgroundColor: c.surface2,
+                }}
+              >
+                <View
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 999,
+                    backgroundColor: isTaskError(selectedTask)
+                      ? c.statusDanger
+                      : laneAccentColor(selectedTask.lane, c),
+                  }}
                 />
-              ) : null}
-            </View>
-          )}
+                <Text style={{ fontSize: typo.sm, fontWeight: "600", color: c.foreground }}>
+                  {formatStatusBadgeLabel(selectedTask, strings)}
+                </Text>
+                {selectedIsActivelyRunning ? (
+                  <ElapsedBadge
+                    isRunning
+                    startedAt={selectedTask.activeTurnStartedAt}
+                    lastActivityAt={selectedTask.lastActivityAt}
+                    isZh={isZh}
+                    style={{
+                      fontSize: typo.meta,
+                      color: c.accent,
+                      fontVariant: ["tabular-nums"],
+                    }}
+                  />
+                ) : null}
+              </View>
+            )}
+
+            {selectedTask.isPinned ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingHorizontal: 5,
+                  paddingVertical: 2.5,
+                  borderRadius: 999,
+                  backgroundColor: c.surface0,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                }}
+              >
+                <Icon name="Pin" size={10.5} color={c.foregroundMuted} />
+              </View>
+            ) : null}
+
+            {selectedTask.isArchiving ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingHorizontal: 6,
+                  paddingVertical: 2.5,
+                  borderRadius: 999,
+                  backgroundColor: c.surface2,
+                }}
+              >
+                <Text style={{ fontSize: typo.xs, fontWeight: "500", color: c.foregroundMuted }}>
+                  {strings.badgeArchiving}
+                </Text>
+              </View>
+            ) : null}
+
+            {selectedTask.heartbeatCount > 0 ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3.5,
+                  paddingHorizontal: 6,
+                  paddingVertical: 2.5,
+                  borderRadius: 999,
+                  backgroundColor: c.surface0,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                }}
+              >
+                <Icon name="Activity" size={10.5} color={c.foregroundMuted} />
+                <Text
+                  style={{
+                    fontSize: typo.xs,
+                    fontWeight: "500",
+                    color: c.foregroundMuted,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {strings.badgeHeartbeat(selectedTask.heartbeatCount)}
+                </Text>
+              </View>
+            ) : null}
+          </View>
 
           <Pressable accessibilityRole="button" onPress={onCloseDetails} style={{ padding: 4 }}>
             <Icon name="X" size={14} color={c.foregroundMuted} />
@@ -2051,6 +2440,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
         </View>
 
         <Text
+          numberOfLines={2}
           style={{
             fontSize: typo.detailsTitle,
             fontWeight: "700",
@@ -2082,10 +2472,19 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
             </Text>
           </Pressable>
 
-          {selectedTask.lane === "running" ? (
+          {selectedIsActivelyRunning ? (
             <PillToggle
               label={strings.actionStop}
               onPress={() => onStop(selectedTask)}
+              colors={c}
+              icon="Square"
+              typo={typo}
+            />
+          ) : null}
+          {selectedCanStopBgWork ? (
+            <PillToggle
+              label={strings.actionStopBgWork}
+              onPress={() => onStopBackgroundWork(selectedTask)}
               colors={c}
               icon="Square"
               typo={typo}
@@ -2117,7 +2516,27 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               icon="ArchiveRestore"
               typo={typo}
             />
-          ) : selectedTask.lane !== "running" ? (
+          ) : selectedTask.isArchiving ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                height: typo.controlHeight,
+                paddingHorizontal: 9,
+                borderRadius: 7,
+                borderWidth: 1,
+                borderColor: c.border,
+                backgroundColor: c.surface1,
+                opacity: 0.6,
+              }}
+            >
+              <Icon name="Archive" size={12.5} color={c.foregroundMuted} />
+              <Text style={{ fontSize: typo.sm, fontWeight: "500", color: c.foregroundMuted }}>
+                {strings.badgeArchiving}
+              </Text>
+            </View>
+          ) : (
             <PillToggle
               label={strings.actionArchive}
               onPress={() => onArchive(selectedTask)}
@@ -2125,9 +2544,85 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               icon="Archive"
               typo={typo}
             />
-          ) : null}
+          )}
         </View>
+
+        {/* Overview | Live Chat segmented toggle */}
+        {supportsLiveChat ? (
+          <View
+            style={{
+              flexDirection: "row",
+              gap: 4,
+              padding: 3,
+              borderRadius: 8,
+              backgroundColor: c.surface0,
+              borderWidth: 1,
+              borderColor: c.border,
+            }}
+          >
+            {(
+              [
+                ["overview", strings.detailsTabOverview, "FileText"],
+                ["chat", strings.detailsTabLiveChat, "MessageSquare"],
+              ] as const
+            ).map(([tabKey, tabLabel, tabIcon]) => {
+              const active = inspectorTab === tabKey;
+              return (
+                <Pressable
+                  key={tabKey}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => onChangeInspectorTab(tabKey)}
+                  style={{
+                    flex: 1,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 5,
+                    paddingVertical: 5,
+                    paddingHorizontal: 8,
+                    borderRadius: 6,
+                    backgroundColor: active ? c.surface2 : "transparent",
+                  }}
+                >
+                  <Icon
+                    name={tabIcon}
+                    size={12}
+                    color={active ? c.accent : c.foregroundMuted}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: typo.sm,
+                      fontWeight: active ? "600" : "500",
+                      color: active ? c.foreground : c.foregroundMuted,
+                    }}
+                  >
+                    {tabLabel}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
       </View>
+
+      {showLiveChat ? (
+        <View
+          {...(Platform.OS === "web"
+            ? ({ dataSet: { ptbChatEmbed: "1" } } as Record<string, unknown>)
+            : {})}
+          style={{ flex: 1, minHeight: 0, backgroundColor: c.surface0 }}
+        >
+          <AgentChat
+            key={selectedTask.id}
+            agentId={selectedTask.id}
+            hostId={hostId}
+            composer={false}
+          />
+        </View>
+      ) : (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
 
       {/* Pending Permissions */}
       {selectedTask.pendingPermissions.length > 0 ? (
@@ -2308,7 +2803,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
         >
           {strings.detailsProperties}
         </Text>
-        {/* Project Row with official ProjectIcon */}
+        {/* Project Row */}
         <View
           style={{
             flexDirection: "row",
@@ -2330,7 +2825,9 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
               minWidth: 0,
             }}
           >
-            {renderProjectIcon(selectedTask.projectRef, selectedTask.projectName, 13)}
+            {selectedTask.projectName ? (
+              <Icon name="Folder" size={12.5} color={c.foregroundMuted} />
+            ) : null}
             <Text
               numberOfLines={2}
               style={{
@@ -2415,6 +2912,92 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
           </View>
         </View>
 
+        {/* Created timestamp */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <Text style={{ fontSize: typo.sm, color: c.foregroundMuted, width: 70 }}>
+            {strings.detailsCreated}
+          </Text>
+          <View style={{ flex: 1 }}>
+            <ElapsedBadge
+              isRunning={false}
+              startedAt={null}
+              lastActivityAt={selectedTask.createdAt}
+              isZh={isZh}
+              fallback="—"
+              style={{
+                fontSize: typo.sm,
+                fontWeight: "500",
+                color: c.foreground,
+                textAlign: "right",
+              }}
+            />
+          </View>
+        </View>
+
+        {/* Workspace Labels */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <Text style={{ fontSize: typo.sm, color: c.foregroundMuted, width: 70 }}>
+            {strings.detailsLabels}
+          </Text>
+          {selectedTask.labels.length > 0 ? (
+            <View
+              style={{
+                flex: 1,
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                gap: 4,
+              }}
+            >
+              {selectedTask.labels.map((lbl) => {
+                const active = filters.label === lbl;
+                return (
+                  <Pressable
+                    key={lbl}
+                    accessibilityRole="button"
+                    onPress={() => onFilterLabel(lbl)}
+                    style={{
+                      paddingHorizontal: 6,
+                      paddingVertical: 2,
+                      borderRadius: 999,
+                      backgroundColor: active ? c.accent : c.surface2,
+                    }}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        fontSize: typo.xs,
+                        fontWeight: active ? "600" : "500",
+                        color: active ? c.accentForeground : c.foregroundMuted,
+                      }}
+                    >
+                      {lbl}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : (
+            <Text style={{ flex: 1, fontSize: typo.sm, fontWeight: "500", color: c.foreground, textAlign: "right" }}>
+              —
+            </Text>
+          )}
+        </View>
+
         {selectedTask.contextPercent !== null &&
         selectedTask.contextUsedTokens !== null &&
         selectedTask.contextMaxTokens !== null ? (
@@ -2478,7 +3061,9 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
           </Text>
           {selectedTask.parentAgentId ? (
             <Pressable
-              onPress={() => onSelectOrOpenAgent(selectedTask.parentAgentId!)}
+              onPress={() =>
+                onSelectOrOpenAgent(selectedTask.parentAgentId!, selectedTask.parentServerId)
+              }
               style={{
                 padding: 7,
                 borderRadius: 6,
@@ -2491,17 +3076,19 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                 ↑ {strings.detailsParentTask}
               </Text>
               <Text numberOfLines={1} style={{ fontSize: 12, fontWeight: "600", color: c.accent }}>
-                {taskById.get(selectedTask.parentAgentId)?.title ?? selectedTask.parentAgentId}
+                {relatedTaskMeta.get(selectedTask.parentAgentId)?.title ??
+                  taskById.get(selectedTask.parentAgentId)?.title ??
+                  selectedTask.parentAgentId}
               </Text>
             </Pressable>
           ) : null}
 
           {selectedTask.childIds.map((cid) => {
-            const child = taskById.get(cid);
+            const childMeta = relatedTaskMeta.get(cid) ?? taskById.get(cid);
             return (
               <Pressable
                 key={cid}
-                onPress={() => onSelectOrOpenAgent(cid)}
+                onPress={() => onSelectOrOpenAgent(cid, hostId)}
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
@@ -2518,11 +3105,13 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                     width: 6,
                     height: 6,
                     borderRadius: 999,
-                    backgroundColor: child ? laneAccentColor(child.lane, c) : c.foregroundMuted,
+                    backgroundColor: childMeta
+                      ? laneAccentColor(childMeta.lane, c)
+                      : c.foregroundMuted,
                   }}
                 />
                 <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: c.foreground }}>
-                  ↳ {child?.title ?? cid}
+                  ↳ {childMeta?.title ?? cid}
                 </Text>
               </Pressable>
             );
@@ -2534,11 +3123,15 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
       <ConversationExcerpts
         loading={detailLoading}
         data={detailData}
+        error={detailError}
+        onRetry={() => onRetryDetail(selectedTask.id)}
         strings={strings}
         colors={c}
         typo={typo}
       />
-    </ScrollView>
+        </ScrollView>
+      )}
+    </View>
   );
 });
 
@@ -2559,15 +3152,12 @@ export function createTasksBoardScreen(
     );
     const isDark = useMemo(() => isDarkSurface(c.surface0), [c.surface0]);
 
-    const hostProjectsQuery = useMemo(() => ({ hosts: [host.id] }), [host.id]);
-    const hostProjectRefs = useProjects(hostProjectsQuery);
-    useEffect(() => {
-      store.syncHostProjects(host.id, hostProjectRefs);
-    }, [host.id, hostProjectRefs]);
-
     const searchInputRef = useRef<RNTextInput | null>(null);
     const resizeCleanupRef = useRef<(() => void) | null>(null);
     const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+    const [pendingArchiveTask, setPendingArchiveTask] = useState<BoardTaskItem | null>(null);
+    const [boardVisible, setBoardVisible] = useState(() => Platform.OS !== "web" || isBoardRootVisible());
+    const [inspectorTab, setInspectorTab] = useState<"overview" | "chat">("overview");
     const [laneLimits, setLaneLimits] = useState<Record<TaskLane, number>>({
       waiting: LANE_PAGE_SIZE,
       running: LANE_PAGE_SIZE,
@@ -2611,14 +3201,16 @@ export function createTasksBoardScreen(
     useEffect(() => {
       mountedBoardCount += 1;
       const initiallyVisible = Platform.OS !== "web" || isBoardRootVisible();
+      setBoardVisible(initiallyVisible);
       setBoardTickVisible(initiallyVisible);
       store.setBoardShortcutActive(true);
-      store.setBoardActive(true, detailsVisible, initiallyVisible);
+      store.setBoardActive(true, detailsVisible && inspectorTab === "overview", initiallyVisible);
       const unsubVisibility = observeBoardVisibility(
         () => {
           store.notifyBoardVisible();
         },
         (visible) => {
+          setBoardVisible(visible);
           setBoardTickVisible(visible);
           store.setBoardVisible(visible);
         },
@@ -2635,8 +3227,14 @@ export function createTasksBoardScreen(
     }, []);
 
     useEffect(() => {
-      store.setDetailsVisible(detailsVisible);
-    }, [detailsVisible]);
+      if (!snap.selectedTaskId) {
+        setInspectorTab("overview");
+      }
+    }, [snap.selectedTaskId]);
+
+    useEffect(() => {
+      store.setDetailsVisible(detailsVisible && inspectorTab === "overview");
+    }, [detailsVisible, inspectorTab]);
 
     useEffect(() => {
       setLiveDetailsWidth(s.detailsWidth);
@@ -2653,12 +3251,12 @@ export function createTasksBoardScreen(
     const openTaskInPaseo = useCallback(
       (task: BoardTaskItem) => {
         if (navigation?.openAgent) {
-          navigation.openAgent({ agentId: task.id });
+          navigation.openAgent({ agentId: task.id, serverId: host.id });
         } else if (task.workspaceId && navigation?.openWorkspace) {
-          navigation.openWorkspace({ workspaceId: task.workspaceId });
+          navigation.openWorkspace({ workspaceId: task.workspaceId, serverId: host.id });
         }
       },
-      [navigation],
+      [navigation, host.id],
     );
 
     const handleSelectTask = useCallback((taskId: string) => {
@@ -2668,6 +3266,11 @@ export function createTasksBoardScreen(
 
     const handleFilterProject = useCallback((projectId: string) => {
       store.setFilters({ projectId });
+    }, []);
+
+    const handleFilterLabel = useCallback((label: string) => {
+      const current = store.getSnapshot().filters.label;
+      store.setFilters({ label: current === label ? "" : label });
     }, []);
 
     const handleCopy = useCallback(
@@ -2695,7 +3298,28 @@ export function createTasksBoardScreen(
       [toast],
     );
 
-    const handleArchive = useCallback(
+    const handleStopBackgroundWork = useCallback(
+      (task: BoardTaskItem) => {
+        void store.stopBackgroundWork(task.id).then((res) => {
+          const curStrings = store.getStrings();
+          if (res.ok) {
+            toast.show(curStrings.toastBgWorkStopped(res.stopped), {
+              variant: "info",
+              durationMs: 1800,
+            });
+          } else {
+            toast.error(curStrings.toastBgWorkStopFailed(res.error ?? "Unknown error"));
+          }
+        });
+      },
+      [toast],
+    );
+
+    const handleRetryDetail = useCallback((agentId: string) => {
+      void store.loadAgentDetail(agentId);
+    }, []);
+
+    const executeArchive = useCallback(
       (task: BoardTaskItem) => {
         void store.archiveAgent(task.id).then((res) => {
           const curStrings = store.getStrings();
@@ -2707,6 +3331,22 @@ export function createTasksBoardScreen(
         });
       },
       [toast],
+    );
+
+    const handleArchive = useCallback(
+      (task: BoardTaskItem) => {
+        // Align with Paseo v0.21.4 (#13043): warn before archiving a running agent whose turn cannot be resumed.
+        const isActivelyRunningTask =
+          task.status === "running" ||
+          task.status === "initializing" ||
+          (task.isWaitingBackground && task.backgroundWorkCount > 0);
+        if (isActivelyRunningTask) {
+          setPendingArchiveTask(task);
+          return;
+        }
+        executeArchive(task);
+      },
+      [executeArchive],
     );
 
     const handleUnarchive = useCallback(
@@ -2771,16 +3411,16 @@ export function createTasksBoardScreen(
     taskByIdRef.current = taskById;
 
     const handleSelectOrOpenAgent = useCallback(
-      (agentId: string) => {
+      (agentId: string, targetServerId?: string | null) => {
         const existing = taskByIdRef.current.get(agentId);
         if (existing) {
           setFocusedTaskId(existing.id);
           store.selectTask(existing.id);
         } else if (navigation?.openAgent) {
-          navigation.openAgent({ agentId });
+          navigation.openAgent({ agentId, serverId: targetServerId || host.id });
         }
       },
-      [navigation],
+      [navigation, host.id],
     );
 
     const handleToggleProjectFilter = useCallback((projectId: string, active: boolean) => {
@@ -2834,6 +3474,7 @@ export function createTasksBoardScreen(
       collapsedLanes: s.collapsedLanes,
       showDetailsPanel: s.showDetailsPanel,
       quickApproveEnabled: s.quickApproveEnabled,
+      pendingArchiveTask,
       openTaskInPaseo,
       handlePermission,
       handleMarkRead,
@@ -2851,6 +3492,7 @@ export function createTasksBoardScreen(
       collapsedLanes: s.collapsedLanes,
       showDetailsPanel: s.showDetailsPanel,
       quickApproveEnabled: s.quickApproveEnabled,
+      pendingArchiveTask,
       openTaskInPaseo,
       handlePermission,
       handleMarkRead,
@@ -2997,12 +3639,20 @@ export function createTasksBoardScreen(
         },
         onEscape() {
           const cur = keyNavStateRef.current;
+          if (cur.pendingArchiveTask) {
+            setPendingArchiveTask(null);
+            return true;
+          }
           if (cur.query) {
             store.setFilters({ query: "" });
-          } else if (cur.selectedTaskId) {
+            return true;
+          }
+          if (cur.selectedTaskId) {
             store.selectTask(null);
             setFocusedTaskId(null);
+            return true;
           }
+          return false;
         },
       });
     }, []);
@@ -3029,12 +3679,12 @@ export function createTasksBoardScreen(
       [snap.projects, strings.allProjects],
     );
 
-    const activeFilterProject = useMemo(
-      () =>
-        snap.filters.projectId
-          ? snap.projects.find((p) => p.id === snap.filters.projectId) ?? null
-          : null,
-      [snap.filters.projectId, snap.projects],
+    const labelCycleOptions = useMemo(
+      () => [
+        { value: "", label: strings.allLabels },
+        ...snap.allLabels.map((lbl) => ({ value: lbl, label: lbl })),
+      ],
+      [snap.allLabels, strings.allLabels],
     );
 
     return (
@@ -3058,20 +3708,20 @@ export function createTasksBoardScreen(
         >
           {/* Search Input */}
           <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              minWidth: 210,
-              flex: 1,
-              maxWidth: 320,
-              height: typo.controlHeight + 2,
-              paddingHorizontal: 9,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: c.border,
-              backgroundColor: c.surface1,
-            }}
+            style={[
+              getOpticalCardStyle(c, isDark, { radius: 9 }),
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                minWidth: 210,
+                flex: 1,
+                maxWidth: 320,
+                height: typo.controlHeight + 2,
+                paddingHorizontal: 10,
+              },
+              webStyle({ cursor: "text" }),
+            ]}
           >
             <Icon name="Search" size={13} color={c.foregroundMuted} />
             <TextInput
@@ -3112,12 +3762,17 @@ export function createTasksBoardScreen(
                 options={projectCycleOptions}
                 onChange={(projectId) => store.setFilters({ projectId })}
                 colors={c}
-                prefixIcon="Folder"
-                leading={
-                  activeFilterProject
-                    ? renderProjectIcon(activeFilterProject.ref, activeFilterProject.name, 13)
-                    : undefined
-                }
+                prefixIcon={snap.filters.projectId ? "FolderOpen" : "Folder"}
+                typo={typo}
+              />
+            ) : null}
+            {snap.allLabels.length > 0 ? (
+              <CycleButton
+                value={snap.filters.label}
+                options={labelCycleOptions}
+                onChange={(label) => store.setFilters({ label })}
+                colors={c}
+                prefixIcon="Tag"
                 typo={typo}
               />
             ) : null}
@@ -3227,16 +3882,15 @@ export function createTasksBoardScreen(
               accessibilityRole="button"
               accessibilityLabel={strings.refresh}
               onPress={() => void store.refreshAll()}
-              style={{
-                width: typo.controlHeight,
-                height: typo.controlHeight,
-                borderRadius: 7,
-                borderWidth: 1,
-                borderColor: c.border,
-                backgroundColor: c.surface1,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
+              style={[
+                getOpticalChipStyle(c, isDark, false),
+                {
+                  width: typo.controlHeight,
+                  height: typo.controlHeight,
+                  alignItems: "center",
+                  justifyContent: "center",
+                },
+              ]}
             >
               <Icon name="RefreshCw" size={13} color={c.foregroundMuted} />
             </Pressable>
@@ -3244,16 +3898,15 @@ export function createTasksBoardScreen(
               accessibilityRole="button"
               accessibilityLabel={strings.settings}
               onPress={() => client.openSettings(TASKS_SETTINGS_ID)}
-              style={{
-                width: typo.controlHeight,
-                height: typo.controlHeight,
-                borderRadius: 7,
-                borderWidth: 1,
-                borderColor: c.border,
-                backgroundColor: c.surface1,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
+              style={[
+                getOpticalChipStyle(c, isDark, false),
+                {
+                  width: typo.controlHeight,
+                  height: typo.controlHeight,
+                  alignItems: "center",
+                  justifyContent: "center",
+                },
+              ]}
             >
               <Icon name="Settings" size={13} color={c.foregroundMuted} />
             </Pressable>
@@ -3295,6 +3948,7 @@ export function createTasksBoardScreen(
               onSelect={handleSelectTask}
               onOpen={openTaskInPaseo}
               onStop={handleStop}
+              onStopBackgroundWork={handleStopBackgroundWork}
               onMarkRead={handleMarkRead}
               onMarkUnread={handleMarkUnread}
               onArchive={handleArchive}
@@ -3302,6 +3956,7 @@ export function createTasksBoardScreen(
               onPermission={handlePermission}
               onCopyText={handleCopy}
               onFilterProject={handleFilterProject}
+              onFilterLabel={handleFilterLabel}
             />
 
             {/* Resizable Right Details Sidebar (wide) or Overlay Drawer (compact/mobile) */}
@@ -3351,7 +4006,7 @@ export function createTasksBoardScreen(
                               sx,
                               liveDetailsWidth,
                               260,
-                              520,
+                              640,
                               (w) => setLiveDetailsWidth(w),
                               (finalW) => {
                                 resizeCleanupRef.current = null;
@@ -3390,14 +4045,21 @@ export function createTasksBoardScreen(
                   }
                 >
                   <DetailsPanelBody
+                    hostId={host.id}
+                    boardVisible={boardVisible}
+                    inspectorTab={inspectorTab}
+                    onChangeInspectorTab={setInspectorTab}
                     selectedTask={selectedTask}
                     detailLoading={snap.detailState.loading}
                     detailData={snap.detailState.data}
+                    detailError={snap.detailState.error}
+                    onRetryDetail={handleRetryDetail}
                     selectedBusy={selectedTask ? snap.busyAgentIds.has(selectedTask.id) : false}
                     showKeycaps={showKeycaps}
                     quickApproveTargetTaskId={quickApproveTarget?.task.id ?? null}
                     quickApproveTargetPermId={quickApproveTarget?.permission.id ?? null}
                     taskById={taskById}
+                    relatedTaskMeta={snap.relatedTaskMeta}
                     visibleLanes={visibleLanes}
                     counts={snap.counts}
                     projects={snap.projects}
@@ -3411,6 +4073,7 @@ export function createTasksBoardScreen(
                     onCloseDetails={handleCloseDetails}
                     onOpen={openTaskInPaseo}
                     onStop={handleStop}
+                    onStopBackgroundWork={handleStopBackgroundWork}
                     onMarkRead={handleMarkRead}
                     onMarkUnread={handleMarkUnread}
                     onArchive={handleArchive}
@@ -3420,12 +4083,113 @@ export function createTasksBoardScreen(
                     onSelectOrOpenAgent={handleSelectOrOpenAgent}
                     onToggleProjectFilter={handleToggleProjectFilter}
                     onToggleProviderFilter={handleToggleProviderFilter}
+                    onFilterLabel={handleFilterLabel}
                   />
                 </View>
               </View>
             ) : null}
           </View>
         )}
+
+        {/* Running-task archive confirmation overlay (Paseo v0.21.4 #13043) */}
+        {pendingArchiveTask ? (
+          <View
+            accessibilityRole="alert"
+            {...(Platform.OS === "web"
+              ? ({
+                  role: "dialog",
+                  "aria-modal": "true",
+                  dataSet: { ptbArchiveModal: "1" },
+                } as Record<string, unknown>)
+              : {})}
+            style={{
+              position: "absolute",
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              zIndex: 80,
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 20,
+            }}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={strings.cancelBtn}
+              onPress={() => setPendingArchiveTask(null)}
+              style={{
+                position: "absolute",
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
+                backgroundColor: isDark ? "rgba(0, 0, 0, 0.54)" : "rgba(15, 23, 42, 0.32)",
+              }}
+            />
+            <View
+              style={{
+                width: "100%",
+                maxWidth: 380,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: c.border,
+                backgroundColor: c.surface1,
+                padding: 16,
+                gap: 12,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Icon name="AlertTriangle" size={16} color={c.statusWarning} />
+                <Text style={{ fontSize: typo.overviewTitle, fontWeight: "700", color: c.foreground, flex: 1 }}>
+                  {strings.confirmArchiveRunningTitle}
+                </Text>
+              </View>
+              <Text style={{ fontSize: typo.body, color: c.foregroundMuted, lineHeight: 19 }}>
+                {strings.confirmArchiveRunningDesc(
+                  pendingArchiveTask.title || pendingArchiveTask.workspaceTitle || pendingArchiveTask.projectName,
+                )}
+              </Text>
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 2 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setPendingArchiveTask(null)}
+                  style={({ pressed }) => ({
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                    backgroundColor: pressed ? c.surface2 : c.surface0,
+                  })}
+                >
+                  <Text style={{ fontSize: typo.sm, fontWeight: "600", color: c.foreground }}>
+                    {strings.cancelBtn}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    const target = pendingArchiveTask;
+                    setPendingArchiveTask(null);
+                    executeArchive(target);
+                  }}
+                  style={({ pressed }) => ({
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    backgroundColor: c.statusDanger,
+                    opacity: pressed ? 0.85 : 1,
+                  })}
+                >
+                  <Text style={{ fontSize: typo.sm, fontWeight: "600", color: c.accentForeground }}>
+                    {strings.confirmArchiveBtn}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        ) : null}
       </View>
     );
   };

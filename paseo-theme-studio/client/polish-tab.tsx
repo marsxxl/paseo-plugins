@@ -19,6 +19,8 @@ import {
   type WindowStyle,
 } from "../shared/contracts";
 import type { StudioStrings } from "./i18n";
+import { getOpticalCardStyle, webStyle } from "./optical-ui";
+import { withAlpha } from "../shared/color-math";
 import {
   canControlHostAppearance,
   DEFAULT_HOST_APPEARANCE,
@@ -50,13 +52,13 @@ const MONO_FONT_PRESETS = [
 
 const SYNTAX_OPTIONS = [
   { label: "One (Default)", value: "one" },
-  { label: "GitHub Light", value: "github-light" },
-  { label: "GitHub Dark", value: "github-dark" },
+  { label: "GitHub", value: "github" },
+  { label: "Catppuccin", value: "catppuccin" },
+  { label: "Dracula", value: "dracula" },
   { label: "Tokyo Night", value: "tokyo-night" },
-  { label: "Catppuccin Latte", value: "catppuccin-latte" },
-  { label: "Catppuccin Mocha", value: "catppuccin-mocha" },
-  { label: "Rosé Pine Dawn", value: "rose-pine-dawn" },
-  { label: "Gruvbox Dark", value: "gruvbox-dark" },
+  { label: "Nord", value: "nord" },
+  { label: "Gruvbox", value: "gruvbox" },
+  { label: "Solarized", value: "solarized" },
 ];
 
 function SizeStepper({
@@ -139,6 +141,7 @@ export function PolishTab({
 
   const [uiFont, setUiFont] = useState(hostAppearance.uiFontFamily);
   const [monoFont, setMonoFont] = useState(hostAppearance.monoFontFamily);
+  const [uiSize, setUiSize] = useState(hostAppearance.uiBaseFontSize);
   const [contentSize, setContentSize] = useState(hostAppearance.contentFontSize);
   const [codeSize, setCodeSize] = useState(hostAppearance.codeFontSize);
   const [syntaxTheme, setSyntaxTheme] = useState(hostAppearance.syntaxTheme);
@@ -149,6 +152,7 @@ export function PolishTab({
     if (
       prev.uiFontFamily !== hostAppearance.uiFontFamily ||
       prev.monoFontFamily !== hostAppearance.monoFontFamily ||
+      prev.uiBaseFontSize !== hostAppearance.uiBaseFontSize ||
       prev.contentFontSize !== hostAppearance.contentFontSize ||
       prev.codeFontSize !== hostAppearance.codeFontSize ||
       prev.syntaxTheme !== hostAppearance.syntaxTheme
@@ -156,6 +160,7 @@ export function PolishTab({
       prevHostAppearanceRef.current = hostAppearance;
       setUiFont(hostAppearance.uiFontFamily);
       setMonoFont(hostAppearance.monoFontFamily);
+      setUiSize(hostAppearance.uiBaseFontSize);
       setContentSize(hostAppearance.contentFontSize);
       setCodeSize(hostAppearance.codeFontSize);
       setSyntaxTheme(hostAppearance.syntaxTheme);
@@ -180,6 +185,7 @@ export function PolishTab({
     const nextPatch = {
       uiFontFamily: uiFont.trim(),
       monoFontFamily: monoFont.trim(),
+      uiBaseFontSize: uiSize,
       contentFontSize: contentSize,
       codeFontSize: codeSize,
       syntaxTheme,
@@ -192,6 +198,7 @@ export function PolishTab({
   const resetTypography = () => {
     setUiFont("");
     setMonoFont("");
+    setUiSize(DEFAULT_HOST_APPEARANCE.uiBaseFontSize);
     setContentSize(DEFAULT_HOST_APPEARANCE.contentFontSize);
     setCodeSize(DEFAULT_HOST_APPEARANCE.codeFontSize);
     setSyntaxTheme(DEFAULT_HOST_APPEARANCE.syntaxTheme);
@@ -200,6 +207,7 @@ export function PolishTab({
         {
           uiFontFamily: "",
           monoFontFamily: "",
+          uiBaseFontSize: DEFAULT_HOST_APPEARANCE.uiBaseFontSize,
           contentFontSize: DEFAULT_HOST_APPEARANCE.contentFontSize,
           codeFontSize: DEFAULT_HOST_APPEARANCE.codeFontSize,
           syntaxTheme: DEFAULT_HOST_APPEARANCE.syntaxTheme,
@@ -214,21 +222,97 @@ export function PolishTab({
 
   return (
     <View style={{ gap: 20 }}>
+      {/* V5 Visual Window Style Schematic Selector */}
+      <View testID="theme-studio-preserve" style={{ gap: 10 }}>
+        <View style={{ gap: 2 }}>
+          <Text style={{ fontSize: 14, fontWeight: "700", color: c.foreground }}>
+            {strings.polishWindowStyleLabel}
+          </Text>
+          <Text style={{ fontSize: 12, color: c.foregroundMuted }}>
+            {strings.polishWindowStyleHint}
+          </Text>
+        </View>
+        <View style={{ flexDirection: compact ? "column" : "row", gap: 10 }}>
+          {(
+            [
+              ["floating", strings.polishWindowFloating],
+              ["flat", strings.polishWindowFlat],
+              ["paseo", strings.polishWindowPaseo],
+            ] as const
+          ).map(([id, label]) => {
+            const active = settings.polish.windowStyle === id;
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                disabled={!canControlHostAppearance}
+                onPress={() => updatePolish({ windowStyle: id })}
+                style={[
+                  getOpticalCardStyle(hostTheme, { radius: 12, active }),
+                  {
+                    flex: 1,
+                    padding: 11,
+                    gap: 8,
+                    opacity: canControlHostAppearance ? 1 : 0.55,
+                  },
+                  webStyle({ cursor: canControlHostAppearance ? "pointer" : "default" }),
+                ]}
+              >
+                <View
+                  style={{
+                    height: 54,
+                    borderRadius: 8,
+                    backgroundColor: c.surface0,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                    padding: id === "floating" ? 6 : 0,
+                    flexDirection: "row",
+                    gap: id === "floating" ? 5 : 0,
+                    overflow: "hidden",
+                  }}
+                >
+                  <View
+                    style={{
+                      width: "28%",
+                      backgroundColor: c.surface2,
+                      borderRadius: id === "floating" ? 4.5 : 0,
+                      borderRightWidth: id === "flat" ? 1 : 0,
+                      borderRightColor: c.border,
+                    }}
+                  />
+                  <View
+                    style={[
+                      {
+                        flex: 1,
+                        backgroundColor: c.surface1,
+                        borderRadius: id === "floating" ? 5.5 : 0,
+                        borderWidth: id === "floating" ? 1 : 0,
+                        borderColor: active ? withAlpha(c.accent, 0.45) : c.border,
+                      },
+                      id === "floating"
+                        ? webStyle({ boxShadow: "0 2px 6px rgba(15,23,42,0.08)" })
+                        : undefined,
+                    ]}
+                  />
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: active ? "600" : "500", color: c.foreground }} numberOfLines={1}>
+                    {label}
+                  </Text>
+                  {active ? (
+                    <Icon name="Check" size={13} color={c.accent} />
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
       {/* 1. UI Chrome & Surface Skin */}
       <SettingsSection title={strings.polishChromeTitle} info={strings.polishChromeHint}>
         <SettingsCard>
-          <SettingsSelect<WindowStyle>
-            label={strings.polishWindowStyleLabel}
-            hint={strings.polishWindowStyleHint}
-            value={settings.polish.windowStyle}
-            disabled={!canControlHostAppearance}
-            options={[
-              { label: strings.polishWindowFloating, value: "floating" },
-              { label: strings.polishWindowFlat, value: "flat" },
-              { label: strings.polishWindowPaseo, value: "paseo" },
-            ]}
-            onValueChange={(windowStyle) => updatePolish({ windowStyle })}
-          />
           <SettingsSwitch
             label={strings.polishSurfaceSkinLabel}
             hint={strings.polishSurfaceSkinHint}
@@ -370,14 +454,13 @@ export function PolishTab({
           </View>
 
           <View
-            style={{
-              padding: 14,
-              borderRadius: 11,
-              backgroundColor: c.surface1,
-              borderWidth: 1,
-              borderColor: c.border,
-              gap: 14,
-            }}
+            style={[
+              getOpticalCardStyle(hostTheme, { radius: 12 }),
+              {
+                padding: 14,
+                gap: 14,
+              },
+            ]}
           >
             {/* UI Font */}
             <View style={{ flexDirection: compact ? "column" : "row", gap: 12 }}>
@@ -422,14 +505,24 @@ export function PolishTab({
                   ))}
                 </View>
               </View>
-              <SizeStepper
-                hostTheme={hostTheme}
-                label={strings.polishContentSize}
-                value={contentSize}
-                min={11}
-                max={24}
-                onChange={setContentSize}
-              />
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                <SizeStepper
+                  hostTheme={hostTheme}
+                  label={strings.polishUiSize}
+                  value={uiSize}
+                  min={12}
+                  max={18}
+                  onChange={setUiSize}
+                />
+                <SizeStepper
+                  hostTheme={hostTheme}
+                  label={strings.polishContentSize}
+                  value={contentSize}
+                  min={11}
+                  max={24}
+                  onChange={setContentSize}
+                />
+              </View>
             </View>
 
             <View style={{ height: 1, backgroundColor: c.border }} />
@@ -624,7 +717,7 @@ export function PolishTab({
               ) : null}
               <Pressable
                 accessibilityRole="button"
-                disabled={!cssDirty || cssTooLong}
+                disabled={!canControlHostAppearance || !cssDirty || cssTooLong}
                 onPress={() => updatePolish({ customCss: cssDraft.slice(0, MAX_CUSTOM_CSS_LENGTH) })}
                 style={{
                   flexDirection: "row",
@@ -633,20 +726,28 @@ export function PolishTab({
                   paddingHorizontal: 12,
                   paddingVertical: 7,
                   borderRadius: 7,
-                  backgroundColor: cssDirty && !cssTooLong ? c.accent : c.surface2,
-                  opacity: cssDirty && !cssTooLong ? 1 : 0.55,
+                  backgroundColor:
+                    canControlHostAppearance && cssDirty && !cssTooLong ? c.accent : c.surface2,
+                  opacity: canControlHostAppearance && cssDirty && !cssTooLong ? 1 : 0.55,
                 }}
               >
                 <Icon
                   name="Check"
                   size={13}
-                  color={cssDirty && !cssTooLong ? c.accentForeground : c.foregroundMuted}
+                  color={
+                    canControlHostAppearance && cssDirty && !cssTooLong
+                      ? c.accentForeground
+                      : c.foregroundMuted
+                  }
                 />
                 <Text
                   style={{
                     fontSize: 12,
                     fontWeight: "600",
-                    color: cssDirty && !cssTooLong ? c.accentForeground : c.foregroundMuted,
+                    color:
+                      canControlHostAppearance && cssDirty && !cssTooLong
+                        ? c.accentForeground
+                        : c.foregroundMuted,
                   }}
                 >
                   {strings.polishSaveCss}

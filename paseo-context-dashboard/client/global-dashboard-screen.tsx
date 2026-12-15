@@ -6,8 +6,8 @@ import {
   type PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Animated, Easing, Platform, Pressable, Text, View } from "react-native";
 import type {
   DailyBucket,
   ModelUsageRow,
@@ -33,11 +33,17 @@ import {
 import {
   ACCENT,
   cacheHitTone,
+  getOpticalCardStyle,
+  getStickyToolbarStyle,
   getTypeScale,
+  isDarkTheme,
   providerAccent,
   ProviderPill,
   TABULAR_NUMS,
   TactileButton,
+  TintedPill,
+  VendorBadge,
+  webStyle,
   type TypeScale,
 } from "./design.js";
 import {
@@ -53,6 +59,7 @@ import {
 import { getStrings, PROVIDER_COLORS, type Strings } from "./i18n.js";
 import { ReceiptShareStudio } from "./receipt-share-view.js";
 import { useDashboardPreferences, useGlobalInsights } from "./use-telemetry.js";
+import { subscribeWebDrawerKeys } from "./web.js";
 
 type DashboardTab = "current" | "global" | "activity" | "models";
 type ModelSortKey = "speed" | "tokens" | "price";
@@ -116,20 +123,23 @@ const AgentSelectorChip = memo(function AgentSelectorChip({
   return (
     <TactileButton
       onPress={() => onSelect(agent.id)}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        paddingHorizontal: 10,
-        paddingVertical: 5,
-        borderRadius: 9,
-        borderWidth: 1,
-        borderColor: active ? accent.solid : theme.colors.border,
-        backgroundColor: active ? accent.soft : theme.colors.surface1,
-        maxWidth: 230,
-      }}
+      style={[
+        getOpticalCardStyle(theme, {
+          radius: 9.5,
+          borderColor: active ? accent.border : undefined,
+        }),
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 10,
+          paddingVertical: 5,
+          maxWidth: 240,
+        },
+        active ? { backgroundColor: accent.soft } : null,
+      ]}
     >
-      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: accent.solid }} />
+      <VendorBadge provider={agent.provider} theme={theme} size="xs" />
       <Text
         numberOfLines={1}
         style={{
@@ -216,6 +226,584 @@ const CurrentSessionTab = memo(function CurrentSessionTab({
   );
 });
 
+const ChartLegendBar = memo(function ChartLegendBar({
+  mode,
+  metric,
+  providerFilter,
+  onToggleProvider,
+  t,
+  theme,
+}: {
+  mode: "provider" | "cache";
+  metric: TrendMetricMode;
+  providerFilter: ProviderFilter;
+  onToggleProvider: (p: ProviderFilter) => void;
+  t: Strings;
+  theme: PluginTheme;
+}) {
+  if (mode === "cache" && metric === "tokens") {
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+        {[
+          { lbl: t.cacheRead, col: ACCENT.blue },
+          { lbl: t.uncachedInput, col: ACCENT.slateMid },
+          { lbl: t.output, col: ACCENT.emerald },
+        ].map((item) => (
+          <View
+            key={item.lbl}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 8,
+              paddingVertical: 3.5,
+              borderRadius: 7.5,
+              backgroundColor: theme.colors.surface0,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+            }}
+          >
+            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: item.col }} />
+            <Text style={{ fontSize: 10.5, fontWeight: "500", color: theme.colors.foregroundMuted }}>
+              {item.lbl}
+            </Text>
+          </View>
+        ))}
+      </View>
+    );
+  }
+
+  const providers: TrackedProvider[] = ["antigravity", "claude", "codex"];
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+      {providers.map((p) => {
+        const active = providerFilter === p;
+        const dim = providerFilter !== "all" && !active;
+        const accent = providerAccent(p);
+        return (
+          <Pressable
+            key={p}
+            accessibilityRole="button"
+            onPress={() => onToggleProvider(active ? "all" : p)}
+            style={({ pressed }) => [
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 8.5,
+                paddingVertical: 3.5,
+                borderRadius: 7.5,
+                backgroundColor: active ? ACCENT.blueSoft : theme.colors.surface0,
+                borderWidth: 1,
+                borderColor: active ? ACCENT.blueBorder : theme.colors.border,
+                opacity: pressed ? 0.75 : dim ? 0.38 : 1,
+              },
+              webStyle({ cursor: "pointer", transition: "opacity 140ms ease, border-color 140ms ease" }),
+            ]}
+          >
+            <VendorBadge provider={p} theme={theme} size="xs" />
+            <Text
+              style={{
+                fontSize: 10.5,
+                fontWeight: active ? "600" : "500",
+                color: active ? ACCENT.blue : theme.colors.foregroundMuted,
+              }}
+            >
+              {accent.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+      {providerFilter !== "all" ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => onToggleProvider("all")}
+          style={({ pressed }) => [
+            {
+              paddingHorizontal: 7,
+              paddingVertical: 3.5,
+              borderRadius: 7,
+              opacity: pressed ? 0.7 : 1,
+            },
+            webStyle({ cursor: "pointer" }),
+          ]}
+        >
+          <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.colors.foregroundMuted }}>
+            {t.providerAll}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+});
+
+const SessionDetailDrawer = memo(function SessionDetailDrawer({
+  sessions,
+  activeSessionId,
+  onSelectId,
+  currency,
+  language,
+  theme,
+  compact,
+  t,
+}: {
+  sessions: readonly SessionSummaryRow[];
+  activeSessionId: string | null;
+  onSelectId: (id: string | null) => void;
+  currency: DisplayCurrency;
+  language: DashboardLanguage;
+  theme: PluginTheme;
+  compact: boolean;
+  t: Strings;
+}) {
+  const dark = isDarkTheme(theme);
+  const isEn = language === "en";
+  const isTw = language === "zh-TW";
+  const slideAnim = useRef(new Animated.Value(28)).current;
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const wasOpenRef = useRef(false);
+
+  const idx = useMemo(
+    () => (activeSessionId ? sessions.findIndex((s) => s.id === activeSessionId) : -1),
+    [sessions, activeSessionId],
+  );
+  const session = idx >= 0 ? sessions[idx] ?? null : null;
+  const isOpen = session !== null;
+
+  // Slide-in ONCE when opening from closed state; shell stays completely stationary when stepping ← / →
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      slideAnim.setValue(28);
+      fadeAnim.setValue(0);
+      Animated.parallel([
+        Animated.timing(slideAnim, {
+          toValue: 0,
+          duration: 210,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: Platform.OS !== "web",
+        }),
+        Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 180,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: Platform.OS !== "web",
+        }),
+      ]).start();
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen, slideAnim, fadeAnim]);
+
+  // Keyboard shortcuts on web: Esc closes, ArrowLeft/ArrowRight steps prev/next
+  useEffect(() => {
+    if (!isOpen) return;
+    return subscribeWebDrawerKeys({
+      onEscape: () => onSelectId(null),
+      onPrev: () => {
+        if (idx > 0) {
+          const prev = sessions[idx - 1];
+          if (prev) onSelectId(prev.id);
+        }
+      },
+      onNext: () => {
+        if (idx >= 0 && idx < sessions.length - 1) {
+          const next = sessions[idx + 1];
+          if (next) onSelectId(next.id);
+        }
+      },
+    });
+  }, [isOpen, idx, sessions, onSelectId]);
+
+  if (!session) return null;
+
+  const tone = providerAccent(session.provider);
+  const hitTone = cacheHitTone(session.cacheHitRatePct);
+  const cacheRead = Math.min(session.totalTokens, Math.max(0, session.cacheReadTokens));
+  const otherTok = Math.max(0, session.totalTokens - cacheRead);
+  const cachePctOfTotal = session.totalTokens > 0 ? (cacheRead / session.totalTokens) * 100 : 0;
+  const otherPctOfTotal = session.totalTokens > 0 ? (otherTok / session.totalTokens) * 100 : 0;
+
+  return (
+    <Animated.View
+      style={{
+        position: "absolute",
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        zIndex: 40,
+        flexDirection: "row",
+        justifyContent: "flex-end",
+        padding: compact ? 8 : 12,
+        opacity: fadeAnim,
+      }}
+    >
+      {/* Frosted Backdrop Veil */}
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => onSelectId(null)}
+        style={[
+          {
+            position: "absolute",
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            backgroundColor: dark ? "rgba(0, 0, 0, 0.46)" : "rgba(15, 18, 24, 0.22)",
+          },
+          webStyle({
+            backdropFilter: "blur(3px)",
+            WebkitBackdropFilter: "blur(3px)",
+          }),
+        ]}
+      />
+
+      {/* Floating 404px Elevated Right Drawer Panel */}
+      <Animated.View
+        style={[
+          getOpticalCardStyle(theme, { radius: 18 }),
+          {
+            width: compact ? "100%" : 404,
+            maxWidth: "100%",
+            height: "100%",
+            overflow: "hidden",
+            zIndex: 2,
+            transform: [{ translateX: slideAnim }],
+          },
+          webStyle({
+            boxShadow: dark
+              ? "0 28px 70px -12px rgba(0,0,0,0.74), 0 0 0 0.75px rgba(218,230,255,0.16), inset 0 1px 0 rgba(255,255,255,0.10)"
+              : "0 24px 60px -14px rgba(20,18,16,0.26), 0 0 0 0.75px rgba(23,22,21,0.15), inset 0 1px 0 rgba(255,255,255,0.85)",
+          }),
+        ]}
+      >
+        {/* Header */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 16,
+            paddingVertical: 12,
+            backgroundColor: theme.colors.surface0,
+            borderBottomWidth: 1,
+            borderBottomColor: theme.colors.border,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <VendorBadge provider={session.provider} theme={theme} size="md" />
+            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.foreground }}>
+              {isEn ? "Session Details" : isTw ? "會話詳情" : "会话详情"}
+            </Text>
+            <TintedPill
+              label={tone.label}
+              color={tone.solid}
+              backgroundColor={tone.soft}
+              fontSize={10}
+            />
+          </View>
+          <TactileButton
+            onPress={() => onSelectId(null)}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 7,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon name="X" size={15} color={theme.colors.foregroundMuted} />
+          </TactileButton>
+        </View>
+
+        {/* Scrollable Body */}
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ padding: 16, gap: 14 }}
+        >
+          <View style={{ gap: 4 }}>
+            <Text
+              style={{
+                fontSize: 15.5,
+                fontWeight: "700",
+                lineHeight: 21,
+                letterSpacing: -0.25,
+                color: theme.colors.foreground,
+              }}
+            >
+              {session.title}
+            </Text>
+            <Text style={[{ fontSize: 11.5, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
+              {session.modelLabel} · {formatShortTimestamp(session.updatedAt)} ·{" "}
+              {formatActiveDuration(session.activeDurationMs)}
+            </Text>
+          </View>
+
+          {/* 3 KPI Tiles */}
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            {[
+              { label: t.kpiTotalTokens, val: formatCompactTokens(session.totalTokens) },
+              { label: t.kpiEstimatedCost, val: formatMoney(session.estimatedCostUsd, currency) },
+              {
+                label: t.colDecodeSpeed,
+                val: session.avgTokPerSec ? `${formatSpeed(session.avgTokPerSec)}/s` : "--",
+              },
+            ].map((k) => (
+              <View
+                key={k.label}
+                style={{
+                  flex: 1,
+                  paddingHorizontal: 10,
+                  paddingVertical: 9,
+                  borderRadius: 10,
+                  backgroundColor: theme.colors.surface0,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  gap: 2,
+                }}
+              >
+                <Text numberOfLines={1} style={{ fontSize: 10, color: theme.colors.foregroundMuted }}>
+                  {k.label}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  style={[{ fontSize: 15.5, fontWeight: "700", color: theme.colors.foreground }, TABULAR_NUMS]}
+                >
+                  {k.val}
+                </Text>
+              </View>
+            ))}
+          </View>
+
+          {/* Real Token Breakdown */}
+          <View style={{ gap: 8 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.foreground }}>
+                {t.tokenCompTitle}
+              </Text>
+              <TintedPill
+                label={`${t.cacheHitRate} ${formatPct(session.cacheHitRatePct)}`}
+                color={hitTone.fg}
+                backgroundColor={hitTone.bg}
+                fontSize={10}
+              />
+            </View>
+            <SegmentedBar
+              height={8}
+              trackColor={theme.colors.surface2}
+              segments={[
+                { key: "cache", value: cacheRead, color: ACCENT.blue },
+                { key: "other", value: otherTok, color: ACCENT.slateMid },
+              ]}
+            />
+            <View style={{ gap: 2 }}>
+              {[
+                { lbl: t.cacheRead, val: cacheRead, pct: cachePctOfTotal, col: ACCENT.blue },
+                {
+                  lbl: t.chartLegendOther,
+                  val: otherTok,
+                  pct: otherPctOfTotal,
+                  col: ACCENT.slateMid,
+                },
+              ].map((row, rIdx) => (
+                <View
+                  key={row.lbl}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    paddingVertical: 7,
+                    borderTopWidth: rIdx === 0 ? 0 : 1,
+                    borderTopColor: theme.colors.border,
+                    gap: 8,
+                  }}
+                >
+                  <View style={{ width: 6.5, height: 6.5, borderRadius: 3.25, backgroundColor: row.col }} />
+                  <Text style={{ fontSize: 12, color: theme.colors.foreground, flex: 1 }}>{row.lbl}</Text>
+                  <Text style={[{ fontSize: 12, fontWeight: "700", color: theme.colors.foreground }, TABULAR_NUMS]}>
+                    {formatCompactTokens(row.val)}
+                  </Text>
+                  <Text
+                    style={[
+                      { fontSize: 11, color: theme.colors.foregroundMuted, minWidth: 44, textAlign: "right" },
+                      TABULAR_NUMS,
+                    ]}
+                  >
+                    {row.pct.toFixed(1)}%
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+
+          {/* Session Metadata Card */}
+          <View
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              borderRadius: 11,
+              backgroundColor: theme.colors.surface0,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingVertical: 6.5,
+                gap: 8,
+              }}
+            >
+              <Text style={{ fontSize: 11.5, color: theme.colors.foregroundMuted }}>
+                {isEn ? "Turns / Requests / Tools" : "轮次 / 请求 / 工具调用"}
+              </Text>
+              <Text style={[{ fontSize: 11.5, fontWeight: "600", color: theme.colors.foreground }, TABULAR_NUMS]}>
+                {session.turns} {t.turnsSuffix} · {t.requestsCount(session.requests)} · {t.colTools}{" "}
+                {formatExactTokens(session.toolCalls)}
+              </Text>
+            </View>
+
+            {session.cacheSavingsUsd > 0 ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingVertical: 6.5,
+                  borderTopWidth: 1,
+                  borderTopColor: theme.colors.border,
+                  gap: 8,
+                }}
+              >
+                <Text style={{ fontSize: 11.5, color: theme.colors.foregroundMuted }}>{t.cacheSaved}</Text>
+                <Text style={[{ fontSize: 11.5, fontWeight: "700", color: ACCENT.emerald }, TABULAR_NUMS]}>
+                  ~{formatMoney(session.cacheSavingsUsd, currency)}
+                </Text>
+              </View>
+            ) : null}
+
+            {session.activeDates.length > 0 ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingVertical: 6.5,
+                  borderTopWidth: 1,
+                  borderTopColor: theme.colors.border,
+                  gap: 8,
+                }}
+              >
+                <Text style={{ fontSize: 11.5, color: theme.colors.foregroundMuted }}>
+                  {isEn ? "Active dates" : "活跃日期"}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  style={[{ fontSize: 11, color: theme.colors.foreground, flexShrink: 1 }, TABULAR_NUMS]}
+                >
+                  {session.activeDates.slice(-3).join(", ")}
+                </Text>
+              </View>
+            ) : null}
+
+            {session.cwd ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingVertical: 6.5,
+                  borderTopWidth: 1,
+                  borderTopColor: theme.colors.border,
+                  gap: 10,
+                }}
+              >
+                <Text style={{ fontSize: 11.5, color: theme.colors.foregroundMuted }}>
+                  {isEn ? "Workspace" : "工作目录"}
+                </Text>
+                <Text
+                  selectable
+                  numberOfLines={1}
+                  style={{ fontSize: 11, color: theme.colors.foreground, flex: 1, textAlign: "right" }}
+                >
+                  {session.cwd}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </ScrollView>
+
+        {/* Footer Stepper */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            backgroundColor: theme.colors.surface0,
+            borderTopWidth: 1,
+            borderTopColor: theme.colors.border,
+          }}
+        >
+          <TactileButton
+            disabled={idx <= 0}
+            onPress={() => {
+              const prev = sessions[idx - 1];
+              if (prev) onSelectId(prev.id);
+            }}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 9,
+              paddingVertical: 4.5,
+              borderRadius: 7.5,
+              backgroundColor: theme.colors.surface1,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+            }}
+          >
+            <Icon name="ChevronLeft" size={12.5} color={theme.colors.foreground} />
+            <Text style={{ fontSize: 11, fontWeight: "600", color: theme.colors.foreground }}>
+              {isEn ? "Prev" : "上一条"}
+            </Text>
+          </TactileButton>
+
+          <Text style={[{ fontSize: 11, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
+            {idx + 1} / {sessions.length}
+            {Platform.OS === "web" && !compact ? " · ← →" : ""}
+          </Text>
+
+          <TactileButton
+            disabled={idx < 0 || idx >= sessions.length - 1}
+            onPress={() => {
+              const next = sessions[idx + 1];
+              if (next) onSelectId(next.id);
+            }}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 9,
+              paddingVertical: 4.5,
+              borderRadius: 7.5,
+              backgroundColor: theme.colors.surface1,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+            }}
+          >
+            <Text style={{ fontSize: 11, fontWeight: "600", color: theme.colors.foreground }}>
+              {isEn ? "Next" : "下一条"}
+            </Text>
+            <Icon name="ChevronRight" size={12.5} color={theme.colors.foreground} />
+          </TactileButton>
+        </View>
+      </Animated.View>
+    </Animated.View>
+  );
+});
+
 const SessionListCard = memo(function SessionListCard({
   sessions,
   totalSessions,
@@ -225,7 +813,10 @@ const SessionListCard = memo(function SessionListCard({
   onSortChange,
   dateFilter,
   onClearDateFilter,
+  selectedSessionId,
+  onOpenSession,
   currency,
+  compact,
   t,
   ty,
   theme,
@@ -238,13 +829,14 @@ const SessionListCard = memo(function SessionListCard({
   onSortChange: (s: SessionSortKey) => void;
   dateFilter: string | null;
   onClearDateFilter: () => void;
+  selectedSessionId: string | null;
+  onOpenSession: (id: string, visibleList: readonly SessionSummaryRow[]) => void;
   currency: DisplayCurrency;
+  compact: boolean;
   t: Strings;
   ty: TypeScale;
   theme: PluginTheme;
 }) {
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-
   const visibleSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = sessions.filter((s) => {
@@ -274,14 +866,10 @@ const SessionListCard = memo(function SessionListCard({
 
   return (
     <View
-      style={{
-        padding: 16,
-        borderRadius: 14,
-        backgroundColor: theme.colors.surface1,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        gap: 11,
-      }}
+      style={[
+        getOpticalCardStyle(theme, { radius: 14 }),
+        { overflow: "hidden" },
+      ]}
     >
       <View
         style={{
@@ -290,6 +878,10 @@ const SessionListCard = memo(function SessionListCard({
           justifyContent: "space-between",
           flexWrap: "wrap",
           gap: 8,
+          paddingHorizontal: 16,
+          paddingVertical: 12,
+          borderBottomWidth: 1,
+          borderBottomColor: theme.colors.border,
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -378,133 +970,150 @@ const SessionListCard = memo(function SessionListCard({
       </View>
 
       {visibleSessions.length === 0 ? (
-        <Text style={{ fontSize: ty.body, color: theme.colors.foregroundMuted, paddingVertical: 14 }}>
+        <Text style={{ fontSize: ty.body, color: theme.colors.foregroundMuted, padding: 16 }}>
           {t.noMatchingSessions}
         </Text>
       ) : (
-        <View style={{ gap: 7 }}>
-          {visibleSessions.map((s) => {
+        <View>
+          {visibleSessions.map((s, idx) => {
             const sTone = providerAccent(s.provider);
             const sHitTone = cacheHitTone(s.cacheHitRatePct);
-            const relPct = Math.max(2, Math.round((s.totalTokens / maxTokens) * 100));
-            const isExpanded = expandedId === s.id;
+            const relPct = Math.max(4, Math.round((s.totalTokens / maxTokens) * 100));
+            const cacheShare = s.totalTokens > 0 ? Math.min(1, s.cacheReadTokens / s.totalTokens) : 0;
+            const isSelected = selectedSessionId === s.id;
             return (
               <Pressable
                 key={s.id}
                 accessibilityRole="button"
-                onPress={() => setExpandedId((cur) => (cur === s.id ? null : s.id))}
-                style={({ pressed }) => ({
-                  padding: 10,
-                  borderRadius: 10,
-                  backgroundColor: theme.colors.surface0,
-                  borderWidth: 1,
-                  borderColor: isExpanded ? sTone.border : theme.colors.border,
-                  gap: 5,
-                  opacity: pressed ? 0.92 : 1,
-                })}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
-                    <ProviderPill provider={s.provider} theme={theme} fontSize={ty.micro} />
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        fontSize: ty.body + 0.5,
-                        fontWeight: "600",
-                        color: theme.colors.foreground,
-                        flex: 1,
-                      }}
-                    >
-                      {s.title}
-                    </Text>
-                  </View>
-                  <Text style={[{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
-                    {formatShortTimestamp(s.updatedAt)}
-                  </Text>
-                </View>
-
-                <View
-                  style={{
+                onPress={() => onOpenSession(s.id, visibleSessions)}
+                style={({ pressed }) => [
+                  {
                     flexDirection: "row",
                     alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: 8,
-                  }}
-                >
+                    gap: compact ? 10 : 12,
+                    paddingHorizontal: compact ? 12 : 16,
+                    paddingVertical: 10.5,
+                    borderTopWidth: idx === 0 ? 0 : 1,
+                    borderTopColor: theme.colors.border,
+                    backgroundColor: isSelected
+                      ? ACCENT.blueSoft
+                      : pressed
+                        ? theme.colors.surface0
+                        : "transparent",
+                  },
+                  webStyle({ cursor: "pointer", transition: "background-color 130ms ease" }),
+                ]}
+              >
+                <VendorBadge provider={s.provider} theme={theme} size={compact ? "md" : "lg"} />
+
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: ty.body + 0.5,
+                      fontWeight: "600",
+                      color: theme.colors.foreground,
+                    }}
+                  >
+                    {s.title}
+                  </Text>
                   <Text
                     numberOfLines={1}
                     style={[{ fontSize: ty.sub, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}
                   >
-                    {s.modelLabel} · {s.turns} {t.turnsSuffix} · {t.colTools} {formatExactTokens(s.toolCalls)} ·{" "}
-                    {formatActiveDuration(s.activeDurationMs)}
-                    {s.avgTokPerSec ? ` · ${formatSpeed(s.avgTokPerSec)} tok/s` : ""}
+                    {s.modelLabel} · {s.turns} {t.turnsSuffix} · {t.colTools} {formatExactTokens(s.toolCalls)}
+                    {compact ? ` · ${formatShortTimestamp(s.updatedAt)}` : ""}
                   </Text>
-                  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 10 }}>
-                    <Text
-                      style={[
-                        { fontSize: ty.body, fontWeight: "700", color: theme.colors.foreground },
-                        TABULAR_NUMS,
-                      ]}
-                    >
-                      {formatCompactTokens(s.totalTokens)}
-                    </Text>
-                    <Text style={[{ fontSize: ty.sub, fontWeight: "600", color: sHitTone.fg }, TABULAR_NUMS]}>
-                      {formatPct(s.cacheHitRatePct)}
-                    </Text>
-                    <Text style={[{ fontSize: ty.sub, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
-                      {formatMoney(s.estimatedCostUsd, currency)}
-                    </Text>
-                  </View>
                 </View>
 
-                <View
-                  style={{
-                    height: 3,
-                    borderRadius: 1.5,
-                    backgroundColor: theme.colors.surface2,
-                    overflow: "hidden",
-                  }}
-                >
-                  <View
-                    style={{
-                      width: `${relPct}%`,
-                      height: "100%",
-                      borderRadius: 1.5,
-                      backgroundColor: sTone.solid,
-                      opacity: 0.72,
-                    }}
-                  />
-                </View>
-
-                {isExpanded ? (
-                  <View
-                    style={{
-                      marginTop: 4,
-                      paddingTop: 6,
-                      borderTopWidth: 1,
-                      borderTopColor: theme.colors.border,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      flexWrap: "wrap",
-                      gap: 8,
-                    }}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted, flexShrink: 1 }, TABULAR_NUMS]}
-                    >
-                      {t.requestsCount(s.requests)} · {t.cacheRead} {formatCompactTokens(s.cacheReadTokens)}
-                      {s.cacheSavingsUsd > 0 ? ` · ${t.cacheSaved} ~${formatMoney(s.cacheSavingsUsd, currency)}` : ""}
-                    </Text>
-                    {s.cwd ? (
-                      <Text numberOfLines={1} style={{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted }}>
-                        {s.cwd}
+                {/* Desktop Honest Real-Data Telemetry Meter (volume + cache share) & Duration/Speed */}
+                {!compact ? (
+                  <>
+                    <View style={{ width: 88, gap: 3 }}>
+                      <View
+                        style={{
+                          height: 5,
+                          borderRadius: 2.5,
+                          backgroundColor: theme.colors.surface2,
+                          overflow: "hidden",
+                          flexDirection: "row",
+                        }}
+                      >
+                        <View
+                          style={{
+                            width: `${relPct}%`,
+                            height: "100%",
+                            flexDirection: "row",
+                            borderRadius: 2.5,
+                            overflow: "hidden",
+                          }}
+                        >
+                          <View style={{ flex: Math.max(0.01, cacheShare), backgroundColor: ACCENT.blue }} />
+                          <View
+                            style={{
+                              flex: Math.max(0.01, 1 - cacheShare),
+                              backgroundColor: sTone.solid,
+                              opacity: 0.78,
+                            }}
+                          />
+                        </View>
+                      </View>
+                      <Text
+                        numberOfLines={1}
+                        style={[{ fontSize: 9.5, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}
+                      >
+                        {formatShortTimestamp(s.updatedAt)}
                       </Text>
-                    ) : null}
-                  </View>
+                    </View>
+
+                    <View style={{ width: 78, alignItems: "flex-end", gap: 1 }}>
+                      <Text style={[{ fontSize: ty.sub, color: theme.colors.foreground }, TABULAR_NUMS]}>
+                        {formatActiveDuration(s.activeDurationMs)}
+                      </Text>
+                      <Text style={[{ fontSize: 9.5, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
+                        {s.avgTokPerSec ? `${formatSpeed(s.avgTokPerSec)} tok/s` : t.requestsCount(s.requests)}
+                      </Text>
+                    </View>
+                  </>
                 ) : null}
+
+                <View style={{ flexDirection: "row", alignItems: "center", gap: compact ? 8 : 11, flexShrink: 0 }}>
+                  <Text
+                    style={[
+                      {
+                        fontSize: ty.body + 0.5,
+                        fontWeight: "700",
+                        color: theme.colors.foreground,
+                        minWidth: compact ? 52 : 60,
+                        textAlign: "right",
+                      },
+                      TABULAR_NUMS,
+                    ]}
+                  >
+                    {formatCompactTokens(s.totalTokens)}
+                  </Text>
+                  {!compact ? (
+                    <>
+                      <Text
+                        style={[
+                          { fontSize: ty.sub, fontWeight: "600", color: sHitTone.fg, minWidth: 44, textAlign: "right" },
+                          TABULAR_NUMS,
+                        ]}
+                      >
+                        {formatPct(s.cacheHitRatePct)}
+                      </Text>
+                      <Text
+                        style={[
+                          { fontSize: ty.sub, color: theme.colors.foregroundMuted, minWidth: 64, textAlign: "right" },
+                          TABULAR_NUMS,
+                        ]}
+                      >
+                        {formatMoney(s.estimatedCostUsd, currency)}
+                      </Text>
+                    </>
+                  ) : null}
+                  <Icon name="ChevronRight" size={14} color={theme.colors.foregroundMuted} />
+                </View>
               </Pressable>
             );
           })}
@@ -535,8 +1144,25 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
   const [sortBy, setSortBy] = useState<SessionSortKey>("updated");
   const [modelSort, setModelSort] = useState<ModelSortKey>("speed");
   const [refreshing, setRefreshing] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const scrolledRef = useRef(false);
+  const [drawerSessionId, setDrawerSessionId] = useState<string | null>(null);
+  const [drawerList, setDrawerList] = useState<readonly SessionSummaryRow[]>([]);
 
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(params.agentId ?? null);
+
+  const handleOpenSessionDrawer = useCallback(
+    (id: string, visibleList: readonly SessionSummaryRow[]) => {
+      setDrawerList(visibleList);
+      setDrawerSessionId(id);
+    },
+    [],
+  );
+
+  // Close drawer cleanly when switching tabs, range, provider filter, or opening share studio
+  useEffect(() => {
+    setDrawerSessionId(null);
+  }, [tab, shareOpen, providerFilter, range]);
 
   useEffect(() => {
     if (params.tab === "share") {
@@ -866,123 +1492,100 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
   }
 
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-      contentContainerStyle={{
-        padding: compact ? 14 : 22,
-        paddingTop: compact ? 12 : 16,
-        gap: 15,
-        maxWidth: 1120,
-        width: "100%",
-        alignSelf: "center",
-      }}
-    >
-      {/* Single-Row Slim Toolbar (no duplicate outer title) */}
+    <View style={{ flex: 1, position: "relative", backgroundColor: theme.colors.surface0 }}>
+      {/* Pinned Single-Row Slim Toolbar with Progressive Frosted Scroll Veil */}
       <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 10,
-        }}
+        style={[
+          {
+            backgroundColor: theme.colors.surface0,
+            paddingHorizontal: compact ? 14 : 22,
+            paddingTop: compact ? 10 : 13,
+            paddingBottom: 9,
+            zIndex: 10,
+          },
+          getStickyToolbarStyle(theme, isScrolled),
+        ]}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <SegmentedControl
-            options={tabOptions}
-            value={tab}
-            onChange={setTab}
-            theme={theme}
-            compact={compact}
-          />
-          {tab !== "current" && providerFilter !== "all" ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setProviderFilter("all")}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 5,
-                paddingHorizontal: 9,
-                paddingVertical: 4.5,
-                borderRadius: 999,
-                backgroundColor: providerAccent(providerFilter).soft,
-                borderWidth: 1,
-                borderColor: providerAccent(providerFilter).border,
-              }}
-            >
-              <View
+        <View
+          style={{
+            maxWidth: 1120 - (compact ? 28 : 44),
+            width: "100%",
+            alignSelf: "center",
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 10,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <SegmentedControl
+              options={tabOptions}
+              value={tab}
+              onChange={setTab}
+              theme={theme}
+              compact={compact}
+            />
+            {tab !== "current" && providerFilter !== "all" ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setProviderFilter("all")}
                 style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: providerAccent(providerFilter).solid,
-                }}
-              />
-              <Text
-                style={{
-                  fontSize: ty.micro + 0.5,
-                  fontWeight: "600",
-                  color: providerAccent(providerFilter).solid,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  paddingHorizontal: 9,
+                  paddingVertical: 4.5,
+                  borderRadius: 999,
+                  backgroundColor: providerAccent(providerFilter).soft,
+                  borderWidth: 1,
+                  borderColor: providerAccent(providerFilter).border,
                 }}
               >
-                {t.providerFilteredChip(providerAccent(providerFilter).label)}
-              </Text>
-              <Icon name="X" size={11} color={providerAccent(providerFilter).solid} />
-            </Pressable>
-          ) : null}
-        </View>
+                <VendorBadge provider={providerFilter} theme={theme} size="xs" />
+                <Text
+                  style={{
+                    fontSize: ty.micro + 0.5,
+                    fontWeight: "600",
+                    color: providerAccent(providerFilter).solid,
+                  }}
+                >
+                  {t.providerFilteredChip(providerAccent(providerFilter).label)}
+                </Text>
+                <Icon name="X" size={11} color={providerAccent(providerFilter).solid} />
+              </Pressable>
+            ) : null}
+          </View>
 
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 7 }}>
-          {tab !== "current" ? (
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 7 }}>
+            {tab !== "current" ? (
+              <SegmentedControl
+                options={rangeOptions}
+                value={range}
+                onChange={(next) => {
+                  setRange(next);
+                  setSelectedBarDate(null);
+                }}
+                theme={theme}
+                compact
+              />
+            ) : null}
             <SegmentedControl
-              options={rangeOptions}
-              value={range}
-              onChange={(next) => {
-                setRange(next);
-                setSelectedBarDate(null);
-              }}
+              options={currencyOptions}
+              value={prefs.currency}
+              onChange={(next) => void update({ currency: next })}
               theme={theme}
               compact
             />
-          ) : null}
-          <SegmentedControl
-            options={currencyOptions}
-            value={prefs.currency}
-            onChange={(next) => void update({ currency: next })}
-            theme={theme}
-            compact
-          />
-          <SegmentedControl
-            options={langOptions}
-            value={prefs.language}
-            onChange={(next) => void update({ language: next })}
-            theme={theme}
-            compact
-          />
-          <TactileButton
-            onPress={() => setShareOpen(true)}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 5,
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 8,
-              backgroundColor: ACCENT.blueSoft,
-              borderWidth: 1,
-              borderColor: ACCENT.blueBorder,
-            }}
-          >
-            <Icon name="Receipt" size={12.5} color={ACCENT.blue} />
-            <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
-              {t.shareReceipt}
-            </Text>
-          </TactileButton>
-          {tab !== "current" ? (
+            <SegmentedControl
+              options={langOptions}
+              value={prefs.language}
+              onChange={(next) => void update({ language: next })}
+              theme={theme}
+              compact
+            />
             <TactileButton
-              onPress={() => void handleRefresh()}
-              disabled={refreshing}
+              onPress={() => setShareOpen(true)}
               style={{
                 flexDirection: "row",
                 alignItems: "center",
@@ -990,20 +1593,62 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
                 paddingHorizontal: 10,
                 paddingVertical: 5,
                 borderRadius: 8,
-                backgroundColor: theme.colors.surface1,
+                backgroundColor: ACCENT.blueSoft,
                 borderWidth: 1,
-                borderColor: theme.colors.border,
-                opacity: refreshing || fetching ? 0.65 : 1,
+                borderColor: ACCENT.blueBorder,
               }}
             >
-              <Icon name="RefreshCw" size={12} color={theme.colors.foregroundMuted} />
-              <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foreground }}>
-                {t.refresh}
+              <Icon name="Receipt" size={12.5} color={ACCENT.blue} />
+              <Text style={{ fontSize: ty.sub, fontWeight: "600", color: ACCENT.blue }}>
+                {t.shareReceipt}
               </Text>
             </TactileButton>
-          ) : null}
+            {tab !== "current" ? (
+              <TactileButton
+                onPress={() => void handleRefresh()}
+                disabled={refreshing}
+                style={[
+                  getOpticalCardStyle(theme, { radius: 8 }),
+                  {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 5,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    opacity: refreshing || fetching ? 0.65 : 1,
+                  },
+                ]}
+              >
+                <Icon name="RefreshCw" size={12} color={theme.colors.foregroundMuted} />
+                <Text style={{ fontSize: ty.sub, fontWeight: "500", color: theme.colors.foreground }}>
+                  {t.refresh}
+                </Text>
+              </TactileButton>
+            ) : null}
+          </View>
         </View>
       </View>
+
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+        scrollEventThrottle={32}
+        onScroll={(e) => {
+          const next = e.nativeEvent.contentOffset.y > 6;
+          if (next !== scrolledRef.current) {
+            scrolledRef.current = next;
+            setIsScrolled(next);
+          }
+        }}
+        contentContainerStyle={{
+          paddingHorizontal: compact ? 14 : 22,
+          paddingTop: 6,
+          paddingBottom: compact ? 20 : 28,
+          gap: 15,
+          maxWidth: 1120,
+          width: "100%",
+          alignSelf: "center",
+        }}
+      >
 
       {/* TAB 1: CURRENT SESSION (isolated subcomponent so useAgents only subscribes while active) */}
       {tab === "current" ? (
@@ -1199,14 +1844,13 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
           {/* 2. Unified 5-Column Hairline Overview Card */}
           <View
-            style={{
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              flexDirection: compact ? "column" : "row",
-              paddingVertical: compact ? 10 : 15,
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              {
+                flexDirection: compact ? "column" : "row",
+                paddingVertical: compact ? 10 : 15,
+              },
+            ]}
           >
             {/* Col 1: Complement Hero (Est. Cost when Hero is Tokens; Total Tokens when Hero is Cost) */}
             <View
@@ -1347,13 +1991,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
           {/* 3. Provider -> Model Nested Distribution Card */}
           <View
-            style={{
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              { overflow: "hidden" },
+            ]}
           >
             <View
               style={{
@@ -1427,8 +2068,8 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
                           gap: 12,
                         }}
                       >
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 7, width: compact ? 116 : 148 }}>
-                          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: tone.solid }} />
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, width: compact ? 124 : 156 }}>
+                          <VendorBadge provider={pt.provider} theme={theme} size="md" />
                           <Text numberOfLines={1} style={{ fontSize: ty.body + 0.5, fontWeight: "600", color: theme.colors.foreground }}>
                             {pt.label}
                           </Text>
@@ -1480,7 +2121,7 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
                       {/* Indented Top Models inside this provider */}
                       {pt.topModels.length > 0 ? (
-                        <View style={{ paddingLeft: 16, gap: 4 }}>
+                        <View style={{ paddingLeft: 32, gap: 4 }}>
                           {pt.topModels.slice(0, 2).map((tm) => (
                             <View
                               key={`${pt.provider}-${tm.modelId}`}
@@ -1558,8 +2199,8 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
                         gap: 12,
                       }}
                     >
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 130 }}>
-                        <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: tone.solid }} />
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 130 }}>
+                        <VendorBadge provider={m.provider} theme={theme} size="md" />
                         <Text numberOfLines={1} style={{ fontSize: ty.body, fontWeight: "600", color: theme.colors.foreground, flexShrink: 1 }}>
                           {m.modelLabel}
                         </Text>
@@ -1602,13 +2243,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
           {/* 4. Trend Chart (Left 64%) + Synchronized Breakdown (Right 36%) */}
           <View
-            style={{
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              { overflow: "hidden" },
+            ]}
           >
             <View
               style={{
@@ -1667,6 +2305,21 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
                   theme={theme}
                   selectedDate={selectedDayBucket?.date ?? null}
                   onSelectDate={setSelectedBarDate}
+                  weekdayLabels={t.weekdayFullMonSun}
+                  cacheLegendLabels={{
+                    cacheRead: t.cacheRead,
+                    uncached: t.uncachedInput,
+                    output: t.output,
+                  }}
+                  requestsUnit={t.colRequests}
+                />
+                <ChartLegendBar
+                  mode={trendMetric === "tokens" ? barMode : "provider"}
+                  metric={trendMetric}
+                  providerFilter={providerFilter}
+                  onToggleProvider={setProviderFilter}
+                  t={t}
+                  theme={theme}
                 />
               </View>
 
@@ -1698,7 +2351,7 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
                         <View key={pt.provider} style={{ gap: 2 }}>
                           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
                             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: tone.solid }} />
+                              <VendorBadge provider={pt.provider} theme={theme} size="xs" />
                               <Text style={{ fontSize: ty.body, fontWeight: "600", color: theme.colors.foreground }}>
                                 {pt.label}
                               </Text>
@@ -1709,7 +2362,7 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
                           </View>
                           <Text
                             numberOfLines={1}
-                            style={[{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted, paddingLeft: 15 }, TABULAR_NUMS]}
+                            style={[{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted, paddingLeft: 21 }, TABULAR_NUMS]}
                           >
                             {t.requestsCount(pt.requests)} · {formatMoney(pt.estimatedCostUsd, prefs.currency)}
                             {pt.avgTokPerSec ? ` · ${formatSpeed(pt.avgTokPerSec)} tok/s` : ""} ·{" "}
@@ -1757,13 +2410,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
           {/* 5. Full-Width 48-Week Restrained-Blue Square Activity Heatmap */}
           <View
-            style={{
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              { overflow: "hidden" },
+            ]}
           >
             <View
               style={{
@@ -1877,14 +2527,13 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
           {/* 6. Full-Width 5-Category Token Composition Card */}
           <View
-            style={{
-              padding: 16,
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              gap: 10,
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              {
+                padding: 16,
+                gap: 10,
+              },
+            ]}
           >
             <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
@@ -1938,7 +2587,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
             onSortChange={setSortBy}
             dateFilter={sessionDateFilter}
             onClearDateFilter={handleClearDateFilter}
+            selectedSessionId={drawerSessionId}
+            onOpenSession={handleOpenSessionDrawer}
             currency={prefs.currency}
+            compact={compact}
             t={t}
             ty={ty}
             theme={theme}
@@ -1953,14 +2605,13 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
         <View style={{ gap: 15 }}>
           {/* 30-Day Trend Chart */}
           <View
-            style={{
-              padding: 16,
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              gap: 12,
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              {
+                padding: 16,
+                gap: 12,
+              },
+            ]}
           >
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -1995,6 +2646,21 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
               theme={theme}
               selectedDate={selectedDayBucket?.date ?? null}
               onSelectDate={setSelectedBarDate}
+              weekdayLabels={t.weekdayFullMonSun}
+              cacheLegendLabels={{
+                cacheRead: t.cacheRead,
+                uncached: t.uncachedInput,
+                output: t.output,
+              }}
+              requestsUnit={t.colRequests}
+            />
+            <ChartLegendBar
+              mode={trendMetric === "tokens" ? barMode : "provider"}
+              metric={trendMetric}
+              providerFilter={providerFilter}
+              onToggleProvider={setProviderFilter}
+              t={t}
+              theme={theme}
             />
 
             {selectedDayBucket ? (
@@ -2027,13 +2693,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
           {/* Usage Habits & Weekday Rhythm Card */}
           <View
-            style={{
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              { overflow: "hidden" },
+            ]}
           >
             <View
               style={{
@@ -2141,14 +2804,13 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
           {/* Weekly 4-Week Rollup */}
           <View
-            style={{
-              padding: 16,
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              gap: 10,
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              {
+                padding: 16,
+                gap: 10,
+              },
+            ]}
           >
             <Text style={{ fontSize: ty.section + 1, fontWeight: "600", color: theme.colors.foreground }}>
               {t.weeklySummaryTitle}
@@ -2194,13 +2856,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
           {/* Crisp Right-Aligned Multi-Column Daily Detail Table */}
           <View
-            style={{
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              { overflow: "hidden" },
+            ]}
           >
             <View
               style={{
@@ -2335,13 +2994,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
         <View style={{ gap: 15 }}>
           {/* Model Speed & Efficiency Leaderboard Card */}
           <View
-            style={{
-              borderRadius: 14,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              overflow: "hidden",
-            }}
+            style={[
+              getOpticalCardStyle(theme, { radius: 14 }),
+              { overflow: "hidden" },
+            ]}
           >
             <View
               style={{
@@ -2551,6 +3207,19 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
           </View>
         </View>
       ) : null}
-    </ScrollView>
+      </ScrollView>
+
+      {/* V5 Floating 404px Right Slide-Over Session Detail Drawer */}
+      <SessionDetailDrawer
+        sessions={drawerList}
+        activeSessionId={drawerSessionId}
+        onSelectId={setDrawerSessionId}
+        currency={prefs.currency}
+        language={prefs.language}
+        theme={theme}
+        compact={compact}
+        t={t}
+      />
+    </View>
   );
 }

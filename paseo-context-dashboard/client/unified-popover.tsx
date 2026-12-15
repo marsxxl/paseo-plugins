@@ -2,7 +2,6 @@ import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useCallback, useState } from "react";
 import { View } from "react-native";
-import { isAntigravityProvider } from "../shared/contracts.js";
 import { SegmentedControl } from "./charts.js";
 import { ContextPopoverView } from "./context-popover.js";
 import { ACCENT, getTypeScale, ProviderDotLabel, TintedPill } from "./design.js";
@@ -43,26 +42,23 @@ export function UnifiedPopoverBody({
   const t = getStrings(prefs.language);
   const ty = getTypeScale(prefs.fontDensity);
 
-  // Quota tab appears ONLY for providers with native quota (Claude / Codex);
-  // Antigravity intentionally omits quota completely.
-  const provLow = (data?.provider ?? "").toLowerCase();
-  const isAntigravity = isAntigravityProvider(data?.provider);
-  const hasQuota =
-    !isAntigravity &&
-    (Boolean(data?.quota.available) || provLow === "claude" || provLow === "codex");
+  // Quota tab appears for any known provider (Antigravity mirrors Paseo's manual-refresh host cache only).
+  const provLow = (data?.provider ?? "").toLowerCase().trim();
+  const isKnownProvider = provLow.length > 0 && provLow !== "unknown";
+  const hasQuota = Boolean(data?.quota.available) || isKnownProvider;
   const [rawTab, setRawTab] = useState<UnifiedTab>(initialTab);
   const activeTab: UnifiedTab = rawTab === "quota" && !hasQuota ? "context" : rawTab;
 
   const handleTabChange = useCallback(
     (next: UnifiedTab) => {
       setRawTab(next);
-      if (next === "quota" && !isAntigravity) {
+      if (next === "quota") {
         void refreshQuota().catch(() => {});
       } else if (next === "token") {
         void refreshTotals().catch(() => {});
       }
     },
-    [isAntigravity, refreshQuota, refreshTotals],
+    [refreshQuota, refreshTotals],
   );
 
   const tabOptions: Array<{ value: UnifiedTab; label: string }> = [

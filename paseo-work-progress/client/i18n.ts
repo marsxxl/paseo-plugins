@@ -12,11 +12,14 @@ export interface CopyDict {
   popoverTitle: string;
   autoStageTitle: string;
   statusRunning: string;
+  statusNeedsInput: string;
   statusWaitingBackground: (count: number) => string;
   statusCompleted: string;
   statusFailed: string;
   statusPaused: string;
   statusIdle: string;
+  needsInputPill: string;
+  heartbeatChip: (count: number) => string;
   waitingBackgroundPill: (count: number) => string;
   waitingBackgroundShort: (count: number) => string;
   waitingBackgroundSubtitle: (count: number) => string;
@@ -75,6 +78,7 @@ export interface CopyDict {
   milestoneUpdated: (done: number, total: number) => string;
   milestoneTaskCreated: (title: string) => string;
   milestoneTaskUpdated: (title: string) => string;
+  milestoneTaskDeleted: (title: string) => string;
   rawToolBadge: (toolName: string) => string;
   settingsSectionDisplay: string;
   settingsSectionChinese: string;
@@ -90,6 +94,8 @@ export interface CopyDict {
   settingsShowWithoutStepsHint: string;
   settingsShowSidebarBadgeLabel: string;
   settingsShowSidebarBadgeHint: string;
+  settingsShowChatFooterLabel: string;
+  settingsShowChatFooterHint: string;
   settingsPureClientModeLabel: string;
   settingsPureClientModeHint: string;
   settingsGuidanceAltLabel: string;
@@ -142,11 +148,14 @@ const ZH: CopyDict = {
   popoverTitle: "工作进度清单",
   autoStageTitle: "执行进度",
   statusRunning: "进行中",
+  statusNeedsInput: "待确认",
   statusWaitingBackground: (count) => `等待后台 (${count})`,
   statusCompleted: "已完成",
   statusFailed: "出错",
   statusPaused: "已暂停",
   statusIdle: "空闲",
+  needsInputPill: "待确认",
+  heartbeatChip: (count) => `心跳 ${count}`,
   waitingBackgroundPill: (count) => `等待后台 · ${count}`,
   waitingBackgroundShort: (count) => `等待 ${count}`,
   waitingBackgroundSubtitle: (count) => `正在等待 ${count} 项后台任务或子智能体完成…`,
@@ -221,6 +230,7 @@ const ZH: CopyDict = {
   milestoneUpdated: (done, total) => `进度已更新（已完成 ${done}/${total}）`,
   milestoneTaskCreated: (title) => `新增任务「${title}」`,
   milestoneTaskUpdated: (title) => `更新任务「${title}」`,
+  milestoneTaskDeleted: (title) => `移除任务「${title}」`,
   rawToolBadge: (toolName) => `原 ${toolName}`,
   settingsSectionDisplay: "进度显示",
   settingsSectionChinese: "进度引导与中文化",
@@ -236,7 +246,10 @@ const ZH: CopyDict = {
   settingsShowWithoutStepsHint: "智能体未调用计划工具时，自动按执行阶段归类成 01/02/03 步进进度",
   settingsShowSidebarBadgeLabel: "侧边栏工作区进度角标",
   settingsShowSidebarBadgeHint:
-    "在原生侧边栏的工作区标题下方显示运行进度（如 4/6）；仅原生侧边栏可见，使用自定义侧边栏视图（如 paseo-model-sidebar）时请改看输入框上方进度胶囊",
+    "在原生侧边栏的工作区标题下方显示运行进度（如 4/6）；仅原生侧边栏可见，使用自定义侧边栏视图时可配合输入框胶囊或底部进度条使用",
+  settingsShowChatFooterLabel: "对话底部实时进度条（Paseo 0.21+）",
+  settingsShowChatFooterHint:
+    "任务运行且存在步骤清单时，在对话流底部展示紧凑实时进度条（可点击展开全部步骤）",
   settingsPureClientModeLabel: "纯客户端模式 · 中文引导提示词",
   settingsPureClientModeHint:
     "现以纯客户端零子进程模式运行（省去约 62 MB 内存，重载不触发智能体重开）。如需引导多步任务主动上报简体中文步骤，可一键复制并粘贴到 AGENTS.md / CLAUDE.md / GEMINI.md。",
@@ -291,11 +304,14 @@ const EN: CopyDict = {
   popoverTitle: "Work Progress",
   autoStageTitle: "Execution Progress",
   statusRunning: "Running",
+  statusNeedsInput: "Awaiting approval",
   statusWaitingBackground: (count) => `Waiting (${count})`,
   statusCompleted: "Completed",
   statusFailed: "Failed",
   statusPaused: "Paused",
   statusIdle: "Idle",
+  needsInputPill: "Awaiting approval",
+  heartbeatChip: (count) => `HB ${count}`,
   waitingBackgroundPill: (count) => `Waiting · ${count}`,
   waitingBackgroundShort: (count) => `Wait ${count}`,
   waitingBackgroundSubtitle: (count) =>
@@ -376,6 +392,7 @@ const EN: CopyDict = {
   milestoneUpdated: (done, total) => `Progress updated (${done}/${total} done)`,
   milestoneTaskCreated: (title) => `Added task "${title}"`,
   milestoneTaskUpdated: (title) => `Updated task "${title}"`,
+  milestoneTaskDeleted: (title) => `Removed task "${title}"`,
   rawToolBadge: (toolName) => toolName,
   settingsSectionDisplay: "Progress Display",
   settingsSectionChinese: "Step Guidance & Localization",
@@ -391,7 +408,10 @@ const EN: CopyDict = {
   settingsShowWithoutStepsHint: "Group live tool execution into clean 01/02/03 stages when no explicit checklist is reported",
   settingsShowSidebarBadgeLabel: "Sidebar workspace progress badge",
   settingsShowSidebarBadgeHint:
-    "Show active progress (e.g. 4/6) under workspace titles in the native sidebar (visible only in the native sidebar; when using a custom sidebar such as paseo-model-sidebar, use the composer progress pill instead)",
+    "Show active progress (e.g. 4/6) under workspace titles in the native sidebar (for custom sidebar views, use the composer progress pill or chat footer bar)",
+  settingsShowChatFooterLabel: "Chat footer live progress bar (Paseo 0.21+)",
+  settingsShowChatFooterHint:
+    "Show a compact expandable live progress strip at the bottom of scrolling chats while an agent is running with plan steps",
   settingsPureClientModeLabel: "Pure-client mode · English guidance",
   settingsPureClientModeHint:
     "Runs in pure-client zero-subprocess mode (~62 MB saved, no agent reopen on reload). Optionally copy this prompt snippet into AGENTS.md, CLAUDE.md, or GEMINI.md to encourage multi-step progress tool calls.",

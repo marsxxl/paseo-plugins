@@ -1536,12 +1536,33 @@ async function scanAllSessions(force = false): Promise<IndexedSession[]> {
 
   let job: Promise<IndexedSession[]> | null = null;
   job = (async () => {
-    const brainRoot = join(homedir(), ".gemini", "antigravity-cli", "brain");
+    const brainRoots: string[] = [];
+    const envAgyHome = process.env.ANTIGRAVITY_HOME?.trim();
+    if (envAgyHome) {
+      brainRoots.push(join(envAgyHome, "brain"));
+    }
+    const defaultBrainRoot = join(homedir(), ".gemini", "antigravity-cli", "brain");
+    if (!brainRoots.includes(defaultBrainRoot)) {
+      brainRoots.push(defaultBrainRoot);
+    }
     const claudeRoot = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
     const codexHome = process.env.CODEX_HOME || join(homedir(), ".codex");
 
-    const [agyEntries, claudeFiles, codexFiles] = await Promise.all([
-      fs.readdir(brainRoot).catch(() => [] as string[]),
+    const [agyTasks, claudeFiles, codexFiles] = await Promise.all([
+      (async () => {
+        const out: Array<{ id: string; path: string }> = [];
+        const seen = new Set<string>();
+        for (const root of brainRoots) {
+          const entries = await fs.readdir(root).catch(() => [] as string[]);
+          for (const id of entries) {
+            const p = join(root, id, ".system_generated", "logs", "transcript.jsonl");
+            if (seen.has(p)) continue;
+            seen.add(p);
+            out.push({ id, path: p });
+          }
+        }
+        return out;
+      })(),
       (async () => {
         const out: string[] = [];
         let dirs: string[] = [];
@@ -1575,10 +1596,10 @@ async function scanAllSessions(force = false): Promise<IndexedSession[]> {
       | { kind: "codex"; path: string };
 
     const tasks: ScanTask[] = [
-      ...agyEntries.map((id) => ({
+      ...agyTasks.map(({ id, path }) => ({
         kind: "antigravity" as const,
         id,
-        path: join(brainRoot, id, ".system_generated", "logs", "transcript.jsonl"),
+        path,
       })),
       ...claudeFiles.map((path) => ({ kind: "claude" as const, path })),
       ...codexFiles.map((path) => ({ kind: "codex" as const, path })),
