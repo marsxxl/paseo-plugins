@@ -984,9 +984,12 @@ async function indexClaudeFile(filePath: string): Promise<IndexedSession | null>
       if (ts !== null) lastRequestStartTs = ts;
       const msg = obj.message as Record<string, unknown> | undefined;
       const content = msg?.content;
+      const isTaskNotification =
+        typeof content === "string" && content.trimStart().startsWith("<task-notification>");
       const isHuman =
-        typeof content === "string" ||
-        (obj.origin as Record<string, unknown> | undefined)?.kind === "human";
+        !isTaskNotification &&
+        (typeof content === "string" ||
+          (obj.origin as Record<string, unknown> | undefined)?.kind === "human");
       if (isHuman) {
         dailyTurns.set(dateKey, (dailyTurns.get(dateKey) ?? 0) + 1);
         if (!title) {
@@ -1370,7 +1373,7 @@ async function indexCodexFile(filePath: string): Promise<IndexedSession | null> 
 
     if (type === "response_item") {
       const pType = String(payload.type ?? "");
-      if (pType === "custom_tool_call" || pType === "function_call") {
+      if (pType === "custom_tool_call" || pType === "function_call" || pType === "web_search_call") {
         getOrCreateSlice(sliceMap, dateKey, modelId ?? "codex").toolCalls += 1;
       } else if (!title && pType === "message" && payload.role === "user") {
         const rawUser = extractTextSnippet(payload.content).trim();

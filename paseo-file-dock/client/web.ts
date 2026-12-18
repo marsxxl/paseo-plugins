@@ -1,11 +1,14 @@
 import { Platform } from "react-native";
 import {
   analyzeQuoteText,
+  EDITOR_APP_LABELS,
   type ClickAction,
   type DropMode,
+  type EditorAppId,
   type FileChipStyle,
   type InlineCopyScope,
   type QuoteMode,
+  type ResolvePathOutput,
 } from "../shared/contracts";
 import {
   describeFileType,
@@ -128,6 +131,8 @@ interface WebElement extends WebNode {
   click?(): void;
   focus?(): void;
   select?(): void;
+  showPopover?(): void;
+  hidePopover?(): void;
   getContext?(kind: "2d"): WebCanvas2D | null;
   toBlob?(callback: (blob: unknown) => void, type?: string): void;
   addEventListener(
@@ -317,6 +322,8 @@ export interface FileDockWebConfig {
   readonly fileChipStyle: FileChipStyle;
   readonly detectInlineCodePaths: boolean;
   readonly clickAction: ClickAction;
+  readonly preferredEditor: EditorAppId;
+  readonly fileHoverCardEnabled: boolean;
   readonly dropMode: DropMode;
   readonly externalFinderDrop: boolean;
   readonly selectionQuoteToolbar: boolean;
@@ -342,8 +349,27 @@ export interface TranslationCallbackResult {
   readonly error?: string;
 }
 
+export interface InlineCopyToastAnchor {
+  readonly centerX: number;
+  readonly centerY: number;
+  readonly maxWidth?: number;
+}
+
+export type InlineCopyToastVariant = "success" | "error" | "info" | "warning";
+
+export interface InlineCopyToastOptions {
+  readonly durationMs?: number;
+  readonly variant?: InlineCopyToastVariant;
+  readonly anchor?: InlineCopyToastAnchor;
+}
+
 export interface FileDockWebCallbacks {
   onPreview(target: WebFileTarget, locationHint: string | null): void;
+  onOpenBesideEditor(target: WebFileTarget, locationHint: string | null): void;
+  onResolvePathQuick(
+    target: WebFileTarget,
+    locationHint: string | null,
+  ): Promise<ResolvePathOutput | null>;
   onReveal(target: WebFileTarget, locationHint: string | null): void;
   onOpenExternal(target: WebFileTarget, locationHint: string | null): void;
   onAttachToComposer(
@@ -352,13 +378,25 @@ export interface FileDockWebCallbacks {
     locationHint: string | null,
   ): void;
   onCopyPath(target: WebFileTarget, mode: "full" | "name", locationHint: string | null): void;
-  onCopyInlineCode(text: string): void;
+  onCopyInlineCode(text: string, anchor?: InlineCopyToastAnchor): void;
   onQuoteSelection(text: string, fromPreviewPanel: boolean, locationHint: string | null): void;
   onCopySelection(text: string): void;
   onTranslateSelection(
     text: string,
     targetLang: "auto" | "zh-CN" | "en",
   ): Promise<TranslationCallbackResult>;
+  onTranslateSelectionStream?(
+    text: string,
+    targetLang: "auto" | "zh-CN" | "en",
+    onDelta?: (partial: {
+      translated: string;
+      sourceLang: string;
+      targetLang: string;
+    }) => void,
+  ): {
+    readonly promise: Promise<TranslationCallbackResult>;
+    readonly cancel: () => void;
+  };
   onNotify(message: string, variant?: "info" | "success" | "error"): void;
   resolveQuoteFilePath(href: string | null, cardText: string | null): string | null;
   onEnsureDockInExplorer(workspaceId: string, locationHint: string | null): boolean;
@@ -367,18 +405,21 @@ export interface FileDockWebCallbacks {
 export interface FileDockWebBridge {
   updateConfig(config: FileDockWebConfig): void;
   syncExplorer(): void;
+  syncVisible(): void;
   closeImageLightbox(): void;
   dispose(): void;
 }
 
 const STYLE_ELEMENT_ID = "pfd-file-dock-styles";
 const CONTEXT_MENU_ID = "pfd-context-menu";
+const FILE_HOVER_CARD_ID = "pfd-file-hover-card";
 const SELECTION_TOOLBAR_ID = "pfd-selection-toolbar";
 const TRANSLATE_POPOVER_ID = "pfd-translate-popover";
 const TABLE_TOOLBAR_ID = "pfd-table-toolbar";
 const IMAGE_LIGHTBOX_ID = "pfd-image-lightbox";
 const DROP_BADGE_ID = "pfd-drop-badge";
 const COPY_TOAST_ID = "pfd-copy-toast";
+const CENTER_TOAST_ATTR = "data-paseo-center-toast";
 const PREVIEW_BODY_SELECTOR = '[data-testid="pfd-preview-body"]';
 const COMPOSER_SELECTOR = '[data-testid="message-input-root"]';
 const DECK_SELECTOR = '[data-testid^="workspace-deck-entry-"]';
@@ -466,8 +507,11 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
   'nav[data-testid="settings-sidebar"]',
   '[data-testid="message-input-root"]',
   '[data-testid="combobox-desktop-container"]',
+  '[data-testid="question-form-card"]',
   '[data-testid^="sidebar-workspace-row-"]',
   '[data-pfd-ignore="1"]',
+  "button",
+  '[role="button"]',
   `#${CONTEXT_MENU_ID}`,
   `#${SELECTION_TOOLBAR_ID}`,
   `#${TRANSLATE_POPOVER_ID}`,
@@ -549,6 +593,7 @@ function removeAttrIfPresent(el: WebElement, name: string): boolean {
 function markOverlayIgnored(el: WebElement): void {
   setAttrIfDiff(el, "data-pfd-ignore", "1");
   setAttrIfDiff(el, "data-ts-ignore", "1");
+  setAttrIfDiff(el, "data-pcn-ignore", "1");
 }
 
 function isIgnoredMutationNode(node: unknown): boolean {
@@ -776,18 +821,20 @@ ${kindRules}
   -webkit-user-select: none;
 }
 :root:is(.light, .pluginLight) #${CONTEXT_MENU_ID},
+:root:is(.light, .pluginLight) #${FILE_HOVER_CARD_ID},
 :root:is(.light, .pluginLight) #${SELECTION_TOOLBAR_ID},
 :root:is(.light, .pluginLight) #${TRANSLATE_POPOVER_ID},
-:root:is(.light, .pluginLight) #${TABLE_TOOLBAR_ID} {
+:root:is(.light, .pluginLight) #${TABLE_TOOLBAR_ID},
+:root:is(.light, .pluginLight) #${COPY_TOAST_ID} {
   background-color: var(--ts-raised, var(--colors-surface1, #ffffff));
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06);
 }
 @media (prefers-color-scheme: light) {
-  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.darkNikus):not(.pluginDark) :is(#${CONTEXT_MENU_ID}, #${SELECTION_TOOLBAR_ID}, #${TRANSLATE_POPOVER_ID}, #${TABLE_TOOLBAR_ID}) {
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.darkNikus):not(.pluginDark) :is(#${CONTEXT_MENU_ID}, #${FILE_HOVER_CARD_ID}, #${SELECTION_TOOLBAR_ID}, #${TRANSLATE_POPOVER_ID}, #${TABLE_TOOLBAR_ID}, #${COPY_TOAST_ID}) {
     background-color: var(--ts-raised, var(--colors-surface1, #ffffff));
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.06);
   }
-  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.darkNikus):not(.pluginDark) :is(#${CONTEXT_MENU_ID} .pfd-menu-item, #${SELECTION_TOOLBAR_ID} .pfd-sel-btn, #${TRANSLATE_POPOVER_ID} .pfd-tr-btn, #${TABLE_TOOLBAR_ID} .pfd-tbl-btn):is(:hover, :focus-visible) {
+  :root:not(.dark):not(.darkZinc):not(.darkMidnight):not(.darkClaude):not(.darkGhostty):not(.darkPureBlack):not(.darkNikus):not(.pluginDark) :is(#${CONTEXT_MENU_ID} .pfd-menu-item, #${FILE_HOVER_CARD_ID} .pfd-hc-btn, #${SELECTION_TOOLBAR_ID} .pfd-sel-btn, #${TRANSLATE_POPOVER_ID} .pfd-tr-btn, #${TABLE_TOOLBAR_ID} .pfd-tbl-btn):is(:hover, :focus-visible) {
     background-color: var(--ts-control, var(--colors-surface2));
   }
 }
@@ -867,36 +914,81 @@ ${kindRules}
 :root[data-pfd-icc="1"] [data-bccode] span[data-pmono=""] {
   cursor: text !important;
 }
+@keyframes pfd-copy-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--colors-status-success, #10b981) 52%, transparent); }
+  55% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--colors-status-success, #10b981) 18%, transparent); }
+  100% { box-shadow: 0 0 0 1.5px var(--colors-status-success, var(--colors-accent, #10b981)); }
+}
 [data-pfd-copied="1"] {
   box-shadow: 0 0 0 1.5px var(--colors-status-success, var(--colors-accent, #10b981)) !important;
+  animation: pfd-copy-pulse 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+[data-pfd-btn-copied="1"] {
+  color: var(--colors-status-success, #10b981) !important;
+}
+#${SELECTION_TOOLBAR_ID} .pfd-sel-btn:active,
+.pfd-hc-btn:active,
+.pfd-tr-btn:active {
+  transform: translate3d(0, 1px, 0) scale(0.965);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-pfd-copied="1"] { animation: none !important; }
+  #${COPY_TOAST_ID} {
+    transform: translate3d(-50%, -50%, 0);
+    transition: opacity 120ms ease-out;
+  }
 }
 #${COPY_TOAST_ID} {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 2147483000;
-  max-width: 360px;
-  padding: 7px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--colors-border, rgba(128, 128, 128, 0.35));
-  background-color: var(--colors-surface2, #27272a);
-  color: var(--colors-foreground, #ffffff);
-  font-family: var(--paseo-ui-font, -apple-system, BlinkMacSystemFont, sans-serif);
-  font-size: 12px;
+  left: 50%;
+  top: 50%;
+  z-index: 2147483645;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 10px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--colors-border, rgba(128, 128, 128, 0.3));
+  background-color: var(--ts-control, var(--colors-surface2, #222328));
+  color: var(--ts-fg, var(--colors-foreground, #f1f5f9));
+  font-family: var(--paseo-ui-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  font-size: 13px;
   font-weight: 500;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  line-height: 1.45;
+  box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.42);
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 140ms ease-out, transform 140ms ease-out;
+  transform: translate3d(-50%, calc(-50% + 6px), 0) scale(0.96);
+  transition: opacity 150ms ease-out, transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 #${COPY_TOAST_ID}[data-pfd-visible="1"] {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate3d(-50%, -50%, 0) scale(1);
+}
+#${COPY_TOAST_ID} .pfd-toast-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--colors-status-success, #10b981);
+}
+#${COPY_TOAST_ID}[data-pfd-variant="error"] .pfd-toast-icon {
+  color: var(--colors-status-danger, #ef4444);
+}
+#${COPY_TOAST_ID}[data-pfd-variant="warning"] .pfd-toast-icon {
+  color: var(--colors-status-warning, #f59e0b);
+}
+#${COPY_TOAST_ID}[data-pfd-variant="info"] .pfd-toast-icon {
+  color: var(--ts-accent, var(--colors-accent, #3b82f6));
+}
+#${COPY_TOAST_ID} .pfd-toast-text {
+  min-width: 0;
+  word-break: break-word;
 }
 #${SELECTION_TOOLBAR_ID} {
   position: fixed;
@@ -1031,6 +1123,84 @@ ${kindRules}
 #${TRANSLATE_POPOVER_ID} .pfd-tr-muted {
   color: var(--ts-muted, var(--colors-foreground-muted));
   font-size: 12.5px;
+}
+#${FILE_HOVER_CARD_ID} {
+  position: fixed;
+  z-index: 2147483645;
+  min-width: 240px;
+  max-width: min(380px, calc(100vw - 24px));
+  border-radius: 11px;
+  padding: 8px 10px;
+  font-family: var(--paseo-ui-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  font-size: 12px;
+  line-height: 1.4;
+  background-color: var(--ts-control, var(--colors-surface2, #222328));
+  color: var(--ts-fg, var(--colors-foreground, #f1f5f9));
+  border: 1px solid var(--colors-border, rgba(128, 128, 128, 0.28));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+  animation: pfd-sel-pop 100ms ease-out;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#${FILE_HOVER_CARD_ID} .pfd-hc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#${FILE_HOVER_CARD_ID} .pfd-hc-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+#${FILE_HOVER_CARD_ID} .pfd-hc-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+#${FILE_HOVER_CARD_ID} .pfd-hc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ts-muted, var(--colors-foreground-muted));
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 90ms ease, color 90ms ease;
+}
+#${FILE_HOVER_CARD_ID} .pfd-hc-btn:hover {
+  color: var(--ts-fg, var(--colors-foreground));
+  background-color: color-mix(in srgb, var(--ts-control, var(--colors-surface2)), var(--ts-fg, var(--colors-foreground)) 12%);
+}
+#${FILE_HOVER_CARD_ID} .pfd-hc-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--ts-muted, var(--colors-foreground-muted));
+}
+#${FILE_HOVER_CARD_ID} .pfd-hc-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+  font-family: var(--paseo-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+#${FILE_HOVER_CARD_ID} .pfd-hc-size {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 #${TABLE_TOOLBAR_ID} {
   position: fixed;
@@ -1402,6 +1572,37 @@ function extractTargetFromElement(
   return null;
 }
 
+function isDeckHiddenFast(deck: WebElement): boolean {
+  if (deck.isConnected === false) return true;
+  if (deck.hasAttribute("hidden") || deck.getAttribute("aria-hidden") === "true") return true;
+  const rawStyle = deck.getAttribute("style");
+  if (
+    rawStyle &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(rawStyle) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(rawStyle) ||
+      /(?:^|;)\s*pointer-events\s*:\s*none\b/i.test(rawStyle) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(rawStyle))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isDeckHidden(deck: WebElement, win: WebWindow): boolean {
+  if (isDeckHiddenFast(deck)) return true;
+  const cs = win.getComputedStyle?.(deck);
+  if (
+    cs &&
+    (cs.display === "none" ||
+      cs.visibility === "hidden" ||
+      cs.opacity === "0" ||
+      cs.pointerEvents === "none")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isElementVisible(el: WebElement, win: WebWindow): boolean {
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return false;
@@ -1708,6 +1909,7 @@ function findComposerAtPoint(
 
 const MENU_SVGS = {
   preview: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="14" y1="3" x2="14" y2="21"/></svg>`,
+  beside: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>`,
   finder: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
   external: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
   pill: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
@@ -1717,6 +1919,40 @@ const MENU_SVGS = {
   image: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
   table: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>`,
 };
+
+// Small-size outlined editor marks for hover cards and context menu (14x14 crisp stroke).
+function getEditorOutlineSvg(editor: EditorAppId): string {
+  switch (editor) {
+    case "cursor":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2.5 20.5 7.5 20.5 16.5 12 21.5 3.5 16.5 3.5 7.5 12 2.5"/><polyline points="12 12 20.5 7.5"/><polyline points="12 12 12 21.5"/><polyline points="12 12 3.5 7.5"/></svg>`;
+    case "vscode":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 3.5 20.5 5.5v13l-4 2-9-8.5-4 3-1.5-1.2L5.5 12 2 10.2 3.5 9l4 3 9-8.5Z"/></svg>`;
+    case "zed":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><polyline points="8 9 16 9 8 15 16 15"/></svg>`;
+    case "nvim":
+    case "vim":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2.5 21.5 12 12 21.5 2.5 12 12 2.5"/><polyline points="8.5 8.5 12 16 15.5 8.5"/></svg>`;
+    case "xcode":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6.5 3 3-9 9H5.5v-3l9-9Z"/><path d="M13 5l1.5-1.5a2.1 2.1 0 0 1 3 0l3 3a2.1 2.1 0 0 1 0 3L19 11"/></svg>`;
+    case "sublime":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5 6 9v4l12 4v-4L6 9"/><path d="M6 15l12 4"/></svg>`;
+    case "webstorm":
+    case "idea":
+    case "pycharm":
+    case "goland":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><line x1="7.5" y1="16.5" x2="13.5" y2="16.5"/><polyline points="8 9 10.5 12 8 14"/></svg>`;
+    case "system":
+    default:
+      return MENU_SVGS.external;
+  }
+}
+
+function formatHoverBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 interface TableCellInfo {
   readonly el: WebElement;
@@ -2510,29 +2746,237 @@ export async function copyTextWithWebFallback(text: string): Promise<boolean> {
   }
 }
 
-let copyFallbackToastTimer: ReturnType<typeof setTimeout> | null = null;
+const TOAST_VARIANT_SVGS: Record<InlineCopyToastVariant, string> = {
+  success: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>`,
+  error: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>`,
+  warning: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+  info: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+};
 
-export function showInlineCopyFallbackToast(message: string, durationMs = 1600): void {
-  if (Platform.OS !== "web" || typeof document === "undefined" || !document.body) return;
+let copyFallbackToastTimer: ReturnType<typeof setTimeout> | null = null;
+let copyToastRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+let copyToastRafId: number | null = null;
+let copyToastRaf2Id: number | null = null;
+
+function isToastDeckHidden(el: WebElement): boolean {
+  if (el.isConnected === false) return true;
+  if (el.getAttribute("hidden") !== null || el.getAttribute("aria-hidden") === "true") return true;
+  const raw = el.getAttribute("style");
+  if (
+    raw &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(raw) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(raw) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(raw) ||
+      /(?:^|;)\s*pointer-events\s*:\s*none\b/i.test(raw))
+  ) {
+    return true;
+  }
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+function resolveDefaultCenterAnchor(vw: number, vh: number): InlineCopyToastAnchor | null {
+  if (typeof document === "undefined" || !document) return null;
+  const decks = Array.from(document.querySelectorAll('[data-testid^="workspace-deck-entry-"]'));
+  for (let i = 0; i < decks.length; i += 1) {
+    const deck = decks[i];
+    if (isToastDeckHidden(deck)) continue;
+    const rect = deck.getBoundingClientRect();
+    if (rect.width < 240 || rect.height < 200) continue;
+    if (vw > 0 && (rect.right <= 0 || rect.left >= vw)) continue;
+    if (vh > 0 && (rect.bottom <= 0 || rect.top >= vh)) continue;
+
+    let leftEdge = rect.left;
+    let rightEdge = rect.right;
+    const explorer = deck.querySelector('[data-testid="workspace-explorer-sidebar"]');
+    if (explorer && !isToastDeckHidden(explorer)) {
+      const exRect = explorer.getBoundingClientRect();
+      if (
+        exRect.width >= 160 &&
+        exRect.left >= leftEdge + 260 &&
+        Math.abs(exRect.right - rightEdge) <= 24
+      ) {
+        rightEdge = exRect.left;
+      }
+    }
+    if (vw > 0) {
+      leftEdge = Math.max(0, leftEdge);
+      rightEdge = Math.min(vw, rightEdge);
+    }
+    const topEdge = vh > 0 ? Math.max(0, rect.top) : rect.top;
+    const bottomEdge = vh > 0 ? Math.min(vh, rect.bottom) : rect.bottom;
+    if (rightEdge - leftEdge < 200 || bottomEdge - topEdge < 160) continue;
+    return {
+      centerX: (leftEdge + rightEdge) / 2,
+      centerY: (topEdge + bottomEdge) / 2,
+      maxWidth: Math.min(440, Math.max(220, rightEdge - leftEdge - 48)),
+    };
+  }
+  return null;
+}
+
+function clearCopyToastTimers(): void {
+  if (copyToastRafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(copyToastRafId);
+    copyToastRafId = null;
+  }
+  if (copyToastRaf2Id !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(copyToastRaf2Id);
+    copyToastRaf2Id = null;
+  }
+  if (copyFallbackToastTimer !== null) {
+    clearTimeout(copyFallbackToastTimer);
+    copyFallbackToastTimer = null;
+  }
+  if (copyToastRemoveTimer !== null) {
+    clearTimeout(copyToastRemoveTimer);
+    copyToastRemoveTimer = null;
+  }
+}
+
+export function showInlineCopyToast(
+  message: string,
+  options?: InlineCopyToastOptions,
+): boolean {
+  if (Platform.OS !== "web" || typeof document === "undefined" || !document.body) return false;
+  const durationMs = options?.durationMs ?? 2000;
+  const variant: InlineCopyToastVariant = options?.variant ?? "success";
+
+  clearCopyToastTimers();
+
+  // Dismiss any active centered toast from sibling Paseo plugins so they never stack.
+  const others = document.querySelectorAll(`[${CENTER_TOAST_ATTR}="1"]`);
+  for (let i = 0; i < others.length; i += 1) {
+    const other = others[i];
+    if (other && other.id !== COPY_TOAST_ID) {
+      other.remove();
+    }
+  }
+
   let toastEl = document.getElementById(COPY_TOAST_ID);
+  let newlyCreated = false;
   if (!toastEl) {
     toastEl = document.createElement("div");
     toastEl.id = COPY_TOAST_ID;
+    setAttrIfDiff(toastEl, CENTER_TOAST_ATTR, "1");
     markOverlayIgnored(toastEl);
+    const iconSpan = document.createElement("span");
+    iconSpan.setAttribute("class", "pfd-toast-icon");
+    iconSpan.setAttribute("aria-hidden", "true");
+    const textSpan = document.createElement("span");
+    textSpan.setAttribute("class", "pfd-toast-text");
+    toastEl.appendChild(iconSpan);
+    toastEl.appendChild(textSpan);
     document.body.appendChild(toastEl);
+    newlyCreated = true;
   } else {
+    setAttrIfDiff(toastEl, CENTER_TOAST_ATTR, "1");
     markOverlayIgnored(toastEl);
   }
-  toastEl.textContent = message;
-  setAttrIfDiff(toastEl, "data-pfd-visible", "1");
-  if (copyFallbackToastTimer !== null) {
-    clearTimeout(copyFallbackToastTimer);
+
+  setAttrIfDiff(toastEl, "role", variant === "error" ? "alert" : "status");
+  setAttrIfDiff(toastEl, "aria-live", variant === "error" ? "assertive" : "polite");
+
+  let iconEl = toastEl.querySelector(".pfd-toast-icon");
+  let textEl = toastEl.querySelector(".pfd-toast-text");
+  if (!iconEl || !textEl) {
+    toastEl.innerHTML = "";
+    iconEl = document.createElement("span");
+    iconEl.setAttribute("class", "pfd-toast-icon");
+    iconEl.setAttribute("aria-hidden", "true");
+    textEl = document.createElement("span");
+    textEl.setAttribute("class", "pfd-toast-text");
+    toastEl.appendChild(iconEl);
+    toastEl.appendChild(textEl);
   }
-  copyFallbackToastTimer = setTimeout(() => {
+
+  if (toastEl.getAttribute("data-pfd-variant") !== variant || !iconEl.innerHTML) {
+    setAttrIfDiff(toastEl, "data-pfd-variant", variant);
+    iconEl.innerHTML = TOAST_VARIANT_SVGS[variant];
+  }
+  textEl.textContent = message;
+
+  const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 0;
+  const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 0;
+  const anchor = options?.anchor ?? resolveDefaultCenterAnchor(vw, vh) ?? undefined;
+  if (vw > 0 && vh > 0) {
+    const viewportMaxWidth = Math.min(440, Math.max(200, Math.floor(vw - 48)));
+    const maxWidth =
+      typeof anchor?.maxWidth === "number" && Number.isFinite(anchor.maxWidth)
+        ? Math.min(viewportMaxWidth, Math.max(200, Math.floor(anchor.maxWidth)))
+        : viewportMaxWidth;
+    const halfMax = maxWidth / 2;
+    const rawCenterX =
+      typeof anchor?.centerX === "number" && Number.isFinite(anchor.centerX)
+        ? anchor.centerX
+        : vw / 2;
+    const rawCenterY =
+      typeof anchor?.centerY === "number" && Number.isFinite(anchor.centerY)
+        ? anchor.centerY
+        : vh / 2;
+    const minX = Math.min(vw / 2, halfMax + 16);
+    const maxX = Math.max(vw / 2, vw - halfMax - 16);
+    const centerX = Math.max(minX, Math.min(rawCenterX, maxX));
+    const minY = Math.min(vh / 2, 88);
+    const maxY = Math.max(vh / 2, vh - 48);
+    const centerY = Math.max(minY, Math.min(rawCenterY, maxY));
+
+    toastEl.style.left = `${Math.round(centerX)}px`;
+    toastEl.style.top = `${Math.round(centerY)}px`;
+    toastEl.style.setProperty("max-width", `${Math.round(maxWidth)}px`);
+  } else {
+    toastEl.style.left = "50%";
+    toastEl.style.top = "50%";
+    toastEl.style.removeProperty("max-width");
+  }
+
+  const reveal = () => {
     const current = document?.getElementById(COPY_TOAST_ID);
-    if (current) removeAttrIfPresent(current, "data-pfd-visible");
+    if (current) setAttrIfDiff(current, "data-pfd-visible", "1");
+  };
+
+  if (
+    (newlyCreated || toastEl.getAttribute("data-pfd-visible") !== "1") &&
+    typeof requestAnimationFrame === "function"
+  ) {
+    copyToastRafId = requestAnimationFrame(() => {
+      copyToastRafId = null;
+      copyToastRaf2Id = requestAnimationFrame(() => {
+        copyToastRaf2Id = null;
+        reveal();
+      });
+    });
+  } else {
+    reveal();
+  }
+
+  copyFallbackToastTimer = setTimeout(() => {
     copyFallbackToastTimer = null;
+    const current = document?.getElementById(COPY_TOAST_ID);
+    if (!current) return;
+    removeAttrIfPresent(current, "data-pfd-visible");
+    copyToastRemoveTimer = setTimeout(() => {
+      copyToastRemoveTimer = null;
+      const stale = document?.getElementById(COPY_TOAST_ID);
+      if (stale && stale.getAttribute("data-pfd-visible") !== "1") {
+        stale.remove();
+      }
+    }, 200);
   }, durationMs);
+  return true;
+}
+
+export function showInlineCopyFallbackToast(message: string, durationMs = 1600): void {
+  showInlineCopyToast(message, { durationMs, variant: "info" });
 }
 
 export function installFileDockWebBridge(
@@ -2543,6 +2987,7 @@ export function installFileDockWebBridge(
     return {
       updateConfig: () => undefined,
       syncExplorer: () => undefined,
+      syncVisible: () => undefined,
       closeImageLightbox: () => undefined,
       dispose: () => undefined,
     };
@@ -2581,13 +3026,26 @@ export function installFileDockWebBridge(
 
   // Incremental DOM scan state
   const pendingScanRoots = new Set<WebElement>();
-  let pendingFullScan = false;
+  let pendingVisibleScan = false;
+  let pendingForceRescan = false;
   let pendingExplorerSync = false;
   let streamingBurstActive = false;
+  let currentConfigGen = 1;
+  const deckConfigGen = new WeakMap<WebElement, number>();
+  const dirtyHiddenDecks = new WeakSet<WebElement>();
+  let lastPointerExplorerSyncAt = 0;
   let lastObservedHref: string | null = win.location?.href ?? null;
 
   // Selection translation popover state
   let translateReqSeq = 0;
+  let activeTranslateCancel: (() => void) | null = null;
+
+  // Lightweight file hover card state
+  let hoveredChipEl: WebElement | null = null;
+  let hoverCardEl: WebElement | null = null;
+  let hoverCardShowTimer: ReturnType<typeof setTimeout> | null = null;
+  let hoverCardHideTimer: ReturnType<typeof setTimeout> | null = null;
+  let hoverCardReqSeq = 0;
 
   // Table hover toolbar & cell range selection state
   let hoveredTable: WebElement | null = null;
@@ -2612,9 +3070,197 @@ export function installFileDockWebBridge(
   let lightboxSourceImg: WebElement | null = null;
   let lightboxOpenedHref: string | null = null;
 
+  // Native HTML Popover API Escape shield so pressing Escape while a File Dock overlay
+  // is open triggers Paseo v0.21.6's `hasOpenDomPopover()` guard instead of interrupting a running agent.
+  const ESCAPE_SHIELD_ID = "pfd-escape-popover-shield";
+  const escapeShieldOwners = new Set<string>();
+  const syncEscapeShield = () => {
+    if (!doc.body) return;
+    const existing = doc.getElementById(ESCAPE_SHIELD_ID);
+    if (escapeShieldOwners.size === 0) {
+      if (existing) {
+        try {
+          existing.hidePopover?.();
+        } catch {
+          // Ignore popover hide errors.
+        }
+        existing.remove();
+      }
+      return;
+    }
+    let shield = existing;
+    if (!shield) {
+      shield = doc.createElement("div");
+      shield.id = ESCAPE_SHIELD_ID;
+      shield.setAttribute("popover", "manual");
+      shield.setAttribute("aria-hidden", "true");
+      markOverlayIgnored(shield);
+      shield.style.setProperty("position", "fixed", "important");
+      shield.style.setProperty("inset", "auto", "important");
+      shield.style.setProperty("left", "0", "important");
+      shield.style.setProperty("top", "0", "important");
+      shield.style.setProperty("width", "0", "important");
+      shield.style.setProperty("height", "0", "important");
+      shield.style.setProperty("margin", "0", "important");
+      shield.style.setProperty("padding", "0", "important");
+      shield.style.setProperty("border", "0", "important");
+      shield.style.setProperty("background", "transparent", "important");
+      shield.style.setProperty("opacity", "0", "important");
+      shield.style.setProperty("pointer-events", "none", "important");
+      shield.style.setProperty("overflow", "hidden", "important");
+      doc.body.appendChild(shield);
+    }
+    try {
+      shield.showPopover?.();
+    } catch {
+      // Already open or unsupported browser.
+    }
+  };
+  const setEscapeShield = (owner: string, active: boolean) => {
+    if (active) {
+      escapeShieldOwners.add(owner);
+    } else {
+      escapeShieldOwners.delete(owner);
+    }
+    syncEscapeShield();
+  };
+
+  const closeFileHoverCard = () => {
+    hoverCardReqSeq += 1;
+    hoveredChipEl = null;
+    if (hoverCardShowTimer !== null) {
+      clearTimeout(hoverCardShowTimer);
+      hoverCardShowTimer = null;
+    }
+    if (hoverCardHideTimer !== null) {
+      clearTimeout(hoverCardHideTimer);
+      hoverCardHideTimer = null;
+    }
+    hoverCardEl?.remove();
+    hoverCardEl = null;
+    doc.getElementById(FILE_HOVER_CARD_ID)?.remove();
+    setEscapeShield("hover-card", false);
+  };
+
+  const openFileHoverCard = (target: WebFileTarget, chipEl: WebElement) => {
+    if (disposed || !config.fileHoverCardEnabled || !doc.body || !chipEl.isConnected) return;
+    if (doc.getElementById(CONTEXT_MENU_ID)) return;
+    const reqId = ++hoverCardReqSeq;
+    doc.getElementById(FILE_HOVER_CARD_ID)?.remove();
+
+    const s = config.strings;
+    const hint = collectDomContextHint(doc, win, chipEl);
+    const editorId = config.preferredEditor;
+    const editorLabel =
+      editorId === "system" ? s.settingsEditorSystem : EDITOR_APP_LABELS[editorId];
+
+    const card = doc.createElement("div");
+    card.id = FILE_HOVER_CARD_ID;
+    markOverlayIgnored(card);
+
+    const head = doc.createElement("div");
+    head.setAttribute("class", "pfd-hc-head");
+    const nameEl = doc.createElement("span");
+    nameEl.setAttribute("class", "pfd-hc-name");
+    nameEl.textContent = target.label;
+
+    const actions = doc.createElement("div");
+    actions.setAttribute("class", "pfd-hc-actions");
+    const addIconBtn = (tip: string, iconSvg: string, onPress: () => void) => {
+      const btn = doc.createElement("button");
+      btn.setAttribute("type", "button");
+      btn.setAttribute("class", "pfd-hc-btn");
+      btn.setAttribute("title", tip);
+      btn.setAttribute("aria-label", tip);
+      btn.innerHTML = iconSvg;
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeFileHoverCard();
+        onPress();
+      });
+      actions.appendChild(btn);
+    };
+
+    addIconBtn(s.hoverCardCopyPath, MENU_SVGS.copy, () => {
+      callbacks.onCopyPath(target, "full", hint);
+    });
+    addIconBtn(s.hoverCardReveal, MENU_SVGS.finder, () => {
+      callbacks.onReveal(target, hint);
+    });
+    addIconBtn(s.hoverCardOpenWith(editorLabel), getEditorOutlineSvg(editorId), () => {
+      callbacks.onOpenExternal(target, hint);
+    });
+    addIconBtn(s.hoverCardBeside, MENU_SVGS.beside, () => {
+      callbacks.onOpenBesideEditor(target, hint);
+    });
+    addIconBtn(s.hoverCardPreview, MENU_SVGS.preview, () => {
+      callbacks.onPreview(target, hint);
+    });
+
+    head.appendChild(nameEl);
+    head.appendChild(actions);
+
+    const meta = doc.createElement("div");
+    meta.setAttribute("class", "pfd-hc-meta");
+    const pathEl = doc.createElement("span");
+    pathEl.setAttribute("class", "pfd-hc-path");
+    pathEl.textContent = target.rawPath;
+    const sizeEl = doc.createElement("span");
+    sizeEl.setAttribute("class", "pfd-hc-size");
+    sizeEl.textContent = "";
+    meta.appendChild(pathEl);
+    meta.appendChild(sizeEl);
+
+    card.appendChild(head);
+    card.appendChild(meta);
+    card.style.visibility = "hidden";
+    card.style.left = "0px";
+    card.style.top = "0px";
+    doc.body.appendChild(card);
+    setEscapeShield("hover-card", true);
+    hoverCardEl = card;
+
+    const placeCard = () => {
+      if (!card.isConnected || !chipEl.isConnected) return;
+      const chipRect = chipEl.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const x = Math.max(10, Math.min(chipRect.left, win.innerWidth - cardRect.width - 10));
+      const belowY = chipRect.bottom + 6;
+      const y =
+        belowY + cardRect.height <= win.innerHeight - 10
+          ? belowY
+          : Math.max(10, chipRect.top - cardRect.height - 6);
+      card.style.left = `${Math.round(x)}px`;
+      card.style.top = `${Math.round(y)}px`;
+      card.style.visibility = "visible";
+    };
+    placeCard();
+
+    void callbacks.onResolvePathQuick(target, hint).then((resolved) => {
+      if (disposed || reqId !== hoverCardReqSeq || !card.isConnected || !resolved) return;
+      if (resolved.ambiguous) {
+        sizeEl.textContent = s.hoverCardAmbiguous;
+      } else if (!resolved.exists) {
+        sizeEl.textContent = s.hoverCardMissing;
+      } else {
+        pathEl.textContent = resolved.displayPath;
+        sizeEl.textContent = resolved.isDirectory ? "dir" : formatHoverBytes(resolved.size);
+      }
+      placeCard();
+    });
+  };
+
   const closeTranslatePopover = () => {
     translateReqSeq += 1;
+    try {
+      activeTranslateCancel?.();
+    } catch {
+      // Ignore cancel errors.
+    }
+    activeTranslateCancel = null;
     doc.getElementById(TRANSLATE_POPOVER_ID)?.remove();
+    setEscapeShield("translate", false);
   };
 
   const openTranslatePopover = (
@@ -2664,6 +3310,7 @@ export function installFileDockWebBridge(
     pop.style.left = "0px";
     pop.style.top = "0px";
     doc.body.appendChild(pop);
+    setEscapeShield("translate", true);
 
     const placePopover = () => {
       const r = pop.getBoundingClientRect();
@@ -2686,7 +3333,33 @@ export function installFileDockWebBridge(
     };
     placePopover();
 
-    void callbacks.onTranslateSelection(sourceText, requestedLang).then((res) => {
+    const formatSrcLabel = (src: string) => {
+      const lower = src.toLowerCase();
+      if (lower === "ja") return "JA";
+      if (lower === "ko") return "KO";
+      if (lower.startsWith("zh")) return "中文";
+      return "EN";
+    };
+
+    const streamCall = callbacks.onTranslateSelectionStream
+      ? callbacks.onTranslateSelectionStream(sourceText, requestedLang, (partial) => {
+          if (disposed || reqId !== translateReqSeq || pop.isConnected === false) return;
+          const targetIsZh = partial.targetLang.toLowerCase().startsWith("zh");
+          badge.textContent = `${formatSrcLabel(partial.sourceLang)} → ${targetIsZh ? "中文" : "EN"}`;
+          body.setAttribute("class", "pfd-tr-body");
+          body.textContent = partial.translated;
+          placePopover();
+        })
+      : {
+          promise: callbacks.onTranslateSelection(sourceText, requestedLang),
+          cancel: () => undefined,
+        };
+    activeTranslateCancel = streamCall.cancel;
+
+    void streamCall.promise.then((res) => {
+      if (activeTranslateCancel === streamCall.cancel) {
+        activeTranslateCancel = null;
+      }
       if (disposed || reqId !== translateReqSeq || pop.isConnected === false) return;
       if (!res.ok || !res.translated) {
         body.setAttribute("class", "pfd-tr-body pfd-tr-muted");
@@ -2696,21 +3369,12 @@ export function installFileDockWebBridge(
       }
 
       const targetIsZh = res.targetLang.toLowerCase().startsWith("zh");
-      const srcLower = res.sourceLang.toLowerCase();
-      const srcLabel =
-        srcLower === "ja"
-          ? "JA"
-          : srcLower === "ko"
-            ? "KO"
-            : srcLower.startsWith("zh")
-              ? "中文"
-              : "EN";
-      badge.textContent = `${srcLabel} → ${targetIsZh ? "中文" : "EN"}${res.truncated ? " · …" : ""}`;
+      badge.textContent = `${formatSrcLabel(res.sourceLang)} → ${targetIsZh ? "中文" : "EN"}${res.truncated ? " · …" : ""}`;
       body.setAttribute("class", "pfd-tr-body");
       body.textContent = res.translated;
 
       actions.innerHTML = "";
-      const addAction = (label: string, onPress: () => void) => {
+      const addAction = (label: string, onPress: (btn: WebElement) => void) => {
         const b = doc.createElement("button");
         b.setAttribute("type", "button");
         b.setAttribute("class", "pfd-tr-btn");
@@ -2718,7 +3382,7 @@ export function installFileDockWebBridge(
         b.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          onPress();
+          onPress(b);
         });
         actions.appendChild(b);
       };
@@ -2732,9 +3396,22 @@ export function installFileDockWebBridge(
           targetIsZh ? "en" : "zh-CN",
         );
       });
-      addAction(s.translateCopyAction, () => {
+      const copyBtnLabel = s.translateCopyAction;
+      addAction(copyBtnLabel, (btn) => {
         void copyTextWithWebFallback(res.translated).then((ok) => {
-          if (ok) callbacks.onNotify(s.toastTranslatedCopied, "success");
+          if (ok) {
+            btn.setAttribute("data-pfd-btn-copied", "1");
+            btn.textContent = `✓ ${copyBtnLabel}`;
+            const prevTimer = copiedFlashTimers.get(btn);
+            if (prevTimer) clearTimeout(prevTimer);
+            const t = setTimeout(() => {
+              btn.removeAttribute("data-pfd-btn-copied");
+              btn.textContent = copyBtnLabel;
+              copiedFlashTimers.delete(btn);
+            }, 1100);
+            copiedFlashTimers.set(btn, t);
+            callbacks.onNotify(s.toastTranslatedCopied, "success");
+          }
         });
       });
       addAction(s.translateQuoteAction, () => {
@@ -3143,12 +3820,14 @@ export function installFileDockWebBridge(
     lightboxSourceImg = null;
     lightboxOpenedHref = null;
     doc.getElementById(IMAGE_LIGHTBOX_ID)?.remove();
+    setEscapeShield("lightbox", false);
   };
 
   const openImageLightbox = (imgEl: WebElement) => {
     const src = (imgEl.getAttribute("src") ?? imgEl.src ?? "").trim();
     if (!src || !doc.body) return;
     closeImageLightbox();
+    closeFileHoverCard();
     closeSelectionToolbar();
     closeContextMenu();
     closeTranslatePopover();
@@ -3346,6 +4025,7 @@ export function installFileDockWebBridge(
     overlay.appendChild(bar);
     overlay.appendChild(img);
     doc.body.appendChild(overlay);
+    setEscapeShield("lightbox", true);
     applyTransform();
 
     lightboxSourceImg = imgEl;
@@ -3368,6 +4048,7 @@ export function installFileDockWebBridge(
       scrollReshowTimer = null;
     }
     doc.getElementById(SELECTION_TOOLBAR_ID)?.remove();
+    setEscapeShield("selection", false);
   };
 
   const findVisibleComposerForElement = (sourceEl: WebElement | null): WebElement | null => {
@@ -3581,6 +4262,7 @@ export function installFileDockWebBridge(
     bar.style.left = "0px";
     bar.style.top = "0px";
     doc.body.appendChild(bar);
+    setEscapeShield("selection", true);
 
     const barRect = bar.getBoundingClientRect();
     let leftX: number;
@@ -3631,6 +4313,38 @@ export function installFileDockWebBridge(
       selectionTimer = null;
       evaluateSelectionToolbar();
     }, delayMs);
+  };
+
+  const resolveInlineCopyToastAnchor = (sourceEl: WebElement): InlineCopyToastAnchor | undefined => {
+    const pane = sourceEl.closest(
+      '[data-testid="agent-chat-scroll"], [data-testid="pfd-preview-body"], [data-testid="markdown-preview-frame"], [data-cp-plan-md], [data-testid^="workspace-deck-entry-"]',
+    );
+    if (!pane) return undefined;
+    const paneRect = pane.getBoundingClientRect();
+    const visibleLeft = Math.max(0, paneRect.left);
+    const visibleRight = Math.min(win.innerWidth, paneRect.right);
+    const visibleTop = Math.max(0, paneRect.top);
+    let visibleBottom = Math.min(win.innerHeight, paneRect.bottom);
+
+    const visibleComposer = findVisibleComposerForElement(sourceEl);
+    if (visibleComposer && isElementVisible(visibleComposer, win)) {
+      const composerRect = visibleComposer.getBoundingClientRect();
+      const overlapsHorizontally =
+        composerRect.right > visibleLeft + 40 && composerRect.left < visibleRight - 40;
+      if (overlapsHorizontally && composerRect.top > visibleTop + 120) {
+        visibleBottom = Math.min(visibleBottom, composerRect.top);
+      }
+    }
+
+    const visibleWidth = visibleRight - visibleLeft;
+    const visibleHeight = visibleBottom - visibleTop;
+    if (visibleWidth < 160 || visibleHeight < 120) return undefined;
+
+    return {
+      centerX: visibleLeft + visibleWidth / 2,
+      centerY: visibleTop + visibleHeight / 2,
+      maxWidth: Math.min(360, Math.max(180, Math.floor(visibleWidth - 32))),
+    };
   };
 
   const flashCopiedElement = (el: WebElement) => {
@@ -3737,9 +4451,43 @@ export function installFileDockWebBridge(
     };
 
     const hidingAnyNative = config.hideExplorerFilesTab || config.hideExplorerChangesTab;
+    if (!hidingAnyNative) {
+      const stale = doc.querySelectorAll("[data-pfd-explorer-tab]");
+      for (let i = 0; i < stale.length; i += 1) {
+        removeAttrIfPresent(stale[i], "data-pfd-explorer-tab");
+      }
+      return;
+    }
+
     const explorers = Array.from(doc.querySelectorAll(EXPLORER_SELECTOR));
+    // Read phase first: filter out hidden RetainedPanel decks and read visibility before any
+    // attribute writes so we never trigger read-after-write forced reflows across 20+ hidden decks.
+    const visibleDeckExplorers: Array<{
+      explorer: WebElement;
+      deck: WebElement | null;
+      nowVisible: boolean;
+    }> = [];
 
     for (const explorer of explorers) {
+      const deck = explorer.closest(DECK_SELECTOR);
+      if (deck && isDeckHidden(deck, win)) {
+        const st = explorerStates.get(explorer);
+        if (st) {
+          st.wasVisible = false;
+          st.prevVisibleTabCount = 0;
+          st.prevHadOnlyFileDockTab = false;
+          st.autoOpenedThisCycle = false;
+        }
+        continue;
+      }
+      visibleDeckExplorers.push({
+        explorer,
+        deck,
+        nowVisible: isElementVisible(explorer, win),
+      });
+    }
+
+    for (const { explorer, deck, nowVisible } of visibleDeckExplorers) {
       const tabs = Array.from(explorer.querySelectorAll(EXPLORER_TAB_SELECTOR));
       const hiddenTabs = new Set<WebElement>();
       const visibleTabs: WebElement[] = [];
@@ -3815,7 +4563,6 @@ export function installFileDockWebBridge(
         explorerStates.set(explorer, st);
       }
 
-      const nowVisible = isElementVisible(explorer, win);
       if (!nowVisible) {
         st.wasVisible = false;
         st.prevVisibleTabCount = 0;
@@ -3828,7 +4575,6 @@ export function installFileDockWebBridge(
       if (otherPluginTabs.length > 0) {
         st.lastOtherPluginTabMs = now;
       }
-      const deck = explorer.closest(DECK_SELECTOR);
       const workspaceId = parseWorkspaceIdFromDeck(deck);
 
       // Only intervene when hiding built-in tabs caused an empty or hidden-active sidebar state.
@@ -3956,6 +4702,7 @@ export function installFileDockWebBridge(
 
   const closeContextMenu = () => {
     doc.getElementById(CONTEXT_MENU_ID)?.remove();
+    setEscapeShield("context-menu", false);
   };
 
   const openContextMenu = (
@@ -4006,14 +4753,22 @@ export function installFileDockWebBridge(
 
     const s = config.strings;
     const hint = collectDomContextHint(doc, win, sourceEl);
+    const editorId = config.preferredEditor;
+    const openExternalLabel =
+      editorId === "system"
+        ? s.menuOpenExternal
+        : s.menuOpenInEditor(EDITOR_APP_LABELS[editorId]);
 
     addItem(s.menuPreviewInSidePanel, MENU_SVGS.preview, () => {
       callbacks.onPreview(target, hint);
     });
+    addItem(s.menuOpenBesideEditor, MENU_SVGS.beside, () => {
+      callbacks.onOpenBesideEditor(target, hint);
+    });
     addItem(s.menuRevealInFinder, MENU_SVGS.finder, () => {
       callbacks.onReveal(target, hint);
     });
-    addItem(s.menuOpenExternal, MENU_SVGS.external, () => {
+    addItem(openExternalLabel, getEditorOutlineSvg(editorId), () => {
       callbacks.onOpenExternal(target, hint);
     });
     addSep();
@@ -4048,6 +4803,7 @@ export function installFileDockWebBridge(
     menu.style.left = `${Math.round(clampedX)}px`;
     menu.style.top = `${Math.round(clampedY)}px`;
     menu.style.visibility = "visible";
+    setEscapeShield("context-menu", true);
   };
 
   const decorateElement = (
@@ -4121,6 +4877,7 @@ export function installFileDockWebBridge(
     }
     if (isExcludedElement(anchor)) {
       scannedAnchorCache.set(anchor, fingerprint);
+      settledAnchorNodes.add(anchor);
       if (wasAnchorChip) undecorateElement(anchor);
       return;
     }
@@ -4129,12 +4886,14 @@ export function installFileDockWebBridge(
     const inChatContainer = Boolean(anchor.closest(CHAT_MARKDOWN_CONTAINER_SELECTOR));
     if (!href || (!inChatContainer && !isFileScheme)) {
       scannedAnchorCache.set(anchor, fingerprint);
+      if (href) settledAnchorNodes.add(anchor);
       if (wasAnchorChip) undecorateElement(anchor);
       return;
     }
     const parsed = parseLocalFileReference(href);
     if (!parsed) {
       scannedAnchorCache.set(anchor, fingerprint);
+      settledAnchorNodes.add(anchor);
       if (wasAnchorChip) undecorateElement(anchor);
       return;
     }
@@ -4144,6 +4903,7 @@ export function installFileDockWebBridge(
       (!config.detectInlineCodePaths || !isLikelyInlineCodePath(parsed.rawPath))
     ) {
       scannedAnchorCache.set(anchor, fingerprint);
+      settledAnchorNodes.add(anchor);
       if (wasAnchorChip || anchor.getAttribute("data-pfd-chip") === "1") {
         undecorateElement(anchor);
       }
@@ -4260,7 +5020,106 @@ export function installFileDockWebBridge(
     }
   };
 
-  const scanDocument = () => {
+  const NON_DECK_CHAT_ROOT_SELECTOR =
+    '[data-testid="agent-chat-scroll"], [data-testid="pfd-preview-body"], [data-testid="markdown-preview-frame"], [data-cp-plan-md]';
+
+  const scanContainer = (
+    container: WebElement,
+    forceRescan: boolean,
+    isDirtyDeck: boolean,
+  ) => {
+    if (disposed || container.isConnected === false || isIgnoredMutationNode(container)) return;
+
+    // Collect trailing nodes per `[data-testid="agent-chat-scroll"]` so Split Pane (分屏双开)
+    // refreshes the active streaming tail of EVERY visible pane inside a deck when revealed.
+    let dirtyTailAnchors: Set<WebElement> | null = null;
+    let dirtyTailCodes: Set<WebElement> | null = null;
+    let scrollsInContainer: WebElement[] | null = null;
+    const getScrollsInContainer = (): WebElement[] => {
+      if (scrollsInContainer === null) {
+        scrollsInContainer = Array.from(
+          container.querySelectorAll('[data-testid="agent-chat-scroll"]'),
+        );
+      }
+      return scrollsInContainer;
+    };
+
+    const anchors = Array.from(container.querySelectorAll(ANCHOR_SCAN_SELECTOR));
+    if (!forceRescan && isDirtyDeck && anchors.length > 0) {
+      const scrolls = getScrollsInContainer();
+      dirtyTailAnchors = new Set<WebElement>();
+      if (scrolls.length > 0) {
+        for (const sc of scrolls) {
+          const scAnchors = sc.querySelectorAll(ANCHOR_SCAN_SELECTOR);
+          const start = Math.max(0, scAnchors.length - 6);
+          for (let i = start; i < scAnchors.length; i += 1) {
+            dirtyTailAnchors.add(scAnchors[i]);
+          }
+        }
+      } else {
+        const start = Math.max(0, anchors.length - 6);
+        for (let i = start; i < anchors.length; i += 1) {
+          dirtyTailAnchors.add(anchors[i]);
+        }
+      }
+    }
+    for (let i = 0; i < anchors.length; i += 1) {
+      const anchor = anchors[i];
+      if (
+        !forceRescan &&
+        settledAnchorNodes.has(anchor) &&
+        !(dirtyTailAnchors && dirtyTailAnchors.has(anchor))
+      ) {
+        continue;
+      }
+      scanAnchorElement(anchor);
+    }
+
+    if (config.detectInlineCodePaths) {
+      const codeSelector = container.matches(CHAT_MARKDOWN_CONTAINER_SELECTOR)
+        ? SUBTREE_CODE_SCAN_SELECTOR
+        : CHAT_CODE_SCAN_SELECTOR;
+      const codes = Array.from(container.querySelectorAll(codeSelector));
+      if (!forceRescan && isDirtyDeck && codes.length > 0) {
+        const scrolls = getScrollsInContainer();
+        dirtyTailCodes = new Set<WebElement>();
+        if (scrolls.length > 0) {
+          for (const sc of scrolls) {
+            const scCodes = sc.querySelectorAll(SUBTREE_CODE_SCAN_SELECTOR);
+            const start = Math.max(0, scCodes.length - 6);
+            for (let i = start; i < scCodes.length; i += 1) {
+              dirtyTailCodes.add(scCodes[i]);
+            }
+          }
+        } else {
+          const start = Math.max(0, codes.length - 6);
+          for (let i = start; i < codes.length; i += 1) {
+            dirtyTailCodes.add(codes[i]);
+          }
+        }
+      }
+      for (let i = 0; i < codes.length; i += 1) {
+        const code = codes[i];
+        const skipSettled = !forceRescan && !(dirtyTailCodes && dirtyTailCodes.has(code));
+        scanCodeElement(code, skipSettled);
+      }
+    } else if (forceRescan) {
+      const oldCodes = Array.from(container.querySelectorAll('[data-pfd-source="code"]'));
+      for (const el of oldCodes) {
+        undecorateElement(el);
+      }
+    }
+
+    if (forceRescan) {
+      const allChips = Array.from(container.querySelectorAll('[data-pfd-chip="1"]'));
+      const styledVal = config.beautifyFileChips ? "1" : "0";
+      for (const chip of allChips) {
+        setAttrIfDiff(chip, "data-pfd-styled", styledVal);
+      }
+    }
+  };
+
+  const scanVisibleContexts = (forceRescan = false) => {
     if (initialScanRafId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(initialScanRafId);
       initialScanRafId = null;
@@ -4271,30 +5130,54 @@ export function installFileDockWebBridge(
     }
     if (disposed || !doc.body) return;
 
-    // 1. Scan anchors & role="link" (plus previously decorated anchors in case href was recycled/removed)
-    const anchors = Array.from(doc.querySelectorAll(ANCHOR_SCAN_SELECTOR));
-    for (const anchor of anchors) {
-      scanAnchorElement(anchor);
+    const decks = Array.from(doc.querySelectorAll(DECK_SELECTOR));
+    if (decks.length === 0) {
+      // Standalone non-deck screen fallback
+      scanContainer(doc.body, forceRescan, false);
+      syncExplorerTabVisibility();
+      return;
     }
 
-    // 2. Scan inline <code> spans inside chat/markdown containers when enabled (never full-page <pre> blocks)
-    if (config.detectInlineCodePaths) {
-      const codes = Array.from(doc.querySelectorAll(CHAT_CODE_SCAN_SELECTOR));
-      for (const code of codes) {
-        scanCodeElement(code);
-      }
-    } else {
-      const oldCodes = Array.from(doc.querySelectorAll('[data-pfd-source="code"]'));
-      for (const el of oldCodes) {
-        undecorateElement(el);
+    // Pure read phase first: find EVERY visible deck (supporting both single-deck Split Pane
+    // and multi-deck Split Pane layouts) without writing attributes in between.
+    const visibleDecks: WebElement[] = [];
+    for (let i = 0; i < decks.length; i += 1) {
+      const deck = decks[i];
+      if (!isDeckHidden(deck, win)) {
+        visibleDecks.push(deck);
       }
     }
 
-    // Sync styled attribute on existing chips if user toggled setting
-    const allChips = Array.from(doc.querySelectorAll('[data-pfd-chip="1"]'));
-    const styledVal = config.beautifyFileChips ? "1" : "0";
-    for (const chip of allChips) {
-      setAttrIfDiff(chip, "data-pfd-styled", styledVal);
+    const nonDeckContainers: WebElement[] = [];
+    const candidateRoots = doc.querySelectorAll(NON_DECK_CHAT_ROOT_SELECTOR);
+    for (let i = 0; i < candidateRoots.length; i += 1) {
+      const root = candidateRoots[i];
+      if (!root.closest(DECK_SELECTOR) && !isDeckHiddenFast(root)) {
+        nonDeckContainers.push(root);
+      }
+    }
+
+    // Write/scan phase: process all visible decks (and every split pane within each deck)
+    for (const deck of visibleDecks) {
+      const needsFullDeckSync = forceRescan || deckConfigGen.get(deck) !== currentConfigGen;
+      const wasDirty = dirtyHiddenDecks.has(deck);
+      if (wasDirty) dirtyHiddenDecks.delete(deck);
+      scanContainer(deck, needsFullDeckSync, wasDirty);
+      deckConfigGen.set(deck, currentConfigGen);
+    }
+
+    // Also process visible non-deck chat/preview containers (Tasks Board, standalone previews, etc.)
+    for (const root of nonDeckContainers) {
+      scanContainer(root, forceRescan, false);
+    }
+
+    // Catch standalone file: anchors outside workspace decks
+    const standaloneFileLinks = doc.querySelectorAll('a[href^="file:" i]');
+    for (let i = 0; i < standaloneFileLinks.length; i += 1) {
+      const link = standaloneFileLinks[i];
+      if (link.closest(DECK_SELECTOR)) continue;
+      if (!forceRescan && settledAnchorNodes.has(link)) continue;
+      scanAnchorElement(link);
     }
 
     syncExplorerTabVisibility();
@@ -4388,11 +5271,16 @@ export function installFileDockWebBridge(
   };
 
   const enqueueScanRoot = (el: WebElement) => {
-    if (disposed || pendingFullScan) return;
+    if (disposed || pendingVisibleScan) return;
     if (el.isConnected === false || isIgnoredMutationNode(el)) return;
     if (el === doc.body || el === doc.documentElement) {
-      pendingFullScan = true;
+      pendingVisibleScan = true;
       pendingScanRoots.clear();
+      return;
+    }
+    const deck = el.closest(DECK_SELECTOR);
+    if (deck && isDeckHiddenFast(deck)) {
+      dirtyHiddenDecks.add(deck);
       return;
     }
     if (el.closest(EXPLORER_SELECTOR)) {
@@ -4429,11 +5317,13 @@ export function installFileDockWebBridge(
   const flushPendingScan = () => {
     if (disposed || !doc.body) return;
     streamingBurstActive = false;
-    if (pendingFullScan) {
-      pendingFullScan = false;
+    if (pendingVisibleScan) {
+      const force = pendingForceRescan;
+      pendingVisibleScan = false;
+      pendingForceRescan = false;
       pendingExplorerSync = false;
       pendingScanRoots.clear();
-      scanDocument();
+      scanVisibleContexts(force);
       return;
     }
     const roots = Array.from(pendingScanRoots);
@@ -4450,15 +5340,28 @@ export function installFileDockWebBridge(
     }
   };
 
+  const scheduleVisibleScan = (forceRescan = false) => {
+    if (disposed) return;
+    pendingVisibleScan = true;
+    if (forceRescan) {
+      pendingForceRescan = true;
+    }
+    pendingScanRoots.clear();
+    if (scanTimer !== null) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      flushPendingScan();
+    }, SCAN_THROTTLE_MS);
+  };
+
   const scheduleScan = (full = false) => {
     if (disposed) return;
     if (full) {
-      pendingFullScan = true;
-      pendingScanRoots.clear();
+      scheduleVisibleScan(true);
+      return;
     }
     if (scanTimer !== null) return;
-    const delay =
-      !full && streamingBurstActive ? STREAM_BURST_THROTTLE_MS : SCAN_THROTTLE_MS;
+    const delay = streamingBurstActive ? STREAM_BURST_THROTTLE_MS : SCAN_THROTTLE_MS;
     scanTimer = setTimeout(() => {
       scanTimer = null;
       flushPendingScan();
@@ -4487,6 +5390,9 @@ export function installFileDockWebBridge(
       releaseIframeShield();
       closeContextMenu();
     }
+    if (targetEl && !targetEl.closest(`#${FILE_HOVER_CARD_ID}`) && !findChipFromEvent(event)) {
+      closeFileHoverCard();
+    }
     if (targetEl && !targetEl.closest(`#${TRANSLATE_POPOVER_ID}`) && !targetEl.closest(`#${SELECTION_TOOLBAR_ID}`)) {
       closeTranslatePopover();
     }
@@ -4501,12 +5407,18 @@ export function installFileDockWebBridge(
 
     if (
       (config.hideExplorerFilesTab || config.hideExplorerChangesTab) &&
-      targetEl &&
-      (targetEl.closest(EXPLORER_TOGGLE_SELECTOR) ||
-        targetEl.closest(EXPLORER_SELECTOR) ||
-        targetEl.closest('[data-testid^="sidebar-workspace-row-"]'))
+      targetEl
     ) {
-      scheduleExplorerSync(50, true);
+      const isExplorerClick = Boolean(
+        targetEl.closest(EXPLORER_TOGGLE_SELECTOR) || targetEl.closest(EXPLORER_SELECTOR),
+      );
+      if (
+        isExplorerClick ||
+        (Date.now() - lastPointerExplorerSyncAt > 350 &&
+          targetEl.closest('[data-testid^="sidebar-workspace-row-"]'))
+      ) {
+        scheduleExplorerSync(50, true);
+      }
     }
 
     if (event.button !== undefined && event.button !== 0) return;
@@ -4557,60 +5469,62 @@ export function installFileDockWebBridge(
     // instead of launching an external browser (Cmd/Ctrl+Click still opens the loopback web viewer).
     // Restricted strictly to exact loopback /q/ links or composer attachment cards so unrelated UI buttons are never hijacked.
     if (targetEl && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-      const removeBtn = targetEl.closest("button");
-      const removeLabel = removeBtn?.getAttribute("aria-label") ?? "";
-      const isRemoveAction =
-        Boolean(removeBtn) &&
-        (/remove|delete|close|clear|移除|删除|关闭/i.test(removeLabel) ||
-          ((removeBtn?.textContent ?? "").trim() === "" &&
-            (removeBtn?.getBoundingClientRect().width ?? 99) <= 32));
+      const anchorCard = targetEl.closest('a[href*="/q/"]');
+      const anchorHref = anchorCard?.getAttribute("href")?.trim() ?? null;
+      const isExactQuoteLink = Boolean(
+        anchorHref && /^http:\/\/127\.0\.0\.1:\d+\/q\/[a-zA-Z0-9_-]+(?:[?#].*)?$/i.test(anchorHref),
+      );
+      const composerRoot = targetEl.closest(COMPOSER_SELECTOR);
+      const inComposerAttachments = Boolean(
+        composerRoot && !targetEl.closest('textarea, input, [contenteditable="true"]'),
+      );
 
-      if (!isRemoveAction) {
-        const anchorCard = targetEl.closest('a[href*="/q/"]');
-        const anchorHref = anchorCard?.getAttribute("href")?.trim() ?? null;
-        const isExactQuoteLink = Boolean(
-          anchorHref && /^http:\/\/127\.0\.0\.1:\d+\/q\/[a-zA-Z0-9_-]+(?:[?#].*)?$/i.test(anchorHref),
-        );
-        const composerRoot = targetEl.closest(COMPOSER_SELECTOR);
-        const inComposerAttachments = Boolean(
-          composerRoot && !targetEl.closest('textarea, input, [contenteditable="true"]'),
-        );
+      if (isExactQuoteLink || inComposerAttachments) {
+        const removeBtn = targetEl.closest("button");
+        const removeLabel = removeBtn?.getAttribute("aria-label") ?? "";
+        const isRemoveAction =
+          Boolean(removeBtn) &&
+          (/remove|delete|close|clear|移除|删除|关闭/i.test(removeLabel) ||
+            ((removeBtn?.textContent ?? "").trim() === "" &&
+              (removeBtn?.getBoundingClientRect().width ?? 99) <= 32));
 
-        let quoteFilePath: string | null = null;
-        if (isExactQuoteLink && anchorHref) {
-          quoteFilePath = callbacks.resolveQuoteFilePath(anchorHref, null);
-        }
-        if (!quoteFilePath && inComposerAttachments && composerRoot) {
-          let candidateCard: WebElement | null =
-            anchorCard ?? targetEl.closest('button, [role="button"], [role="link"]');
-          for (let depth = 0; candidateCard && depth < 3; depth += 1) {
-            if (candidateCard === composerRoot) break;
-            const text = candidateCard.textContent ?? "";
-            if (text.length > 0 && text.length <= 260) {
-              quoteFilePath = callbacks.resolveQuoteFilePath(
-                isExactQuoteLink ? anchorHref : null,
-                text,
-              );
-              if (quoteFilePath) break;
-            }
-            candidateCard = candidateCard.parentElement;
+        if (!isRemoveAction) {
+          let quoteFilePath: string | null = null;
+          if (isExactQuoteLink && anchorHref) {
+            quoteFilePath = callbacks.resolveQuoteFilePath(anchorHref, null);
           }
-        }
+          if (!quoteFilePath && inComposerAttachments && composerRoot) {
+            let candidateCard: WebElement | null =
+              anchorCard ?? targetEl.closest('button, [role="button"], [role="link"]');
+            for (let depth = 0; candidateCard && depth < 3; depth += 1) {
+              if (candidateCard === composerRoot) break;
+              const text = candidateCard.textContent ?? "";
+              if (text.length > 0 && text.length <= 260) {
+                quoteFilePath = callbacks.resolveQuoteFilePath(
+                  isExactQuoteLink ? anchorHref : null,
+                  text,
+                );
+                if (quoteFilePath) break;
+              }
+              candidateCard = candidateCard.parentElement;
+            }
+          }
 
-        if (quoteFilePath) {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation?.();
-          const hint = collectDomContextHint(doc, win, targetEl);
-          callbacks.onPreview(
-            {
-              rawPath: quoteFilePath,
-              label: quoteFilePath.split(/[\\/]/).pop() || "quote.md",
-              kind: "markdown",
-            },
-            hint,
-          );
-          return;
+          if (quoteFilePath) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+            const hint = collectDomContextHint(doc, win, targetEl);
+            callbacks.onPreview(
+              {
+                rawPath: quoteFilePath,
+                label: quoteFilePath.split(/[\\/]/).pop() || "quote.md",
+                kind: "markdown",
+              },
+              hint,
+            );
+            return;
+          }
         }
       }
     }
@@ -4626,23 +5540,32 @@ export function installFileDockWebBridge(
 
       const hint = collectDomContextHint(doc, win, hit.el);
       if (event.altKey) {
+        closeFileHoverCard();
         callbacks.onReveal(hit.target, hint);
         return;
       }
       if (event.metaKey || event.ctrlKey) {
+        closeFileHoverCard();
         callbacks.onOpenExternal(hit.target, hint);
         return;
       }
 
       switch (config.clickAction) {
+        case "beside_editor":
+          closeFileHoverCard();
+          callbacks.onOpenBesideEditor(hit.target, hint);
+          break;
         case "reveal":
+          closeFileHoverCard();
           callbacks.onReveal(hit.target, hint);
           break;
         case "external":
+          closeFileHoverCard();
           callbacks.onOpenExternal(hit.target, hint);
           break;
         case "preview":
         default:
+          closeFileHoverCard();
           callbacks.onPreview(hit.target, hint);
           break;
       }
@@ -4695,7 +5618,7 @@ export function installFileDockWebBridge(
     event.stopImmediatePropagation?.();
 
     flashCopiedElement(codeHit.element);
-    callbacks.onCopyInlineCode(text);
+    callbacks.onCopyInlineCode(text, resolveInlineCopyToastAnchor(codeHit.element));
   };
 
   const onContextMenu = (event: WebEvent) => {
@@ -4717,6 +5640,7 @@ export function installFileDockWebBridge(
     event.stopImmediatePropagation?.();
 
     closeSelectionToolbar();
+    closeFileHoverCard();
     openContextMenu(hit.target, hit.el, event.clientX ?? 120, event.clientY ?? 120);
   };
 
@@ -4745,6 +5669,7 @@ export function installFileDockWebBridge(
             '[data-testid^="sidebar-workspace-row-"], [data-cindy-hover-row="1"]',
           )
         ) {
+          lastPointerExplorerSyncAt = Date.now();
           scheduleExplorerSync(50, true);
         }
       }
@@ -4806,11 +5731,58 @@ export function installFileDockWebBridge(
 
   const processMouseMove = () => {
     mouseMoveRafId = null;
-    if (disposed || !config.tableEnhancementsEnabled) return;
+    if (disposed) return;
     const target = pendingMouseMoveTarget;
     pendingMouseMoveTarget = null;
     const el = resolveElementFromTarget(target);
     if (!el) return;
+
+    // File chip hover card (380ms dwell, single reused overlay)
+    if (config.fileHoverCardEnabled && !isPointerDown && !cellDragActive) {
+      if (el.closest(`#${FILE_HOVER_CARD_ID}`)) {
+        if (hoverCardHideTimer !== null) {
+          clearTimeout(hoverCardHideTimer);
+          hoverCardHideTimer = null;
+        }
+      } else {
+        const chipEl = el.closest('[data-pfd-chip="1"]');
+        const chipTarget = chipEl
+          ? extractTargetFromElement(chipEl, config.detectInlineCodePaths)
+          : null;
+        if (chipEl && chipTarget && !chipEl.closest(EXCLUDED_ANCESTOR_SELECTOR)) {
+          if (hoverCardHideTimer !== null) {
+            clearTimeout(hoverCardHideTimer);
+            hoverCardHideTimer = null;
+          }
+          if (hoveredChipEl !== chipEl) {
+            hoveredChipEl = chipEl;
+            if (hoverCardShowTimer !== null) {
+              clearTimeout(hoverCardShowTimer);
+              hoverCardShowTimer = null;
+            }
+            hoverCardShowTimer = setTimeout(() => {
+              hoverCardShowTimer = null;
+              if (hoveredChipEl === chipEl) {
+                openFileHoverCard(chipTarget, chipEl);
+              }
+            }, 380);
+          }
+        } else if (hoveredChipEl || hoverCardEl) {
+          if (hoverCardShowTimer !== null) {
+            clearTimeout(hoverCardShowTimer);
+            hoverCardShowTimer = null;
+          }
+          if (hoverCardHideTimer === null) {
+            hoverCardHideTimer = setTimeout(() => {
+              hoverCardHideTimer = null;
+              closeFileHoverCard();
+            }, 220);
+          }
+        }
+      }
+    }
+
+    if (!config.tableEnhancementsEnabled) return;
 
     // Active rectangular cell-range drag (only engages once pointer crosses into a second cell)
     if (isPointerDown && cellDragAnchor) {
@@ -4889,13 +5861,26 @@ export function installFileDockWebBridge(
     if (iframeShieldActive && activeDrag === null && event.buttons === 0) {
       releaseIframeShield();
     }
-    if (!config.tableEnhancementsEnabled) return;
-    // Fast bailout when idle outside any markdown/chat table so sidebar/composer/header motion does zero DOM work.
-    if (!hoveredTable && !selectedTableBounds && !cellDragActive && !tableToolbarEl) {
+    if (!config.tableEnhancementsEnabled && !config.fileHoverCardEnabled) return;
+    // Fast bailout when idle outside any markdown/chat table or file chip so sidebar/composer/header motion does zero DOM work.
+    if (
+      !hoveredTable &&
+      !selectedTableBounds &&
+      !cellDragActive &&
+      !tableToolbarEl &&
+      !hoveredChipEl &&
+      !hoverCardEl
+    ) {
       if (event.target === lastIdleMouseTarget) return;
       lastIdleMouseTarget = event.target;
       const el = resolveElementFromTarget(event.target);
-      if (!el || !el.closest(CHAT_RICH_CONTENT_SELECTOR) || !el.closest("table")) return;
+      if (!el) return;
+      const isFileChipHover =
+        config.fileHoverCardEnabled && Boolean(el.closest('[data-pfd-chip="1"]'));
+      const isTableHover =
+        config.tableEnhancementsEnabled &&
+        Boolean(el.closest(CHAT_RICH_CONTENT_SELECTOR) && el.closest("table"));
+      if (!isFileChipHover && !isTableHover) return;
       lastIdleMouseTarget = null;
     } else {
       lastIdleMouseTarget = null;
@@ -5005,6 +5990,7 @@ export function installFileDockWebBridge(
       }
       const hadOverlay = Boolean(
         doc.getElementById(CONTEXT_MENU_ID) ||
+          doc.getElementById(FILE_HOVER_CARD_ID) ||
           doc.getElementById(SELECTION_TOOLBAR_ID) ||
           doc.getElementById(TRANSLATE_POPOVER_ID) ||
           selectedTableBounds !== null ||
@@ -5022,9 +6008,12 @@ export function installFileDockWebBridge(
         activeDragEl = null;
       }
       closeContextMenu();
+      closeFileHoverCard();
       closeSelectionToolbar();
       closeTranslatePopover();
       clearCellSelection(true);
+      escapeShieldOwners.clear();
+      syncEscapeShield();
       clearDropVisuals();
       return;
     }
@@ -5042,18 +6031,25 @@ export function installFileDockWebBridge(
     }
 
     // Cmd+Shift+L (macOS) / Ctrl+Shift+L (Win/Linux): instant zero-miss quote of any active selection
+    // Never hijack CodeMirror's native Mod+Shift+L (selectSelectionMatches) inside editable file editors.
     if (
       (event.metaKey || event.ctrlKey) &&
       event.shiftKey &&
       !event.altKey &&
       (event.key === "l" || event.key === "L")
     ) {
-      const ctx = readValidSelectionContext();
-      if (ctx) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        triggerQuoteFromSelection(ctx);
+      const targetEl = resolveElementFromTarget(event.target);
+      const insideCodeMirrorEditor = Boolean(
+        targetEl?.closest?.('[data-testid="file-source-editor"], .cm-content, .cm-editor'),
+      );
+      if (!insideCodeMirrorEditor) {
+        const ctx = readValidSelectionContext();
+        if (ctx) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation?.();
+          triggerQuoteFromSelection(ctx);
+        }
       }
     }
   };
@@ -5064,6 +6060,7 @@ export function installFileDockWebBridge(
     if (!hit) return;
 
     closeContextMenu();
+    closeFileHoverCard();
     closeSelectionToolbar();
     engageIframeShield();
     activeDrag = hit.target;
@@ -5255,6 +6252,7 @@ export function installFileDockWebBridge(
     scrollRafId = null;
     if (disposed) return;
     closeContextMenu();
+    closeFileHoverCard();
     closeTranslatePopover();
     if (selectedTable && selectedTableBounds) {
       showTableToolbar(selectedTable);
@@ -5294,6 +6292,7 @@ export function installFileDockWebBridge(
     // Fast bailout when no overlay/table toolbar is open and there is no active text selection.
     const hasActiveOverlay = Boolean(
       doc.getElementById(CONTEXT_MENU_ID) ||
+        doc.getElementById(FILE_HOVER_CARD_ID) ||
         doc.getElementById(TRANSLATE_POPOVER_ID) ||
         doc.getElementById(SELECTION_TOOLBAR_ID) ||
         selectedTable ||
@@ -5337,7 +6336,7 @@ export function installFileDockWebBridge(
     if (lightboxCleanup) {
       closeImageLightbox();
     }
-    scheduleScan(true);
+    scheduleVisibleScan(false);
   };
 
   doc.addEventListener("scroll", onWindowScrollOrResize, { capture: true, passive: true });
@@ -5368,7 +6367,7 @@ export function installFileDockWebBridge(
       }
 
       if (routeChanged) {
-        scheduleScan(true);
+        scheduleVisibleScan(false);
         return;
       }
 
@@ -5385,10 +6384,32 @@ export function installFileDockWebBridge(
         nonTerminalRecords += 1;
         if (isIgnoredMutationNode(rec.target)) continue;
 
+        const hiddenDeck = recEl ? recEl.closest(DECK_SELECTOR) : null;
+        if (hiddenDeck && isDeckHiddenFast(hiddenDeck)) {
+          if (rec.type === "attributes" && recEl === hiddenDeck) {
+            continue;
+          }
+          dirtyHiddenDecks.add(hiddenDeck);
+          continue;
+        }
+
         if (rec.type === "attributes") {
-          const targetEl = resolveElementFromTarget(rec.target);
+          const targetEl = recEl;
           if (targetEl && !isIgnoredMutationNode(targetEl)) {
-            if (rec.attributeName === "aria-hidden" || rec.attributeName === "aria-selected") {
+            if (rec.attributeName === "aria-hidden" || rec.attributeName === "hidden") {
+              if (targetEl.matches(DECK_SELECTOR) && !isDeckHiddenFast(targetEl)) {
+                scheduleVisibleScan(false);
+                if (config.hideExplorerFilesTab || config.hideExplorerChangesTab) {
+                  scheduleExplorerSync(45, false);
+                }
+                continue;
+              }
+            }
+            if (
+              rec.attributeName === "aria-hidden" ||
+              rec.attributeName === "aria-selected" ||
+              rec.attributeName === "hidden"
+            ) {
               if (
                 (config.hideExplorerFilesTab || config.hideExplorerChangesTab) &&
                 (targetEl.closest(EXPLORER_SELECTOR) ||
@@ -5467,24 +6488,24 @@ export function installFileDockWebBridge(
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["href", "data-href", "aria-hidden", "aria-selected"],
+      attributeFilter: ["href", "data-href", "aria-hidden", "aria-selected", "hidden"],
     });
   }
 
-  // Defer initial full-DOM scan off the synchronous contribute() tick so sibling plugins
+  // Defer initial visible-deck scan off the synchronous contribute() tick so sibling plugins
   // (e.g. themes) register without waiting on a document walk.
   if (typeof requestAnimationFrame === "function") {
     initialScanRafId = requestAnimationFrame(() => {
       initialScanRafId = null;
       if (!disposed) {
-        scanDocument();
+        scanVisibleContexts(false);
       }
     });
   } else {
     initialScanTimer = setTimeout(() => {
       initialScanTimer = null;
       if (!disposed) {
-        scanDocument();
+        scanVisibleContexts(false);
       }
     }, 0);
   }
@@ -5492,6 +6513,7 @@ export function installFileDockWebBridge(
   const bridge: FileDockWebBridge = {
     updateConfig(next: FileDockWebConfig) {
       config = next;
+      currentConfigGen += 1;
       settledAnchorNodes = new WeakSet<WebElement>();
       settledCodeNodes = new WeakSet<WebElement>();
       if (!config.selectionQuoteToolbar) {
@@ -5501,6 +6523,9 @@ export function installFileDockWebBridge(
       if (!config.selectionTranslateEnabled) {
         closeTranslatePopover();
       }
+      if (!config.fileHoverCardEnabled) {
+        closeFileHoverCard();
+      }
       if (!config.tableEnhancementsEnabled) {
         clearCellSelection(true);
       }
@@ -5509,10 +6534,13 @@ export function installFileDockWebBridge(
       }
       syncInlineCopyAttributes();
       syncExplorerTabVisibility();
-      scheduleScan(true);
+      scheduleVisibleScan(true);
     },
     syncExplorer() {
       scheduleExplorerSync(40, false);
+    },
+    syncVisible() {
+      scheduleVisibleScan(false);
     },
     closeImageLightbox,
     dispose() {
@@ -5552,7 +6580,8 @@ export function installFileDockWebBridge(
       }
       scrollRafId = null;
       pendingScanRoots.clear();
-      pendingFullScan = false;
+      pendingVisibleScan = false;
+      pendingForceRescan = false;
       pendingExplorerSync = false;
       streamingBurstActive = false;
 
@@ -5587,9 +6616,12 @@ export function installFileDockWebBridge(
       releaseIframeShield();
       activePreviewIframes.clear();
       closeContextMenu();
+      closeFileHoverCard();
       closeSelectionToolbar();
       closeTranslatePopover();
       clearCellSelection(true);
+      escapeShieldOwners.clear();
+      syncEscapeShield();
       closeImageLightbox();
       clearDropVisuals();
 
@@ -5616,10 +6648,7 @@ export function installFileDockWebBridge(
         removeAttrIfPresent(el, "data-pfd-copied");
       }
       copiedFlashTimers.clear();
-      if (copyFallbackToastTimer !== null) {
-        clearTimeout(copyFallbackToastTimer);
-        copyFallbackToastTimer = null;
-      }
+      clearCopyToastTimers();
       doc.getElementById(COPY_TOAST_ID)?.remove();
 
       const taggedTabs = Array.from(doc.querySelectorAll("[data-pfd-explorer-tab]"));

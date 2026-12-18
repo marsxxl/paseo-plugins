@@ -45,12 +45,6 @@ import {
   syncAgentLiveProvider,
 } from "./live-tracker.js";
 import { estimateCacheSavingsUsd, estimateCostUsd, formatModelLabel, resolveModelSpec } from "./model-catalog.js";
-import {
-  getQuotaForProvider,
-  invalidateQuotaCache,
-  isPaseoUsageCacheStale,
-  warmPaseoUsageCache,
-} from "./quota-service.js";
 
 type ContextInspectorModule = typeof import("./context-inspector.js");
 type GlobalAnalyticsModule = typeof import("./global-analytics.js");
@@ -759,7 +753,6 @@ function unwrapSessionIdValue(raw: unknown): string | null {
 }
 
 export function invalidateAllCaches(): void {
-  invalidateQuotaCache();
   invalidateAntigravityPathCaches();
   invalidateClaudePathCaches();
   invalidateCodexPathCaches();
@@ -767,18 +760,12 @@ export function invalidateAllCaches(): void {
   contextInspectorMod?.clearInspectorCache();
 }
 
-export function invalidateAgentCaches(
-  agentId: string,
-  options?: { invalidateQuota?: boolean },
-): void {
+export function invalidateAgentCaches(agentId: string): void {
   latestTelemetryCache.delete(agentId);
   evictAntigravityAgentCache(agentId, { invalidateParsedFile: true });
   evictClaudeAgentCache(agentId, { invalidateParsedFile: true });
   evictCodexAgentCache(agentId, { invalidateParsedFile: true });
   contextInspectorMod?.evictInspectorCache(agentId);
-  if (options?.invalidateQuota === true) {
-    invalidateQuotaCache();
-  }
 }
 
 export function evictAgentTelemetryState(
@@ -843,16 +830,6 @@ export interface GetAgentTelemetryOptions {
    */
   allowTimelineBackfill?: boolean;
   /**
-   * Whether foreground IPC sync with Paseo's host usage cache (`paseo.providers.listUsage()`)
-   * is permitted. Never sends `forceRefresh` to Paseo Daemon on its own.
-   */
-  allowQuotaFetch?: boolean;
-  /**
-   * Explicit manual click on the Quota Refresh button: triggers Paseo Daemon's native
-   * `forceRefresh: true` for this agent/provider via the local `paseo` CLI bridge.
-   */
-  forceHostUsageRefresh?: boolean;
-  /**
    * Whether `getTodayAndMonthSummary` may trigger a full 3-provider directory discovery scan.
    * Must remain `false` for routine `getAgentTelemetry` / popover calls; full discovery runs
    * only when opening Global Insights or refreshing Global Dashboard.
@@ -876,7 +853,6 @@ export async function getAgentTelemetry(
       ? {
           forceRefresh: options,
           allowTimelineBackfill: true,
-          allowQuotaFetch: false,
           allowRecentDiscovery: false,
         }
       : options;
@@ -975,15 +951,7 @@ export async function getAgentTelemetry(
   const modelKey = `${provider}:${(effectiveModelId ?? "").toLowerCase()}`;
   const agentModelKey = `${agentId}:${modelKey}`;
 
-  const quotaModelHint = agentModel ?? effectiveModelId ?? modelLabel;
-  const [quota, summary, providerCatalogMax] = await Promise.all([
-    getQuotaForProvider(provider, paseo, parsed?.embeddedQuota, {
-      forceRefresh,
-      allowProviderUsageQuery: opts.allowQuotaFetch === true,
-      forceHostUsageRefresh: opts.forceHostUsageRefresh === true,
-      agentId,
-      modelHint: quotaModelHint,
-    }),
+  const [summary, providerCatalogMax] = await Promise.all([
     summaryPromise,
     liveReportedMax === null && effectiveModelId
       ? lookupProviderModelContextWindow(paseo, provider, effectiveModelId)
@@ -1110,7 +1078,6 @@ export async function getAgentTelemetry(
         lastCompactionDropPct: runway.lastCompactionDropPct,
         topHogs: parsed.topHogs,
       },
-      quota,
       canCompact,
       updatedAt: new Date().toISOString(),
     };
@@ -1259,7 +1226,6 @@ export async function getAgentTelemetry(
       lastCompactionDropPct: null,
       topHogs: [],
     },
-    quota,
     canCompact,
     updatedAt: new Date().toISOString(),
   };
@@ -1467,7 +1433,6 @@ export function subscribeAgentTelemetry(
   let lastFullReadAtMs = 0;
   let lastUsageStatusKey = extractUsageOrStatusKey(initialSnap);
   let stopStream: (() => void) | null = null;
-  let warmedHostUsage = false;
 
   const syncStreamAttachment = (status: string) => {
     if (closed) return;
@@ -1587,31 +1552,10 @@ export function subscribeAgentTelemetry(
       const data = await getAgentTelemetry(agentId, context.paseo, {
         forceRefresh: force,
         allowTimelineBackfill: false,
-        allowQuotaFetch: false,
       });
       lastData = data;
       lastUsageStatusKey = extractUsageOrStatusKey(agentSnapshots.get(agentId));
       await pushPayload(data, force);
-      // Non-blocking one-shot host usage cache hydration on visible tab mount when cache is cold/stale.
-      // Never delays initial local telemetry and never sends `forceRefresh` to Paseo Daemon.
-      if (
-        !closed &&
-        !warmedHostUsage &&
-        Boolean(data.provider) &&
-        data.provider !== "unknown" &&
-        isPaseoUsageCacheStale()
-      ) {
-        warmedHostUsage = true;
-        void warmPaseoUsageCache(context.paseo)
-          .then((warmed) => {
-            if (warmed && !closed) {
-              triggerFullEvent(50, false);
-            }
-          })
-          .catch(() => {
-            // ignore transient host usage cache error
-          });
-      }
     } catch {
       // ignore transient error
     } finally {

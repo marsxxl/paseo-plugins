@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { Animated, Easing, Platform, View, type ViewProps } from "react-native";
-import { ensureSpinnerStyles } from "./web";
+import { ensureSpinnerStyles, removeSpinnerStyles } from "./web";
 
 export interface SpinnerRingProps {
   size?: number;
@@ -16,6 +16,9 @@ const WEB_SPIN_PROPS = {
 function WebSpinnerRing({ size, color, trackColor, strokeWidth }: Required<SpinnerRingProps>) {
   useLayoutEffect(() => {
     ensureSpinnerStyles();
+    return () => {
+      removeSpinnerStyles();
+    };
   }, []);
 
   return (

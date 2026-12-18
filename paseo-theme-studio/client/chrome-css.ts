@@ -15,6 +15,7 @@ export const TS_WIN_ATTR = "data-ts-win";
 export const TS_SURFACE_ATTR = "data-ts-surface";
 export const TS_EXPANDED_ATTR = "data-ts-expanded";
 export const TS_FOOTER_EXTRA_ATTR = "data-ts-footer-extra";
+export const TS_CINDY_SIDEBAR_ATTR = "data-ts-cindy-sidebar";
 export const TS_SCHEDULES_WRAP_ATTR = "data-ts-schedules-wrap";
 export const TS_HEADER_GIT_WRAP_ATTR = "data-ts-header-git-wrap";
 export const SLASH_GLIDE_MS = 140;
@@ -28,10 +29,8 @@ const MENU_PICKER = `${POP}:not([${TS_PICKER_ATTR}="models-native"]):not([${TS_P
 const PICKER_ROW = '[data-combobox-option-index] > button';
 const PICKER = `${POP}[${TS_PICKER_ATTR}]:not([${TS_PICKER_ATTR}="models-native"]):not([${TS_PICKER_ATTR}="projects"]) ${PICKER_ROW}`;
 
-const PLUGIN_POPOVER_INNER_SEL =
-  '[data-cindy-model-popover="1"], [data-ts-ignore], [data-pfd-ignore], [data-ptb-root]';
 const NATIVE_MENU_SURFACE_SEL =
-  `[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not(:has(${PLUGIN_POPOVER_INNER_SEL}))`;
+  '[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not([data-cindy-popover-shell]):not([data-ts-plugin-surface])';
 const SURFACE_EXCLUDE_SEL =
   ':not([data-ts-ignore], [data-ts-ignore] *, [data-pfd-ignore], [data-pfd-ignore] *, [data-pfd-frame], [data-pfd-frame] *, [data-ptb-root], [data-ptb-root] *, #pfd-context-menu, #ptb-context-menu, #paseo-cindy-ui-context-menu, #paseo-cindy-ui-context-menu *, [data-cindy-model-popover="1"], [data-cindy-model-popover="1"] *, [data-testid^="plugin-composer-pill-"], [data-ts-part="plugin-popover"], [data-testid="chat-outline-list-scroll"])';
 export const SURFACE_SELECTOR =
@@ -789,6 +788,17 @@ ${SLASH} > div[data-ts-glide] {
   line-height: 18px !important;
   color: var(--ts-fg) !important;
 }
+[data-ts-part="toast-host"] {
+  top: 50% !important;
+  bottom: auto !important;
+  transform: translateY(-50%) !important;
+  z-index: 2147482000 !important;
+}
+[data-ts-part="toast-overlay"] {
+  justify-content: center !important;
+  padding-top: 0 !important;
+  z-index: 2147482000 !important;
+}
 [data-testid^="chat-outline-tick-"][aria-selected="true"] > div,
 [data-testid^="chat-outline-range-tick-"][aria-selected="true"] > div {
   background-color: var(--ts-accent) !important;
@@ -836,7 +846,7 @@ ${PERMISSION} > div:first-child, [data-testid="question-form-current-question"] 
   font-weight: 500 !important;
   color: var(--ts-fg) !important;
 }
-${QUESTION} [role="radio"] > div > div:nth-child(2) > :first-child .enrm-text > p {
+${QUESTION} :is([role="radio"], [role="checkbox"]) > div > div:nth-child(2) > :first-child .enrm-text > p {
   color: var(--ts-fg) !important;
 }
 [data-testid="question-form-option-description"] .enrm-text > p {
@@ -854,10 +864,15 @@ ${QUESTION} [role="radio"] > div > div:nth-child(2) > :first-child .enrm-text > 
   margin: 0 !important;
 }
 ${PERMISSION} > div:last-child,
-${QUESTION} > div:last-child,
 ${PLAN} > div:last-child > div:last-child {
   justify-content: flex-end !important;
   align-items: center !important;
+}
+@media (min-width: 640px) {
+  ${QUESTION} > div:last-child {
+    justify-content: flex-end !important;
+    align-items: center !important;
+  }
 }
 ${PRESSABLE_ACTIONS} {
   transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1), background-color 120ms ease, opacity 120ms ease;
@@ -902,16 +917,16 @@ ${PRESSABLE_ACTIONS}:not(:disabled):not([aria-disabled="true"]):active {
 [data-ts-part="secondary"]:not([aria-disabled="true"]):hover {
   background-color: var(--ts-control) !important;
 }
-${QUESTION} [role="radio"] { padding: 7px 10px !important; }
-${QUESTION} [role="radio"][aria-checked="true"] { background-color: var(--ts-control) !important; }
+${QUESTION} :is([role="radio"], [role="checkbox"]) { padding: 7px 10px !important; }
+${QUESTION} :is([role="radio"], [role="checkbox"])[aria-checked="true"] { background-color: var(--ts-control) !important; }
 ${QUESTION} [role="radio"] > div > div:first-child { width: 14px !important; height: 14px !important; margin-top: 4px !important; }
 ${QUESTION} [role="radio"][aria-checked="true"] > div > div:first-child {
   border-color: var(--ts-accent) !important;
   background-color: var(--ts-accent) !important;
   box-shadow: inset 0 0 0 3px var(--ts-control) !important;
 }
-${QUESTION} [role="radio"] > div > div:nth-child(2) > :first-child { color: var(--ts-fg) !important; }
-${QUESTION} [role="radio"] > div > div:nth-child(2) > :nth-child(2):not([data-testid="question-form-option-preview"]) {
+${QUESTION} :is([role="radio"], [role="checkbox"]) > div > div:nth-child(2) > :first-child { color: var(--ts-fg) !important; }
+${QUESTION} :is([role="radio"], [role="checkbox"]) > div > div:nth-child(2) > :nth-child(2):not([data-testid="question-form-option-preview"]) {
   font-size: 12px !important;
   line-height: 18px !important;
 }
@@ -1746,9 +1761,12 @@ export const QUIET_HEADER_CSS = `
 
 const MINIMAL_SIDEBAR_FOOTER_CSS = `
 /* Minimal sidebar footer: keep Add Project and Settings (plus Archived when Cindy is absent),
-   hide Usage / Hosts / Help icons and any redundant archived/overflow extras via ${TS_FOOTER_EXTRA_ATTR}. */
+   hide Usage / Hosts / Help icons and any redundant archived/overflow extras via ${TS_FOOTER_EXTRA_ATTR}.
+   Uses O(1) root attribute ${TS_CINDY_SIDEBAR_ATTR}="1" (synced by Cindy UI & Theme Studio) instead of
+   expensive :root:has(...) relational invalidation. */
 :root[data-ts-minimal-footer="true"] [data-testid="sidebar-footer-bottom-line"] :is([data-testid="sidebar-usage-icon"], [data-testid="sidebar-hosts-trigger"], [data-testid="sidebar-help"]),
-:root[data-ts-minimal-footer="true"] [data-testid="sidebar-footer-bottom-line"] > [${TS_FOOTER_EXTRA_ATTR}] {
+:root[data-ts-minimal-footer="true"] [data-testid="sidebar-footer-bottom-line"] > [${TS_FOOTER_EXTRA_ATTR}],
+:root[data-ts-minimal-footer="true"][${TS_CINDY_SIDEBAR_ATTR}="1"] [data-testid="sidebar-footer-bottom-line"] [data-testid="sidebar-archived"] {
   display: none !important;
 }
 `;

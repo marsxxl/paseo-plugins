@@ -1,6 +1,6 @@
 import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { compactAgentRpc, type ContextTrendPoint, type SessionTelemetry } from "../shared/contracts.js";
@@ -22,6 +22,7 @@ import {
   TABULAR_NUMS,
   TactileButton,
   TintedPill,
+  useCenterToast,
   VIAL_PALETTES,
 } from "./design.js";
 import { formatCompactTokens, formatPct } from "./format.js";
@@ -84,7 +85,7 @@ export function ContextPopoverView({
   update: (patch: Partial<DashboardSettings>) => Promise<void>;
 }) {
   const compactRpc = useRpc(compactAgentRpc);
-  const toast = useToast();
+  const toast = useCenterToast(theme);
   const [compacting, setCompacting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [hoveredTrendPt, setHoveredTrendPt] = useState<ContextTrendPoint | null>(null);

@@ -19,6 +19,7 @@ import { createFallbackShareScreen, ShareModalHost } from "./client/share-modal"
 import { createSharePillItem } from "./client/share-pill";
 import { FALLBACK_SCREEN_ID, ShareModalStore } from "./client/share-store";
 import {
+  disposeCenterWebToast,
   disposeWebExportTimers,
   installTurnFooterActionsBridge,
   type TurnFooterActionPayload,
@@ -32,6 +33,7 @@ const ACTIVE_AGENTS_QUERY = {
 export default function contribute(client: PluginClientContext) {
   let disposed = false;
   const store = new ShareModalStore(client);
+  const hasComposerPillApi = typeof client.addComposerPillItem === "function";
 
   function ActiveAgentSync({
     agentId,
@@ -279,11 +281,13 @@ export default function contribute(client: PluginClientContext) {
           hostWorkspaceId={propWorkspaceId}
           persistent
         />
-        <ComposerFocusTracker
-          hostId={hostId}
-          propAgentId={propAgentId}
-          propWorkspaceId={propWorkspaceId}
-        />
+        {!hasComposerPillApi ? (
+          <ComposerFocusTracker
+            hostId={hostId}
+            propAgentId={propAgentId}
+            propWorkspaceId={propWorkspaceId}
+          />
+        ) : null}
       </>
     );
   }
@@ -544,12 +548,18 @@ export default function contribute(client: PluginClientContext) {
     },
   });
 
-  const SharePillItem = createSharePillItem(store);
-  const removeSharePill = client.addComposerPillItem({
-    id: "share",
-    title: "分享为图片",
-    Component: SharePillItem,
+  const SharePillItem = createSharePillItem(store, {
+    onVisibleAgentMount: () => {
+      turnFooterBridge.syncVisible();
+    },
   });
+  const removeSharePill = hasComposerPillApi
+    ? client.addComposerPillItem({
+        id: "share",
+        title: "分享为图片",
+        Component: SharePillItem,
+      })
+    : () => undefined;
 
   const SettingsScreen = createSettingsScreen(store);
   const removeSettingsScreen = client.addSettingsScreen({
@@ -564,6 +574,7 @@ export default function contribute(client: PluginClientContext) {
     unsubStoreForWeb();
     unsubThemeForWeb();
     turnFooterBridge.dispose();
+    disposeCenterWebToast();
     disposeWebExportTimers();
     store.dispose();
     removeSharePill();

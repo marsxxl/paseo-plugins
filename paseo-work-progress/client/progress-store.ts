@@ -372,6 +372,7 @@ export class WorkProgressStore {
   private lastCachedSettingsJson: string | null;
   private hostId: string | null;
   private hasLiveUpdate = false;
+  private hasInitialAgentList = false;
   private agentListSub: OwnedAgentListSubscription | null = null;
   private agentListObserverUnsub: (() => void) | null = null;
   private agentUpdateUnsub: (() => void) | null = null;
@@ -468,6 +469,7 @@ export class WorkProgressStore {
       prev.showWhenIdle === next.showWhenIdle &&
       prev.showWithoutSteps === next.showWithoutSteps &&
       prev.showSidebarBadge === next.showSidebarBadge &&
+      prev.showChatFooter === next.showChatFooter &&
       prev.injectGuidance === next.injectGuidance &&
       prev.forceChineseSteps === next.forceChineseSteps &&
       prev.language === next.language
@@ -660,14 +662,17 @@ export class WorkProgressStore {
         this.agentListObserverUnsub = this.agentListSub.subscribe({
           snapshot: (snap) => {
             syncedFromSub = true;
+            this.hasInitialAgentList = true;
             this.syncAgentList(snap);
           },
           update: () => {},
         });
         if (!syncedFromSub) {
+          this.hasInitialAgentList = true;
           this.syncAgentList(result);
         }
       } else {
+        this.hasInitialAgentList = true;
         this.syncAgentList(result);
       }
     } catch {
@@ -781,7 +786,7 @@ export class WorkProgressStore {
     // If initial `agents.list()` has not populated yet, wait slightly longer so provider metadata
     // arrives first and idle Antigravity sessions skip unnecessary `ref.refresh()` calls.
     const delayMs =
-      !existing && !this.hasLiveUpdate
+      !existing && !this.hasInitialAgentList
         ? Math.max(FOREGROUND_HYDRATE_DEBOUNCE_MS, 320)
         : FOREGROUND_HYDRATE_DEBOUNCE_MS;
 
@@ -799,6 +804,16 @@ export class WorkProgressStore {
       this.ensureTracked(agentId, { hydrateIdle: true });
     }, delayMs);
     this.foregroundHydrateTimers.set(agentId, timer);
+  }
+
+  untrackForegroundAgent(agentId: string): void {
+    if (!agentId) return;
+    this.activeForegroundAgentIds.delete(agentId);
+    const pendingTimer = this.foregroundHydrateTimers.get(agentId);
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      this.foregroundHydrateTimers.delete(agentId);
+    }
   }
 
   /**

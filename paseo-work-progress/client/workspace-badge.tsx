@@ -64,6 +64,17 @@ export function createWorkspaceProgressBadge(store: WorkProgressStore) {
       return null;
     }
 
+    if (wsMeta?.indicator === "needs_input") {
+      const copy = getCopy(store.getLocale());
+      return (
+        <WorkspaceRowBadge
+          icon="AlertCircle"
+          label={copy.needsInputPill}
+          tone="warning"
+        />
+      );
+    }
+
     if (!snapshot) {
       if (wsMeta?.indicator === "waiting") {
         const copy = getCopy(store.getLocale());

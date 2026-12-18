@@ -37,6 +37,7 @@ import {
   getStickyToolbarStyle,
   getTypeScale,
   isDarkTheme,
+  OdometerText,
   providerAccent,
   ProviderPill,
   TABULAR_NUMS,
@@ -437,24 +438,18 @@ const SessionDetailDrawer = memo(function SessionDetailDrawer({
         opacity: fadeAnim,
       }}
     >
-      {/* Frosted Backdrop Veil */}
+      {/* Scrim Backdrop Veil (no backdrop-filter to avoid GPU blur overhead) */}
       <Pressable
         accessibilityRole="button"
         onPress={() => onSelectId(null)}
-        style={[
-          {
-            position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
-            backgroundColor: dark ? "rgba(0, 0, 0, 0.46)" : "rgba(15, 18, 24, 0.22)",
-          },
-          webStyle({
-            backdropFilter: "blur(3px)",
-            WebkitBackdropFilter: "blur(3px)",
-          }),
-        ]}
+        style={{
+          position: "absolute",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          backgroundColor: dark ? "rgba(0, 0, 0, 0.56)" : "rgba(15, 18, 24, 0.30)",
+        }}
       />
 
       {/* Floating 404px Elevated Right Drawer Panel */}
@@ -1139,9 +1134,12 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
   const [heatmapMetric, setHeatmapMetric] = useState<HeatmapMetricMode>("tokens");
   const [selectedBarDate, setSelectedBarDate] = useState<string | null>(null);
   const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(null);
+  const [hoveredProviderKey, setHoveredProviderKey] = useState<string | null>(null);
   const [sessionDateFilter, setSessionDateFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<SessionSortKey>("updated");
+  const [serverHasTruncatedSessions, setServerHasTruncatedSessions] = useState(false);
   const [modelSort, setModelSort] = useState<ModelSortKey>("speed");
   const [refreshing, setRefreshing] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
@@ -1181,14 +1179,46 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
     }
   }, [params.tab, params.agentId]);
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearchQuery(trimmed), 220);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setServerHasTruncatedSessions(false);
+  }, [providerFilter, range]);
+
   const needsGlobalInsights = !shareOpen && tab !== "current";
 
-  // Pure client-side search/sort/date filtering happens inside SessionListCard without firing extra RPCs.
+  // Keep client-side filtering instant when <= 400 sessions fit in the initial slice;
+  // delegate query/sort/date filtering to the server only when the range exceeds 400 sessions.
+  const useServerSessionFilter =
+    serverHasTruncatedSessions &&
+    (sessionDateFilter !== null || debouncedSearchQuery.length > 0 || sortBy !== "updated");
   const { data, loading, fetching, refresh } = useGlobalInsights({
     provider: providerFilter,
     range,
+    query: useServerSessionFilter ? debouncedSearchQuery : "",
+    sortBy: useServerSessionFilter ? sortBy : "updated",
+    date: useServerSessionFilter ? sessionDateFilter : null,
     enabled: needsGlobalInsights,
   });
+
+  useEffect(() => {
+    if (
+      data &&
+      data.filter === providerFilter &&
+      data.range === range &&
+      data.summary.totalSessions > 400
+    ) {
+      setServerHasTruncatedSessions(true);
+    }
+  }, [data, providerFilter, range]);
 
   const handleClearDateFilter = useCallback(() => setSessionDateFilter(null), []);
 
@@ -1721,21 +1751,19 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
 
               <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", gap: 10 }}>
                 <View style={{ flexDirection: "row", alignItems: "baseline", gap: 5 }}>
-                  <Text
-                    style={[
-                      {
-                        fontSize: compact ? 32 : 42,
-                        fontWeight: "700",
-                        letterSpacing: -1.4,
-                        color: theme.colors.foreground,
-                      },
-                      TABULAR_NUMS,
-                    ]}
-                  >
-                    {heroMetric === "cost"
-                      ? formatMoney(summary.estimatedCostUsd, prefs.currency)
-                      : formatCompactTokens(summary.totalTokens)}
-                  </Text>
+                  <OdometerText
+                    value={
+                      heroMetric === "cost"
+                        ? formatMoney(summary.estimatedCostUsd, prefs.currency)
+                        : formatCompactTokens(summary.totalTokens)
+                    }
+                    style={{
+                      fontSize: compact ? 32 : 42,
+                      fontWeight: "700",
+                      letterSpacing: -1.4,
+                      color: theme.colors.foreground,
+                    }}
+                  />
                   {heroMetric === "tokens" ? (
                     <Text style={{ fontSize: compact ? 13 : 15, fontWeight: "500", color: theme.colors.foregroundMuted }}>
                       toks
@@ -1867,11 +1895,14 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
               <Text style={{ fontSize: ty.sub, color: theme.colors.foregroundMuted }}>
                 {heroMetric === "tokens" ? t.kpiEstimatedCost : t.kpiTotalTokens}
               </Text>
-              <Text style={[{ fontSize: ty.kpi + 1, fontWeight: "700", color: theme.colors.foreground }, TABULAR_NUMS]}>
-                {heroMetric === "tokens"
-                  ? formatMoney(summary.estimatedCostUsd, prefs.currency)
-                  : formatCompactTokens(summary.totalTokens)}
-              </Text>
+              <OdometerText
+                value={
+                  heroMetric === "tokens"
+                    ? formatMoney(summary.estimatedCostUsd, prefs.currency)
+                    : formatCompactTokens(summary.totalTokens)
+                }
+                style={{ fontSize: ty.kpi + 1, fontWeight: "700", color: theme.colors.foreground }}
+              />
               <Text numberOfLines={1} style={[{ fontSize: ty.sub, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
                 {t.kpiCacheReadSub(formatCompactTokens(summary.totalCacheReadTokens))}
               </Text>
@@ -1890,9 +1921,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
               }}
             >
               <Text style={{ fontSize: ty.sub, color: theme.colors.foregroundMuted }}>{t.kpiCacheHit}</Text>
-              <Text style={[{ fontSize: ty.kpi + 1, fontWeight: "700", color: hitTone.fg }, TABULAR_NUMS]}>
-                {formatPct(summary.avgCacheHitRatePct)}
-              </Text>
+              <OdometerText
+                value={formatPct(summary.avgCacheHitRatePct)}
+                style={{ fontSize: ty.kpi + 1, fontWeight: "700", color: hitTone.fg }}
+              />
               <View
                 style={{
                   height: 4,
@@ -1927,9 +1959,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
             >
               <Text style={{ fontSize: ty.sub, color: theme.colors.foregroundMuted }}>{t.overviewAvgDecode}</Text>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 4 }}>
-                <Text style={[{ fontSize: ty.kpi + 1, fontWeight: "700", color: theme.colors.foreground }, TABULAR_NUMS]}>
-                  {formatSpeed(summary.avgDecodeTokPerSec)}
-                </Text>
+                <OdometerText
+                  value={formatSpeed(summary.avgDecodeTokPerSec)}
+                  style={{ fontSize: ty.kpi + 1, fontWeight: "700", color: theme.colors.foreground }}
+                />
                 {summary.avgDecodeTokPerSec !== null ? (
                   <Text style={{ fontSize: ty.sub, color: theme.colors.foregroundMuted }}>tok/s</Text>
                 ) : null}
@@ -1957,9 +1990,10 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
             >
               <Text style={{ fontSize: ty.sub, color: theme.colors.foregroundMuted }}>{t.overviewStreak}</Text>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 4 }}>
-                <Text style={[{ fontSize: ty.kpi + 1, fontWeight: "700", color: theme.colors.foreground }, TABULAR_NUMS]}>
-                  {summary.streakDays}
-                </Text>
+                <OdometerText
+                  value={String(summary.streakDays)}
+                  style={{ fontSize: ty.kpi + 1, fontWeight: "700", color: theme.colors.foreground }}
+                />
                 <Text style={{ fontSize: ty.sub, color: theme.colors.foregroundMuted }}>{t.dayUnit}</Text>
               </View>
               <Text numberOfLines={1} style={[{ fontSize: ty.sub, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
@@ -2028,9 +2062,11 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
             {/* Full-width tri-color overview bar */}
             <View style={{ paddingHorizontal: 16, paddingBottom: 11 }}>
               <SegmentedBar
-                height={5.5}
+                height={6}
                 trackColor={theme.colors.surface2}
                 segments={providerBarSegments}
+                activeKey={hoveredProviderKey}
+                onHoverKey={setHoveredProviderKey}
               />
             </View>
 
@@ -2038,6 +2074,7 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
               <View style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
                 {data.providerTotals.map((pt) => {
                   const selected = providerFilter === pt.provider;
+                  const barHighlighted = hoveredProviderKey === pt.provider;
                   const tone = providerAccent(pt.provider);
                   const sharePct =
                     allProvidersTokenTotal > 0
@@ -2049,12 +2086,20 @@ export function GlobalDashboardScreen({ theme, layout, params }: PluginScreenPro
                       key={pt.provider}
                       accessibilityRole="button"
                       onPress={() => setProviderFilter(selected ? "all" : pt.provider)}
+                      onPointerEnter={() => setHoveredProviderKey(pt.provider)}
+                      onPointerLeave={() =>
+                        setHoveredProviderKey((cur) => (cur === pt.provider ? null : cur))
+                      }
                       style={({ pressed }) => ({
                         paddingVertical: 10,
-                        paddingHorizontal: selected ? 10 : 0,
-                        marginHorizontal: selected ? -10 : 0,
-                        borderRadius: selected ? 10 : 0,
-                        backgroundColor: selected ? tone.soft : "transparent",
+                        paddingHorizontal: selected || barHighlighted ? 10 : 0,
+                        marginHorizontal: selected || barHighlighted ? -10 : 0,
+                        borderRadius: selected || barHighlighted ? 10 : 0,
+                        backgroundColor: selected
+                          ? tone.soft
+                          : barHighlighted
+                            ? theme.colors.surface2
+                            : "transparent",
                         borderTopWidth: 1,
                         borderTopColor: theme.colors.border,
                         gap: 6,

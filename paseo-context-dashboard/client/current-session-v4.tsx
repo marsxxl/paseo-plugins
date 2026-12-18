@@ -1,12 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   compactAgentRpc,
   getContextItemPreviewRpc,
-  isAntigravityProvider,
   type CategoryKey,
   type ContextCompactionDetail,
   type ContextInspectorItem,
@@ -32,16 +31,15 @@ import {
   TABULAR_NUMS,
   TactileButton,
   TintedPill,
+  useCenterToast,
   VIAL_PALETTES,
 } from "./design.js";
 import {
   formatCompactTokens,
-  formatCountdown,
   formatDurationMs,
   formatMoney,
   formatPct,
   formatSpeed,
-  resolveQuotaPrimaryDisplay,
 } from "./format.js";
 import { CATEGORY_COLORS, getStrings } from "./i18n.js";
 import { normalizeScaleCapacity, OpticalVial } from "./optical-vial.js";
@@ -95,7 +93,7 @@ export function CurrentSessionV4({
   theme: PluginTheme;
   compact: boolean;
 }) {
-  const { data, loading, refresh } = useAgentTelemetry(agentId, { allowInitialQuotaFetch: true });
+  const { data, loading, refresh } = useAgentTelemetry(agentId);
   const {
     data: inspector,
     loading: inspectorLoading,
@@ -105,7 +103,7 @@ export function CurrentSessionV4({
   const { values: prefs } = useDashboardPreferences();
   const compactRpc = useRpc(compactAgentRpc);
   const previewRpc = useRpc(getContextItemPreviewRpc);
-  const toast = useToast();
+  const toast = useCenterToast(theme);
 
   const [compacting, setCompacting] = useState(false);
   const [compMode, setCompMode] = useState<CompositionMode>("list");
@@ -139,6 +137,8 @@ export function CurrentSessionV4({
     previewOpenRef.current = false;
     setPreviewItemId(null);
     setPreview(null);
+    setSelectedCompaction(null);
+    setExpandedGroups({});
   }, [agentId]);
 
   const t = getStrings(prefs.language);
@@ -173,7 +173,6 @@ export function CurrentSessionV4({
   const ctx = data?.context;
   const tok = data?.tokens;
   const sp = data?.speed;
-  const quota = data?.quota;
   const heroSpeed = sp?.liveTokPerSec ?? sp?.lastTurnTokPerSec ?? sp?.avgTokPerSec ?? null;
   const categories = ctx?.categories ?? [];
   const trend = inspector?.trend && inspector.trend.length > 0 ? inspector.trend : (ctx?.trend ?? []);
@@ -209,9 +208,6 @@ export function CurrentSessionV4({
           ? t.cacheHitGood
           : t.cacheHitLow;
 
-  const quotaDisplay = resolveQuotaPrimaryDisplay(quota, prefs.language);
-  const quotaReset = formatCountdown(quotaDisplay.primaryResetsAt);
-  const isAntigravity = isAntigravityProvider(data?.provider);
   const runway = ctx?.estimatedTurnsRemaining ?? null;
   const compCount = inspector?.compactions.length ?? ctx?.compactionCount ?? compactionIndices.length;
   const lastDropPct =
@@ -563,7 +559,7 @@ export function CurrentSessionV4({
         </View>
       </View>
 
-      {/* 2. 4-Column Hairline Overview Strip */}
+      {/* 2. 3-Column Hairline Overview Strip */}
       <View
         style={[
           getOpticalCardStyle(theme, { radius: 14 }),
@@ -641,64 +637,6 @@ export function CurrentSessionV4({
               }}
             />
           </View>
-        </View>
-
-        <View
-          style={{
-            flex: 1,
-            paddingHorizontal: 15,
-            paddingVertical: compact ? 6 : 0,
-            borderRightWidth: compact ? 0 : 1,
-            borderBottomWidth: compact ? 1 : 0,
-            borderColor: theme.colors.border,
-            gap: 3.5,
-          }}
-        >
-          <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 6 }}>
-            <Text style={{ fontSize: ty.sub, color: theme.colors.foregroundMuted }}>{t.quotaTitle}</Text>
-            {quotaDisplay.headerTag ? (
-              <Text numberOfLines={1} style={{ fontSize: ty.micro + 0.5, color: theme.colors.foregroundMuted }}>
-                {quotaDisplay.headerTag}
-              </Text>
-            ) : null}
-          </View>
-          <Text
-            style={[
-              {
-                fontSize: ty.kpi + 1,
-                fontWeight: "700",
-                color: quota?.available ? theme.colors.foreground : theme.colors.foregroundMuted,
-              },
-              TABULAR_NUMS,
-            ]}
-          >
-            {quota?.available
-              ? quotaDisplay.primaryPct !== null
-                ? formatPct(quotaDisplay.primaryPct, 0)
-                : (quotaDisplay.balanceSummary ?? "--")
-              : "--"}
-          </Text>
-          <Text numberOfLines={1} style={[{ fontSize: ty.sub, color: theme.colors.foregroundMuted }, TABULAR_NUMS]}>
-            {quota?.available
-              ? (() => {
-                  const subParts: string[] = [];
-                  if (quotaDisplay.primaryPct !== null && quotaDisplay.secondaryPct !== null) {
-                    const secLbl = quotaDisplay.secondaryWindowLabel ?? (isEn ? "wk" : "周");
-                    subParts.push(`${secLbl} ${Math.round(quotaDisplay.secondaryPct)}%`);
-                  } else if (quotaDisplay.primaryPct === null && quotaDisplay.balanceSubtitle) {
-                    subParts.push(quotaDisplay.balanceSubtitle);
-                  } else if (quota.planLabel) {
-                    subParts.push(quota.planLabel);
-                  }
-                  if (quotaReset) {
-                    subParts.push(quotaReset);
-                  }
-                  return subParts.length > 0 ? subParts.join(" · ") : (quota.providerLabel || "--");
-                })()
-              : isAntigravity
-                ? t.quotaAgyPendingHost
-                : quota?.providerLabel ?? "--"}
-          </Text>
         </View>
 
         <View

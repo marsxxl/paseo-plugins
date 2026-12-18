@@ -1,6 +1,6 @@
 import type { WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Modal,
   Platform,
@@ -33,6 +33,7 @@ export interface CindyWorkspaceActionTarget {
   readonly indicator: string;
   readonly pinned: boolean;
   readonly isArchived: boolean;
+  readonly isEmptyWorkspace?: boolean;
   readonly modelLabel: string | null;
   readonly allowArchive?: boolean;
   readonly allowRestore?: boolean;
@@ -79,13 +80,26 @@ export function CindyWorkspaceActionsModal({
   const [mode, setMode] = useState<CindyWorkspaceMenuMode>(initialMode);
   const [draftTitle, setDraftTitle] = useState("");
   const [busy, setBusy] = useState(false);
+  const [holdingDelete, setHoldingDelete] = useState(false);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelHoldDelete = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setHoldingDelete(false);
+  }, []);
 
   useEffect(() => {
     if (!target) return;
+    cancelHoldDelete();
     setMode(initialMode);
     setDraftTitle(target.title);
     setBusy(false);
-  }, [target, initialMode]);
+  }, [target, initialMode, cancelHoldDelete]);
+
+  useEffect(() => cancelHoldDelete, [cancelHoldDelete]);
 
   if (!target) return null;
 
@@ -97,11 +111,13 @@ export function CindyWorkspaceActionsModal({
     .filter(Boolean)
     .join(" · ");
 
-  const deleteDesc = target.isArchived
-    ? strings.confirmDeleteArchivedDesc
-    : target.kind === "worktree"
-      ? strings.confirmDeleteWorktreeDesc
-      : strings.confirmDeleteLocalDesc;
+  const deleteDesc = target.isEmptyWorkspace
+    ? strings.confirmDeleteEmptyWorkspaceDesc
+    : target.isArchived
+      ? strings.confirmDeleteArchivedDesc
+      : target.kind === "worktree"
+        ? strings.confirmDeleteWorktreeDesc
+        : strings.confirmDeleteLocalDesc;
 
   const submitRename = async (resetToDefault: boolean) => {
     if (busy) return;
@@ -129,6 +145,7 @@ export function CindyWorkspaceActionsModal({
 
   const confirmDelete = async () => {
     if (busy) return;
+    cancelHoldDelete();
     setBusy(true);
     try {
       const ok = await callbacks.onDelete(target);
@@ -137,6 +154,20 @@ export function CindyWorkspaceActionsModal({
       setBusy(false);
     }
   };
+
+  const beginHoldDelete = () => {
+    if (busy || holdTimerRef.current !== null) return;
+    setHoldingDelete(true);
+    holdTimerRef.current = setTimeout(() => {
+      holdTimerRef.current = null;
+      setHoldingDelete(false);
+      void confirmDelete();
+    }, 680);
+  };
+
+  const holdLabel = /[\u4e00-\u9fff]/.test(strings.confirmDeleteBtn)
+    ? `按住${strings.confirmDeleteBtn}`
+    : `Hold to ${strings.confirmDeleteBtn}`;
 
   const dangerHoverBg = tokens.dark ? "rgba(217, 31, 55, 0.18)" : "rgba(217, 31, 55, 0.08)";
 
@@ -411,7 +442,7 @@ export function CindyWorkspaceActionsModal({
                 </Pressable>
               </View>
             </View>
-          ) : (
+          ) : target.allowDelete !== false ? (
             <View style={styles.formBody}>
               <Text style={[styles.headerTitle, { color: tokens.textEmphasis }]}>
                 {strings.confirmDeleteTitle}
@@ -438,23 +469,52 @@ export function CindyWorkspaceActionsModal({
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityLabel={holdLabel}
                   disabled={busy}
-                  onPress={() => void confirmDelete()}
+                  onPressIn={beginHoldDelete}
+                  onPressOut={cancelHoldDelete}
                   style={[
                     styles.btnSolid,
+                    styles.holdDeleteBtn,
                     {
                       backgroundColor: CINDY_COLORS.statusError,
                       opacity: busy ? 0.75 : 1,
+                      transform: [{ scale: holdingDelete ? 0.972 : 1 }],
                     },
                   ]}
+                  {...(Platform.OS === "web"
+                    ? ({
+                        dataSet: {
+                          cindyHoldBtn: "1",
+                          ...(holdingDelete ? { cindyHolding: "1" } : {}),
+                        },
+                      } as Pick<ViewProps, never>)
+                    : {})}
                 >
-                  <Text style={[styles.btnText, { color: "#FFFFFF" }]}>
-                    {busy ? strings.confirmDeletingBtn : strings.confirmDeleteBtn}
+                  {Platform.OS === "web" ? (
+                    <View
+                      pointerEvents="none"
+                      style={[
+                        styles.holdFillOverlay,
+                        {
+                          transform: [{ scaleX: holdingDelete ? 1 : 0 }],
+                        },
+                        ({
+                          transformOrigin: "left center",
+                          transition: holdingDelete
+                            ? "transform 680ms linear"
+                            : "transform 180ms ease-out",
+                        } as unknown as Record<string, unknown>),
+                      ]}
+                    />
+                  ) : null}
+                  <Text style={[styles.btnText, { color: "#FFFFFF", zIndex: 1 }]}>
+                    {busy ? strings.confirmDeletingBtn : holdLabel}
                   </Text>
                 </Pressable>
               </View>
             </View>
-          )}
+          ) : null}
         </Pressable>
       </Pressable>
     </Modal>
@@ -540,6 +600,18 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingHorizontal: 13,
     paddingVertical: 7,
+  },
+  holdDeleteBtn: {
+    position: "relative",
+    overflow: "hidden",
+  },
+  holdFillOverlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: "rgba(255, 255, 255, 0.24)",
   },
   btnText: {
     fontSize: 12.5,

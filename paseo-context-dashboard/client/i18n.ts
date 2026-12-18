@@ -49,29 +49,7 @@ export interface Strings {
   sessionAvgSpeed: string;
   ttft: string;
   lastTurnDuration: string;
-  quotaTitle: string;
-  quotaUnavailable: string;
-  quotaAgyHostCacheEmpty: string;
-  quotaAgyPendingHost: string;
-  quotaAgyScopeNote: string;
-  quotaObservedAt: (ts: string) => string;
-  quotaStaleCached: string;
-  quotaStaleRetryIn: (dur: string) => string;
-  quotaActivePoolBadge: string;
-  quotaOtherPoolsLabel: string;
-  quotaWindow5h: string;
-  quotaWindowWeekly: string;
-  quotaWindowDisabled: string;
-  remaining: string;
-  usedLabel: string;
-  resetsIn: (dur: string) => string;
-  quotaRunsOutIn: (dur: string) => string;
-  quotaShortfall: (pct: string) => string;
-  quotaBalancesTitle: string;
-  quotaDetailsTitle: string;
-  quotaLimitLabel: string;
   refresh: string;
-  refreshing: string;
   sessionOverview: string;
   estimatedCost: string;
   cacheSaved: string;
@@ -220,7 +198,6 @@ export interface Strings {
   collapseMinor: string;
   pillTabSpeed: string;
   pillTabToken: string;
-  pillTabQuota: string;
   pillTabContext: string;
   // Optical Vial
   vialTitleSuffix: string;
@@ -240,7 +217,6 @@ export interface Strings {
   contextOccupancy: string;
   contextPillShort: (pct: number) => string;
   pillFormatLabel: string;
-  quotaScopeNote: string;
   shareReceipt: string;
 }
 
@@ -294,29 +270,7 @@ const ZH_CN: Strings = {
   sessionAvgSpeed: "会话均值",
   ttft: "首字延迟 (TTFT)",
   lastTurnDuration: "最近轮耗时",
-  quotaTitle: "额度窗口",
-  quotaUnavailable: "当前渠道暂无可用配额数据",
-  quotaAgyHostCacheEmpty: "暂未读到 Paseo 宿主缓存的 Antigravity 额度。点击下方「刷新」即可触发 Paseo 原生手动刷新。",
-  quotaAgyPendingHost: "Antigravity · 点击刷新",
-  quotaAgyScopeNote: "默认只读同步 Paseo 宿主缓存（零后台探测）；点击下方「刷新」将触发 Paseo 原生手动刷新。",
-  quotaObservedAt: (ts) => `同步 ${ts}`,
-  quotaStaleCached: "上游暂时限流，当前保留最近一次有效额度缓存",
-  quotaStaleRetryIn: (d) => `上游暂时限流，已保留上次缓存（预计 ${d} 后自动恢复刷新）`,
-  quotaActivePoolBadge: "当前",
-  quotaOtherPoolsLabel: "其他模型池",
-  quotaWindow5h: "5h 窗口",
-  quotaWindowWeekly: "周额度",
-  quotaWindowDisabled: "已禁用",
-  remaining: "剩余",
-  usedLabel: "已用",
-  resetsIn: (d) => `${d} 后重置`,
-  quotaRunsOutIn: (d) => `预计 ${d} 后耗尽`,
-  quotaShortfall: (pct) => `缺口约 ${pct}`,
-  quotaBalancesTitle: "账户余额",
-  quotaDetailsTitle: "配额详情",
-  quotaLimitLabel: "上限",
   refresh: "刷新",
-  refreshing: "刷新中…",
   sessionOverview: "当前会话",
   estimatedCost: "估算费用",
   cacheSaved: "缓存已省",
@@ -475,7 +429,6 @@ const ZH_CN: Strings = {
   collapseMinor: "收起次要项",
   pillTabSpeed: "速度",
   pillTabToken: "Token",
-  pillTabQuota: "额度",
   pillTabContext: "上下文",
   vialTitleSuffix: "光学浅水瓶",
   vialLimitLabel: (cap) => `${cap} 上限`,
@@ -493,7 +446,6 @@ const ZH_CN: Strings = {
   contextOccupancy: "上下文占用",
   contextPillShort: (pct) => `上下文 ${pct}%`,
   pillFormatLabel: "胶囊格式",
-  quotaScopeNote: "默认同步 Paseo 宿主配额缓存（零后台探测）；点击下方「刷新」将触发 Paseo 原生即时刷新。",
   shareReceipt: "分享账单",
 };
 
@@ -539,28 +491,7 @@ const ZH_TW: Strings = {
   sessionAvgSpeed: "會話均值",
   ttft: "首字延遲 (TTFT)",
   lastTurnDuration: "最近輪耗時",
-  quotaTitle: "額度視窗",
-  quotaUnavailable: "目前渠道暫無可用配額資料",
-  quotaAgyHostCacheEmpty: "暫未讀到 Paseo 宿主快取的 Antigravity 額度。點擊下方「重新整理」即可觸發 Paseo 原生手動重新整理。",
-  quotaAgyPendingHost: "Antigravity · 點擊重新整理",
-  quotaAgyScopeNote: "預設唯讀同步 Paseo 宿主快取（零背景探測）；點擊下方「重新整理」將觸發 Paseo 原生手動重新整理。",
-  quotaObservedAt: (ts) => `同步 ${ts}`,
-  quotaStaleCached: "上游暫時限流，目前保留最近一次有效額度快取",
-  quotaStaleRetryIn: (d) => `上游暫時限流，已保留上次快取（預計 ${d} 後自動恢復重新整理）`,
-  quotaActivePoolBadge: "目前",
-  quotaOtherPoolsLabel: "其他模型池",
-  quotaWindow5h: "5h 視窗",
-  quotaWindowWeekly: "週額度",
-  quotaWindowDisabled: "已停用",
-  remaining: "剩餘",
-  resetsIn: (d) => `${d} 後重置`,
-  quotaRunsOutIn: (d) => `預計 ${d} 後耗盡`,
-  quotaShortfall: (pct) => `缺口約 ${pct}`,
-  quotaBalancesTitle: "帳戶餘額",
-  quotaDetailsTitle: "配額詳情",
-  quotaLimitLabel: "上限",
   refresh: "重新整理",
-  refreshing: "整理中…",
   sessionOverview: "目前會話",
   cacheSaved: "快取已省",
   liveStreaming: "即時輸出",
@@ -676,7 +607,6 @@ const ZH_TW: Strings = {
   collapseMinor: "收起次要項",
   pillTabSpeed: "速度",
   pillTabToken: "Token",
-  pillTabQuota: "額度",
   pillTabContext: "上下文",
   vialTitleSuffix: "光學淺水瓶",
   vialLimitLabel: (cap) => `${cap} 上限`,
@@ -694,7 +624,6 @@ const ZH_TW: Strings = {
   contextOccupancy: "上下文佔用",
   contextPillShort: (pct) => `上下文 ${pct}%`,
   pillFormatLabel: "膠囊格式",
-  quotaScopeNote: "預設同步 Paseo 宿主配額快取（零背景探測）；點擊下方「重新整理」將觸發 Paseo 原生即時重新整理。",
   shareReceipt: "分享帳單",
 };
 
@@ -746,29 +675,7 @@ const EN: Strings = {
   sessionAvgSpeed: "Session avg",
   ttft: "Time to first token",
   lastTurnDuration: "Last turn duration",
-  quotaTitle: "Quota windows",
-  quotaUnavailable: "No quota data for this provider",
-  quotaAgyHostCacheEmpty: "No cached Antigravity quota on host yet. Click Refresh below to trigger Paseo's native manual refresh.",
-  quotaAgyPendingHost: "Antigravity · Click Refresh",
-  quotaAgyScopeNote: "Mirrors Paseo host cache by default (zero background probing). Click Refresh below to trigger Paseo's native manual refresh.",
-  quotaObservedAt: (ts) => `Synced ${ts}`,
-  quotaStaleCached: "Provider briefly rate-limited — showing last retained reading",
-  quotaStaleRetryIn: (d) => `Rate-limited — showing cached reading (retry in ${d})`,
-  quotaActivePoolBadge: "Active",
-  quotaOtherPoolsLabel: "Other pools",
-  quotaWindow5h: "5h window",
-  quotaWindowWeekly: "Weekly",
-  quotaWindowDisabled: "Disabled",
-  remaining: "left",
-  usedLabel: "used",
-  resetsIn: (d) => `resets in ${d}`,
-  quotaRunsOutIn: (d) => `runs out in ${d}`,
-  quotaShortfall: (pct) => `shortfall ${pct}`,
-  quotaBalancesTitle: "Balances",
-  quotaDetailsTitle: "Details",
-  quotaLimitLabel: "limit",
   refresh: "Refresh",
-  refreshing: "Refreshing…",
   sessionOverview: "Current session",
   estimatedCost: "Est. cost",
   cacheSaved: "Cache saved",
@@ -927,7 +834,6 @@ const EN: Strings = {
   collapseMinor: "Hide minor",
   pillTabSpeed: "Speed",
   pillTabToken: "Tokens",
-  pillTabQuota: "Quota",
   pillTabContext: "Context",
   vialTitleSuffix: "Optical Vial",
   vialLimitLabel: (cap) => `${cap} cap`,
@@ -945,7 +851,6 @@ const EN: Strings = {
   contextOccupancy: "Context used",
   contextPillShort: (pct) => `Context ${pct}%`,
   pillFormatLabel: "Pill label",
-  quotaScopeNote: "Mirrors Paseo host usage cache by default (zero background probing); click Refresh below to trigger Paseo's native live refresh.",
   shareReceipt: "Share Card",
 };
 

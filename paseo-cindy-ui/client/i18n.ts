@@ -59,6 +59,7 @@ export interface CindyStrings {
   confirmDeleteWorktreeDesc: string;
   confirmDeleteLocalDesc: string;
   confirmDeleteArchivedDesc: string;
+  confirmDeleteEmptyWorkspaceDesc: string;
   confirmDeleteBtn: string;
   confirmDeletingBtn: string;
   toastPinned: string;
@@ -86,6 +87,7 @@ export interface CindyStrings {
   // Archived Section (lazy on-demand)
   sectionArchived: string;
   archivedBadge: string;
+  archivedEmptyWorkspaceTag: string;
   archivedRefresh: string;
   archivedLoading: string;
   archivedEmpty: string;
@@ -104,6 +106,8 @@ export interface CindyStrings {
   groupFavoritesHint: string;
   groupCurrentEngine: string;
   groupOtherEngines: string;
+  groupMoreModels: string;
+  groupOlderModels: string;
   flyoutEffortLabel: string;
   flyoutEffortUnsupported: string;
   flyoutFaster: string;
@@ -190,6 +194,16 @@ export interface CindyStrings {
   settingsSectionGeneral: string;
   settingsLanguage: string;
   settingsLanguageAuto: string;
+  settingsPurgeDeletedLabel: string;
+  settingsPurgeDeletedHint: (count: number) => string;
+  settingsPurgeDeletedEmptyHint: string;
+  settingsPurgeDeletedActionLabel: (count: number) => string;
+  settingsPurgeDeletedEmptyActionLabel: string;
+  settingsPurgeDeletedBusyLabel: string;
+  toastPurgeRunningBlocked: string;
+  toastPurgeSuccess: (count: number) => string;
+  toastPurgeNothing: string;
+  toastPurgeFailed: (reason: string) => string;
   settingsResetAll: string;
   settingsResetAllHint: string;
   settingsResetActionLabel: string;
@@ -258,6 +272,8 @@ const ZH: CindyStrings = {
     "将彻底清除此工作区下所有对话记录（不可恢复），不会删除本地项目文件夹。",
   confirmDeleteArchivedDesc:
     "将从 Paseo 历史记录中永久删除此已归档会话（不可恢复），不会删除本地项目文件夹。",
+  confirmDeleteEmptyWorkspaceDesc:
+    "将永久移除此已归档的空工作区残留记录（内部无对话内容），不会删除本地项目文件夹。",
   confirmDeleteBtn: "确认删除",
   confirmDeletingBtn: "删除中…",
   toastPinned: "已置顶到顶部",
@@ -286,6 +302,7 @@ const ZH: CindyStrings = {
 
   sectionArchived: "已归档",
   archivedBadge: "已归档",
+  archivedEmptyWorkspaceTag: "空工作区",
   archivedRefresh: "刷新已归档列表",
   archivedLoading: "加载已归档对话…",
   archivedEmpty: "暂无已归档对话",
@@ -303,6 +320,8 @@ const ZH: CindyStrings = {
   groupFavoritesHint: "独立参数副本",
   groupCurrentEngine: "当前引擎可用",
   groupOtherEngines: "其他引擎（原生切换）",
+  groupMoreModels: "更多模型",
+  groupOlderModels: "旧版模型",
   flyoutEffortLabel: "推理强度",
   flyoutEffortUnsupported: "该模型不支持调节推理强度",
   flyoutFaster: "更快",
@@ -393,6 +412,18 @@ const ZH: CindyStrings = {
   settingsSectionGeneral: "通用与重置",
   settingsLanguage: "界面语言",
   settingsLanguageAuto: "跟随 Paseo",
+  settingsPurgeDeletedLabel: "物理清理已归档空工作区残留",
+  settingsPurgeDeletedHint: (count) =>
+    `当前检测到 ${count} 条无对话内容的已归档空工作区壳子；已删除项会在下次退出/重启 Paseo 时自动物理清零，也可在无运行中对话时点击此按钮立刻全部物理清除（将短暂重启本地服务，终端不受影响，绝不碰本地文件夹）。`,
+  settingsPurgeDeletedEmptyHint:
+    "当前没有残留的无对话空工作区壳子；今后永久删除对话时会自动隐藏空壳，并在退出/重启 Paseo 时自动物理清零。",
+  settingsPurgeDeletedActionLabel: (count) => `立即清理 (${count})`,
+  settingsPurgeDeletedEmptyActionLabel: "无残留",
+  settingsPurgeDeletedBusyLabel: "清理中…",
+  toastPurgeRunningBlocked: "当前仍有正在运行的对话，请等待全部结束后再执行物理清理",
+  toastPurgeSuccess: (count) => `已彻底清理 ${count} 条已删除工作区记录，正在重载本地服务…`,
+  toastPurgeNothing: "没有可清理的已删除工作区残留",
+  toastPurgeFailed: (reason) => (reason ? `物理清理失败：${reason}` : "物理清理失败"),
   settingsResetAll: "恢复全部默认设置",
   settingsResetAllHint: "清空收藏/最近记录并恢复默认开关。",
   settingsResetActionLabel: "恢复默认",
@@ -460,6 +491,8 @@ const EN: CindyStrings = {
     "Permanently deletes all sessions in this workspace from Paseo history. Your local directory is untouched.",
   confirmDeleteArchivedDesc:
     "Permanently deletes this archived session from Paseo history. Your local directory is untouched.",
+  confirmDeleteEmptyWorkspaceDesc:
+    "Permanently removes this empty archived workspace shell (no conversations inside). Your local directory is untouched.",
   confirmDeleteBtn: "Delete",
   confirmDeletingBtn: "Deleting…",
   toastPinned: "Pinned to top",
@@ -490,6 +523,7 @@ const EN: CindyStrings = {
 
   sectionArchived: "Archived",
   archivedBadge: "Archived",
+  archivedEmptyWorkspaceTag: "Empty workspace",
   archivedRefresh: "Refresh archived conversations",
   archivedLoading: "Loading archived conversations…",
   archivedEmpty: "No archived conversations",
@@ -507,6 +541,8 @@ const EN: CindyStrings = {
   groupFavoritesHint: "Saved presets",
   groupCurrentEngine: "Current Engine",
   groupOtherEngines: "Other Engines (Native Switch)",
+  groupMoreModels: "More models",
+  groupOlderModels: "Older models",
   flyoutEffortLabel: "Reasoning Effort",
   flyoutEffortUnsupported: "This model has no adjustable effort levels",
   flyoutFaster: "Faster",
@@ -599,6 +635,20 @@ const EN: CindyStrings = {
   settingsSectionGeneral: "General",
   settingsLanguage: "Language",
   settingsLanguageAuto: "Follow Paseo",
+  settingsPurgeDeletedLabel: "Purge empty archived workspace shells",
+  settingsPurgeDeletedHint: (count) =>
+    `${count} empty archived workspace shell(s) on disk (no conversations inside). Deleted shells auto-purge on next Paseo quit/restart, or click to physically remove all of them now when no conversations are running (briefly restarts local daemon; terminals & local files are untouched).`,
+  settingsPurgeDeletedEmptyHint:
+    "No empty archived workspace shells on disk. Newly deleted conversations are auto-hidden in Command Center and physically purged on next Paseo quit/restart.",
+  settingsPurgeDeletedActionLabel: (count) => `Purge now (${count})`,
+  settingsPurgeDeletedEmptyActionLabel: "Clean",
+  settingsPurgeDeletedBusyLabel: "Purging…",
+  toastPurgeRunningBlocked:
+    "Active conversations are running. Wait until all turns finish before purging.",
+  toastPurgeSuccess: (count) =>
+    `Physically purged ${count} deleted workspace shell(s); reloading local daemon…`,
+  toastPurgeNothing: "No deleted workspace shells to purge",
+  toastPurgeFailed: (reason) => (reason ? `Purge failed: ${reason}` : "Purge failed"),
   settingsResetAll: "Reset all Cindy UI settings",
   settingsResetAllHint: "Clears favorites, recents, and restores defaults.",
   settingsResetActionLabel: "Reset defaults",

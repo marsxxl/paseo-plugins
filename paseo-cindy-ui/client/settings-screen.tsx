@@ -1,6 +1,7 @@
 import {
   type PluginSidebarViewController,
   type PluginSurfaceProps,
+  useRpc,
   useSettings,
 } from "@getpaseo/plugin/client";
 import {
@@ -13,9 +14,11 @@ import {
   SettingsSwitch,
   Shortcut,
   useToast,
+  type ToastApi,
 } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
+import { purgeDeletedWorkspacesRpc } from "../shared/contracts";
 import {
   type CindyUiSettings,
   DEFAULT_CINDY_UI_SETTINGS,
@@ -27,6 +30,7 @@ import { getStrings, resolveLocale } from "./i18n";
 import { deriveCindySurfaceTokens } from "./palette";
 import type { CindyRuntimeStore } from "./runtime-store";
 import { useQueuedSettingsPatch } from "./use-queued-settings";
+import { showCindyCenterWebToast } from "./web";
 
 export function createCindySettingsScreen(options: {
   store: CindyRuntimeStore;
@@ -37,10 +41,46 @@ export function createCindySettingsScreen(options: {
 }) {
   const { store, hostLocale, sidebarView, sidebarViewId, toggleSidebarActionId } = options;
 
-  return function CindySettingsScreen({ theme, layout }: PluginSurfaceProps) {
+  return function CindySettingsScreen({ host, theme, layout }: PluginSurfaceProps) {
     const settingsState = useSettings(cindyUiSettings);
-    const toast = useToast();
+    const nativeToast = useToast();
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+    const toast = useMemo<ToastApi>(
+      () => ({
+        show(message, options) {
+          if (
+            showCindyCenterWebToast(message, {
+              variant: options?.variant ?? "info",
+              durationMs: options?.durationMs,
+              theme: themeRef.current,
+            })
+          ) {
+            return;
+          }
+          nativeToast.show(message, options);
+        },
+        error(message) {
+          if (showCindyCenterWebToast(message, { variant: "error", theme: themeRef.current })) {
+            return;
+          }
+          nativeToast.error(message);
+        },
+      }),
+      [nativeToast],
+    );
     const [sidebarBusy, setSidebarBusy] = useState(false);
+    const [purgeBusy, setPurgeBusy] = useState(false);
+    const purgeDeletedWorkspaces = useRpc(purgeDeletedWorkspacesRpc);
+    const purgeableDeletedCount = useSyncExternalStore(
+      store.subscribeDeletedWorkspaces,
+      store.getPurgeableDeletedCount,
+      store.getPurgeableDeletedCount,
+    );
+
+    useEffect(() => {
+      void store.refreshDeletedWorkspaces();
+    }, [store]);
 
     const subscribeSidebarView = useCallback(
       (onStoreChange: () => void) => {
@@ -122,6 +162,37 @@ export function createCindySettingsScreen(options: {
         toast.show(strings.settingsResetDone, { variant: "success" });
       }
     };
+
+    const handlePurgeDeleted = useCallback(async () => {
+      if (purgeBusy || purgeableDeletedCount === 0) return;
+      setPurgeBusy(true);
+      try {
+        const res = await purgeDeletedWorkspaces({ hostId: host.id });
+        if (!res.ok) {
+          if (res.errorCode === "running_agents") {
+            toast.show(strings.toastPurgeRunningBlocked, { variant: "warning" });
+          } else {
+            toast.error(strings.toastPurgeFailed(res.error ?? ""));
+          }
+          return;
+        }
+        if (res.purgedWorkspaceCount === 0) {
+          await store.refreshDeletedWorkspaces();
+          toast.show(strings.toastPurgeNothing, { variant: "info" });
+          return;
+        }
+        store.clearPurgedWorkspaces();
+        toast.show(strings.toastPurgeSuccess(res.purgedWorkspaceCount), {
+          variant: "success",
+          durationMs: 3200,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        toast.error(strings.toastPurgeFailed(msg));
+      } finally {
+        setPurgeBusy(false);
+      }
+    }, [host.id, purgeBusy, purgeableDeletedCount, purgeDeletedWorkspaces, store, strings, toast]);
 
     return (
       <ScrollView
@@ -311,6 +382,24 @@ export function createCindySettingsScreen(options: {
                 { label: "English", value: "en" },
               ]}
               onValueChange={(v) => applyPatch({ language: v })}
+            />
+
+            <SettingsAction
+              label={strings.settingsPurgeDeletedLabel}
+              hint={
+                purgeableDeletedCount > 0
+                  ? strings.settingsPurgeDeletedHint(purgeableDeletedCount)
+                  : strings.settingsPurgeDeletedEmptyHint
+              }
+              actionLabel={
+                purgeBusy
+                  ? strings.settingsPurgeDeletedBusyLabel
+                  : purgeableDeletedCount > 0
+                    ? strings.settingsPurgeDeletedActionLabel(purgeableDeletedCount)
+                    : strings.settingsPurgeDeletedEmptyActionLabel
+              }
+              disabled={purgeBusy || purgeableDeletedCount === 0}
+              onPress={() => void handlePurgeDeleted()}
             />
 
             <SettingsAction

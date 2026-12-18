@@ -22,6 +22,7 @@ import {
   shareImageSettings,
 } from "../shared/contracts";
 import type { ShareModalStore } from "./share-store";
+import { showCenterWebToast } from "./web";
 
 const INPUT_DEBOUNCE_MS = 400;
 
@@ -67,11 +68,13 @@ export function createSettingsScreen(store: ShareModalStore) {
     useEffect(() => {
       if (settings.saveError && settings.saveError !== lastShownErrorRef.current) {
         lastShownErrorRef.current = settings.saveError;
-        toast.error(settings.saveError);
+        if (!showCenterWebToast(settings.saveError, { variant: "error", theme })) {
+          toast.error(settings.saveError);
+        }
       } else if (!settings.saveError) {
         lastShownErrorRef.current = null;
       }
-    }, [settings.saveError, toast]);
+    }, [settings.saveError, theme, toast]);
 
     // Unmount-safe RPC drain: once unmounted, React never re-renders to deliver a fresh
     // `settings.revision`, so read the latest server revision directly before writing.

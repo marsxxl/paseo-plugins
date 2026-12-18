@@ -1,9 +1,12 @@
-import type {
-  PluginClientContext,
-  PluginScreenProps,
+import {
+  useActionHandler,
+  useActionScope,
+  type PluginClientContext,
+  type PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import {
   AgentChat,
+  copyText,
   Icon,
   Loading,
   Markdown,
@@ -11,13 +14,17 @@ import {
   Shortcut,
   TextInput,
   useToast,
+  type ToastApi,
 } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, View, type StyleProp, type TextInput as RNTextInput, type TextStyle } from "react-native";
 import {
   ALL_LANES,
+  TASKS_NAV_ACTIONS,
+  TASKS_NAV_SCOPE,
   TASKS_SETTINGS_ID,
   formatElapsedDuration,
+  formatFullTimestamp,
   formatRelativeTime,
   formatTokensCompact,
   isAntigravityProvider,
@@ -31,10 +38,12 @@ import {
 } from "../shared/contracts";
 import type { BoardStrings } from "./i18n";
 import {
+  getOklchProviderPillColors,
   getOpticalCardStyle,
   getOpticalChipStyle,
   getOpticalKeycapStyle,
   getOpticalLaneStyle,
+  OdometerNumber,
   VendorMicroBadge,
   webStyle,
 } from "./optical-ui";
@@ -55,11 +64,15 @@ import {
 import {
   closeBoardContextMenu,
   copyTextSafe,
+  hasVisibleBoardOverlay,
   isBoardRootVisible,
   isWebDesktop,
   observeBoardVisibility,
   openBoardContextMenu,
   registerBoardKeyNav,
+  scrollBoardLaneIntoView,
+  setBoardEscapeGuard,
+  showBoardCenterToast,
   startHorizontalResizeDrag,
   type ContextMenuItem,
 } from "./web";
@@ -207,7 +220,100 @@ const ElapsedBadge = memo(function ElapsedBadge({
     return isRunning ? subscribeFastTick(sync) : subscribeSlowTick(sync);
   }, [compute, isRunning]);
 
-  return <Text style={style}>{text}</Text>;
+  const exactTimestamp = useMemo(
+    () => formatFullTimestamp(isRunning ? startedAt ?? lastActivityAt : lastActivityAt),
+    [isRunning, startedAt, lastActivityAt],
+  );
+
+  return (
+    <View
+      {...(Platform.OS === "web" && exactTimestamp
+        ? ({ title: exactTimestamp } as Record<string, unknown>)
+        : {})}
+    >
+      <Text style={style}>{text}</Text>
+    </View>
+  );
+});
+
+const FOLD_MAX_HEIGHT = 88;
+
+const FoldableMessage = memo(function FoldableMessage({
+  children,
+  resetKey,
+  fadeBg,
+  colors,
+  strings,
+}: {
+  children: ReactNode;
+  resetKey: string;
+  fadeBg: string;
+  colors: PluginScreenProps["theme"]["colors"];
+  strings: BoardStrings;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [measuredHeight, setMeasuredHeight] = useState(0);
+
+  useEffect(() => {
+    setExpanded(false);
+    setMeasuredHeight(0);
+  }, [resetKey]);
+
+  const overflows = measuredHeight > FOLD_MAX_HEIGHT + 8;
+
+  return (
+    <View style={{ gap: 4 }}>
+      <View
+        style={
+          !expanded && overflows
+            ? { maxHeight: FOLD_MAX_HEIGHT, overflow: "hidden", position: "relative" }
+            : undefined
+        }
+      >
+        <View
+          key={resetKey}
+          onLayout={(ev) => {
+            const h = ev.nativeEvent.layout.height;
+            if (h > 0 && Math.abs(h - measuredHeight) > 2) {
+              setMeasuredHeight(h);
+            }
+          }}
+        >
+          {children}
+        </View>
+        {!expanded && overflows ? (
+          <View
+            pointerEvents="none"
+            style={[
+              {
+                position: "absolute",
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 24,
+              },
+              Platform.OS === "web"
+                ? webStyle({
+                    backgroundImage: `linear-gradient(to bottom, transparent, ${fadeBg})`,
+                  })
+                : { backgroundColor: fadeBg, opacity: 0.72 },
+            ]}
+          />
+        ) : null}
+      </View>
+      {overflows ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setExpanded((v) => !v)}
+          style={{ alignSelf: "flex-start", paddingVertical: 2 }}
+        >
+          <Text style={{ fontSize: 11.5, fontWeight: "600", color: colors.accent }}>
+            {expanded ? strings.foldShowLess : strings.foldShowMore}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
 });
 
 function laneAccentColor(lane: TaskLane, colors: PluginScreenProps["theme"]["colors"]): string {
@@ -448,11 +554,13 @@ function KeycapBadge({
   label,
   tone,
   emphasized,
+  hit,
   colors,
 }: {
   label: string;
   tone: "primary" | "secondary" | "danger";
   emphasized?: boolean;
+  hit?: boolean;
   colors: PluginScreenProps["theme"]["colors"];
 }) {
   const borderColor =
@@ -471,20 +579,40 @@ function KeycapBadge({
           : colors.foreground;
   const backgroundColor =
     tone === "primary" ? colors.accent : colors.surface0;
+  const keycapWebProps =
+    Platform.OS === "web"
+      ? ({
+          dataSet: {
+            ptbKeycap: "1",
+            ...(hit ? { ptbKeycapHit: "1" } : {}),
+          },
+        } as Record<string, unknown>)
+      : {};
 
   return (
     <View
-      style={{
-        minWidth: 15,
-        height: 15,
-        paddingHorizontal: 3.5,
-        borderRadius: 4,
-        borderWidth: 1,
-        borderColor,
-        backgroundColor,
-        alignItems: "center",
-        justifyContent: "center",
-      }}
+      {...keycapWebProps}
+      style={[
+        {
+          minWidth: 15,
+          height: 15,
+          paddingHorizontal: 3.5,
+          borderRadius: 4,
+          borderWidth: 1,
+          borderColor,
+          backgroundColor,
+          alignItems: "center",
+          justifyContent: "center",
+        },
+        Platform.OS === "web"
+          ? webStyle({
+              boxShadow:
+                tone === "primary"
+                  ? "0 1.5px 0 rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.28)"
+                  : "0 1.5px 0 rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14)",
+            })
+          : null,
+      ]}
     >
       <Text
         style={{
@@ -506,6 +634,7 @@ interface TaskCardProps {
   focused: boolean;
   selected: boolean;
   isQuickTarget: boolean;
+  quickHitKey: "1" | "2" | "3" | null;
   showKeycaps: boolean;
   busy: boolean;
   isZh: boolean;
@@ -535,6 +664,9 @@ interface TaskCardProps {
   onCopyText: (value: string, label: string) => void;
   onFilterProject: (projectId: string) => void;
   onFilterLabel: (label: string) => void;
+  relatedTaskMeta: ReadonlyMap<string, RelatedTaskMeta>;
+  onSelectChild: (childId: string) => void;
+  onMarkChildRead: (childId: string) => void;
 }
 
 function isTaskError(task: BoardTaskItem): boolean {
@@ -560,6 +692,7 @@ const TaskCard = memo(function TaskCard({
   focused,
   selected,
   isQuickTarget,
+  quickHitKey,
   showKeycaps,
   busy,
   isZh,
@@ -585,9 +718,15 @@ const TaskCard = memo(function TaskCard({
   onCopyText,
   onFilterProject,
   onFilterLabel,
+  relatedTaskMeta,
+  onSelectChild,
+  onMarkChildRead,
 }: TaskCardProps) {
   const [hovered, setHovered] = useState(false);
   const [confirmStopMode, setConfirmStopMode] = useState<"turn" | "bg" | null>(null);
+  const [childrenExpanded, setChildrenExpanded] = useState(false);
+  const [childScrollTop, setChildScrollTop] = useState(0);
+  const [childScrollMax, setChildScrollMax] = useState(0);
   const lastTapRef = useRef(0);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1123,6 +1262,9 @@ const TaskCard = memo(function TaskCard({
                     e.stopPropagation();
                     onPermission(task, firstPerm, "once");
                   }}
+                  {...(Platform.OS === "web"
+                    ? ({ dataSet: { ptbPermBtn: "1" } } as Record<string, unknown>)
+                    : {})}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -1138,6 +1280,7 @@ const TaskCard = memo(function TaskCard({
                       label="1"
                       tone="primary"
                       emphasized={isQuickTarget}
+                      hit={isQuickTarget && quickHitKey === "1"}
                       colors={colors}
                     />
                   ) : null}
@@ -1156,6 +1299,9 @@ const TaskCard = memo(function TaskCard({
                       e.stopPropagation();
                       onPermission(task, firstPerm, "session");
                     }}
+                    {...(Platform.OS === "web"
+                      ? ({ dataSet: { ptbPermBtn: "1" } } as Record<string, unknown>)
+                      : {})}
                     style={{
                       flexDirection: "row",
                       alignItems: "center",
@@ -1173,6 +1319,7 @@ const TaskCard = memo(function TaskCard({
                         label="2"
                         tone="secondary"
                         emphasized={isQuickTarget}
+                        hit={isQuickTarget && quickHitKey === "2"}
                         colors={colors}
                       />
                     ) : null}
@@ -1191,6 +1338,9 @@ const TaskCard = memo(function TaskCard({
                     e.stopPropagation();
                     onPermission(task, firstPerm, "deny");
                   }}
+                  {...(Platform.OS === "web"
+                    ? ({ dataSet: { ptbPermBtn: "1" } } as Record<string, unknown>)
+                    : {})}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -1208,6 +1358,7 @@ const TaskCard = memo(function TaskCard({
                       label="3"
                       tone="danger"
                       emphasized={isQuickTarget}
+                      hit={isQuickTarget && quickHitKey === "3"}
                       colors={colors}
                     />
                   ) : null}
@@ -1291,36 +1442,39 @@ const TaskCard = memo(function TaskCard({
             </View>
           ) : null}
 
-          {showModel && (task.modelLabel || task.providerLabel) ? (
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                onCopyText(task.model ?? task.provider, task.modelLabel ?? task.providerLabel);
-              }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4.5,
-                paddingHorizontal: 6,
-                paddingVertical: 2,
-                borderRadius: 6,
-                backgroundColor: colors.surface2,
-              }}
-            >
-              <VendorMicroBadge provider={task.provider} isDark={isDark} />
-              <Text
-                numberOfLines={1}
-                style={{ fontSize: typo.xs, fontWeight: "500", color: colors.foreground }}
+          {showModel && (task.modelLabel || task.providerLabel) ? (() => {
+            const pillTone = getOklchProviderPillColors(task.provider, colors, isDark);
+            return (
+              <Pressable
+                onPress={(e) => {
+                  e.stopPropagation();
+                  onCopyText(task.model ?? task.provider, task.modelLabel ?? task.providerLabel);
+                }}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4.5,
+                  paddingHorizontal: 6,
+                  paddingVertical: 2,
+                  borderRadius: 6,
+                  backgroundColor: pillTone.bg,
+                }}
               >
-                {task.modelLabel ?? task.providerLabel}
-              </Text>
-              {task.thinking ? (
-                <Text style={{ fontSize: typo.xs, color: colors.foregroundMuted }}>
-                  · {task.thinking}
+                <VendorMicroBadge provider={task.provider} isDark={isDark} />
+                <Text
+                  numberOfLines={1}
+                  style={{ fontSize: typo.xs, fontWeight: "500", color: pillTone.fg }}
+                >
+                  {task.modelLabel ?? task.providerLabel}
                 </Text>
-              ) : null}
-            </Pressable>
-          ) : null}
+                {task.thinking ? (
+                  <Text style={{ fontSize: typo.xs, color: pillTone.muted }}>
+                    · {task.thinking}
+                  </Text>
+                ) : null}
+              </Pressable>
+            );
+          })() : null}
 
           {showBranch && task.branch && (isFull || task.lane !== "done") ? (
             <Pressable
@@ -1423,18 +1577,38 @@ const TaskCard = memo(function TaskCard({
           ) : null}
 
           {task.childIds.length > 0 ? (
-            <View
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: childrenExpanded }}
+              onPress={(e) => {
+                e.stopPropagation();
+                setChildrenExpanded((prev) => !prev);
+              }}
               style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 3,
                 paddingHorizontal: 5,
                 paddingVertical: 2,
                 borderRadius: 5,
-                backgroundColor: colors.surface2,
+                backgroundColor: childrenExpanded ? colors.accent : colors.surface2,
               }}
             >
-              <Text style={{ fontSize: typo.xs, fontWeight: "600", color: colors.accent }}>
+              <Text
+                style={{
+                  fontSize: typo.xs,
+                  fontWeight: "600",
+                  color: childrenExpanded ? colors.accentForeground : colors.accent,
+                }}
+              >
                 ↳ {task.childIds.length}
               </Text>
-            </View>
+              <Icon
+                name={childrenExpanded ? "ChevronUp" : "ChevronDown"}
+                size={9.5}
+                color={childrenExpanded ? colors.accentForeground : colors.accent}
+              />
+            </Pressable>
           ) : null}
 
           {!isWaitingBg && task.backgroundWorkCount > 0 ? (
@@ -1550,6 +1724,120 @@ const TaskCard = memo(function TaskCard({
             ))}
         </View>
       ) : null}
+
+      {/* Expandable Card Subtasks List: capped at 8 visible rows with pointer-transparent edge fades */}
+      {childrenExpanded && task.childIds.length > 0 ? (
+        <View
+          style={{
+            position: "relative",
+            borderTopWidth: 1,
+            borderTopColor: colors.border,
+            paddingTop: 6,
+            marginTop: 2,
+          }}
+        >
+          <ScrollView
+            nestedScrollEnabled
+            scrollEventThrottle={32}
+            onScroll={(ev) => {
+              const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
+              setChildScrollTop(contentOffset.y);
+              setChildScrollMax(Math.max(0, contentSize.height - layoutMeasurement.height));
+            }}
+            style={{ maxHeight: 216 }}
+            contentContainerStyle={{ gap: 3 }}
+          >
+            {task.childIds.map((cid) => {
+              const childMeta = relatedTaskMeta.get(cid);
+              const isFailedReview = childMeta?.lane === "review" && childMeta?.hasError;
+              return (
+                <Pressable
+                  key={cid}
+                  accessibilityRole="button"
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    onSelectChild(cid);
+                  }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    minHeight: 24,
+                    paddingHorizontal: 6,
+                    paddingVertical: 3,
+                    borderRadius: 5,
+                    backgroundColor: colors.surface0,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 5.5,
+                      height: 5.5,
+                      borderRadius: 999,
+                      backgroundColor: childMeta?.hasError
+                        ? colors.statusDanger
+                        : childMeta
+                          ? laneAccentColor(childMeta.lane, colors)
+                          : colors.foregroundMuted,
+                    }}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={{ flex: 1, fontSize: typo.xs, color: colors.foreground }}
+                  >
+                    {childMeta?.title ?? cid}
+                  </Text>
+                  {isFailedReview ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        onMarkChildRead(cid);
+                      }}
+                      style={{
+                        paddingHorizontal: 5,
+                        paddingVertical: 1,
+                        borderRadius: 4,
+                        backgroundColor: colors.surface2,
+                      }}
+                    >
+                      <Text style={{ fontSize: 10, fontWeight: "600", color: colors.statusSuccess }}>
+                        {strings.markChildRead}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          {task.childIds.length > 8 && childScrollTop > 4 ? (
+            <View
+              pointerEvents="none"
+              style={[
+                { position: "absolute", left: 0, right: 0, top: 6, height: 14 },
+                Platform.OS === "web"
+                  ? webStyle({
+                      backgroundImage: `linear-gradient(to bottom, ${colors.surface1}, transparent)`,
+                    })
+                  : { backgroundColor: colors.surface1, opacity: 0.65 },
+              ]}
+            />
+          ) : null}
+          {task.childIds.length > 8 && (childScrollMax === 0 || childScrollTop < childScrollMax - 4) ? (
+            <View
+              pointerEvents="none"
+              style={[
+                { position: "absolute", left: 0, right: 0, bottom: 0, height: 14 },
+                Platform.OS === "web"
+                  ? webStyle({
+                      backgroundImage: `linear-gradient(to top, ${colors.surface1}, transparent)`,
+                    })
+                  : { backgroundColor: colors.surface1, opacity: 0.65 },
+              ]}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </Pressable>
   );
 });
@@ -1569,6 +1857,7 @@ interface BoardLanesAreaProps {
   focusedTaskId: string | null;
   selectedTaskId: string | null;
   quickApproveTargetId: string | null;
+  quickHitKey: "1" | "2" | "3" | null;
   showKeycaps: boolean;
   busyAgentIds: ReadonlySet<string>;
   isZh: boolean;
@@ -1594,6 +1883,9 @@ interface BoardLanesAreaProps {
   onCopyText: (value: string, label: string) => void;
   onFilterProject: (projectId: string) => void;
   onFilterLabel: (label: string) => void;
+  relatedTaskMeta: ReadonlyMap<string, RelatedTaskMeta>;
+  onSelectChild: (childId: string) => void;
+  onMarkChildRead: (childId: string) => void;
 }
 
 const BoardLanesArea = memo(function BoardLanesArea({
@@ -1611,6 +1903,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
   focusedTaskId,
   selectedTaskId,
   quickApproveTargetId,
+  quickHitKey,
   showKeycaps,
   busyAgentIds,
   isZh,
@@ -1632,6 +1925,9 @@ const BoardLanesArea = memo(function BoardLanesArea({
   onCopyText,
   onFilterProject,
   onFilterLabel,
+  relatedTaskMeta,
+  onSelectChild,
+  onMarkChildRead,
 }: BoardLanesAreaProps) {
   return (
     <ScrollView
@@ -1709,6 +2005,9 @@ const BoardLanesArea = memo(function BoardLanesArea({
         return (
           <View
             key={lane}
+            {...(Platform.OS === "web"
+              ? ({ dataSet: { ptbLane: lane } } as Record<string, unknown>)
+              : {})}
             style={[
               getOpticalLaneStyle(c, isDark),
               {
@@ -1771,16 +2070,15 @@ const BoardLanesArea = memo(function BoardLanesArea({
                     backgroundColor: c.surface2,
                   }}
                 >
-                  <Text
+                  <OdometerNumber
+                    value={list.length}
                     style={{
                       fontSize: typo.meta,
                       fontWeight: "600",
                       color: c.foregroundMuted,
                       fontVariant: ["tabular-nums"],
                     }}
-                  >
-                    {list.length}
-                  </Text>
+                  />
                 </View>
               </View>
               <Icon name="ChevronDown" size={13} color={c.foregroundMuted} />
@@ -1811,6 +2109,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
                     focused={focusedTaskId === task.id}
                     selected={selectedTaskId === task.id}
                     isQuickTarget={quickApproveTargetId === task.id}
+                    quickHitKey={quickApproveTargetId === task.id ? quickHitKey : null}
                     showKeycaps={showKeycaps}
                     busy={busyAgentIds.has(task.id)}
                     isZh={isZh}
@@ -1836,6 +2135,9 @@ const BoardLanesArea = memo(function BoardLanesArea({
                     onCopyText={onCopyText}
                     onFilterProject={onFilterProject}
                     onFilterLabel={onFilterLabel}
+                    relatedTaskMeta={relatedTaskMeta}
+                    onSelectChild={onSelectChild}
+                    onMarkChildRead={onMarkChildRead}
                   />
                 ))
               )}
@@ -1867,6 +2169,7 @@ const BoardLanesArea = memo(function BoardLanesArea({
 });
 
 const ConversationExcerpts = memo(function ConversationExcerpts({
+  agentId,
   loading,
   data,
   error,
@@ -1875,6 +2178,7 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
   colors: c,
   typo,
 }: {
+  agentId: string;
   loading: boolean;
   data: AgentDetailOutput | null;
   error: string | null;
@@ -1903,9 +2207,16 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
               <Text style={{ fontSize: typo.meta, fontWeight: "700", color: c.foregroundMuted }}>
                 {strings.detailsFirstPrompt}
               </Text>
-              <Text style={{ fontSize: typo.body, lineHeight: typo.lineHeightBody, color: c.foreground }}>
-                {data.firstPrompt}
-              </Text>
+              <FoldableMessage
+                resetKey={`${agentId}:fp:${data.firstPrompt.slice(0, 64)}:${data.firstPrompt.length}`}
+                fadeBg={c.surface0}
+                colors={c}
+                strings={strings}
+              >
+                <Text style={{ fontSize: typo.body, lineHeight: typo.lineHeightBody, color: c.foreground }}>
+                  {data.firstPrompt}
+                </Text>
+              </FoldableMessage>
             </View>
           ) : null}
 
@@ -1921,9 +2232,16 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
               <Text style={{ fontSize: typo.meta, fontWeight: "700", color: c.foregroundMuted }}>
                 {strings.detailsLastPrompt}
               </Text>
-              <Text style={{ fontSize: typo.body, lineHeight: typo.lineHeightBody, color: c.foreground }}>
-                {data.lastPrompt}
-              </Text>
+              <FoldableMessage
+                resetKey={`${agentId}:lp:${data.lastPrompt.slice(0, 64)}:${data.lastPrompt.length}`}
+                fadeBg={c.surface0}
+                colors={c}
+                strings={strings}
+              >
+                <Text style={{ fontSize: typo.body, lineHeight: typo.lineHeightBody, color: c.foreground }}>
+                  {data.lastPrompt}
+                </Text>
+              </FoldableMessage>
             </View>
           ) : null}
 
@@ -1939,7 +2257,14 @@ const ConversationExcerpts = memo(function ConversationExcerpts({
               <Text style={{ fontSize: typo.meta, fontWeight: "700", color: c.foregroundMuted }}>
                 {strings.detailsLastReply}
               </Text>
-              <Markdown>{data.lastReply}</Markdown>
+              <FoldableMessage
+                resetKey={`${agentId}:lr:${data.lastReply.slice(0, 64)}:${data.lastReply.length}`}
+                fadeBg={c.surface0}
+                colors={c}
+                strings={strings}
+              >
+                <Markdown>{data.lastReply}</Markdown>
+              </FoldableMessage>
             </View>
           ) : null}
 
@@ -2039,6 +2364,7 @@ interface DetailsPanelBodyProps {
   onRetryDetail: (agentId: string) => void;
   selectedBusy: boolean;
   showKeycaps: boolean;
+  quickHitKey: "1" | "2" | "3" | null;
   quickApproveTargetTaskId: string | null;
   quickApproveTargetPermId: string | null;
   taskById: ReadonlyMap<string, BoardTaskItem>;
@@ -2071,6 +2397,7 @@ interface DetailsPanelBodyProps {
   onToggleProjectFilter: (projectId: string, currentlyActive: boolean) => void;
   onToggleProviderFilter: (providerId: string, currentlyActive: boolean) => void;
   onFilterLabel: (label: string) => void;
+  onMarkChildRead: (childId: string) => void;
 }
 
 const DetailsPanelBody = memo(function DetailsPanelBody({
@@ -2085,6 +2412,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
   onRetryDetail,
   selectedBusy,
   showKeycaps,
+  quickHitKey,
   quickApproveTargetTaskId,
   quickApproveTargetPermId,
   taskById,
@@ -2113,6 +2441,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
   onToggleProjectFilter,
   onToggleProviderFilter,
   onFilterLabel,
+  onMarkChildRead,
 }: DetailsPanelBodyProps) {
   if (!selectedTask) {
     return (
@@ -2614,6 +2943,73 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
             : {})}
           style={{ flex: 1, minHeight: 0, backgroundColor: c.surface0 }}
         >
+          {/* Preview facts bar above embedded <AgentChat>: clarifies read-only preview & back shortcut */}
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderBottomWidth: 1,
+              borderBottomColor: c.border,
+              backgroundColor: c.surface1,
+            }}
+          >
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => onChangeInspectorTab("overview")}
+              style={{
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: c.surface2,
+              }}
+            >
+              <Text style={{ fontSize: typo.xs, fontWeight: "600", color: c.accent }}>
+                {strings.previewBackToOverview}
+              </Text>
+            </Pressable>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              {selectedTask.modelLabel ? (
+                <Text numberOfLines={1} style={{ fontSize: typo.xs, fontWeight: "500", color: c.foreground }}>
+                  {selectedTask.modelLabel}
+                  {selectedTask.thinking ? ` · ${selectedTask.thinking}` : ""}
+                </Text>
+              ) : null}
+              {selectedTask.contextPercent !== null ? (
+                <Text
+                  style={{
+                    fontSize: typo.xs,
+                    color: c.foregroundMuted,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {selectedTask.contextPercent}%
+                </Text>
+              ) : null}
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 5,
+                  paddingVertical: 1.5,
+                  borderRadius: 4,
+                  backgroundColor: c.surface0,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                }}
+              >
+                <Icon name="Info" size={10} color={c.foregroundMuted} />
+                <Text style={{ fontSize: 10.5, color: c.foregroundMuted }}>
+                  {strings.previewChatHint}
+                </Text>
+              </View>
+            </View>
+          </View>
           <AgentChat
             key={selectedTask.id}
             agentId={selectedTask.id}
@@ -2667,6 +3063,9 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                   {choices ? (
                     <>
                       <Pressable
+                        {...(Platform.OS === "web"
+                          ? ({ dataSet: { ptbPermBtn: "1" } } as Record<string, unknown>)
+                          : {})}
                         accessibilityRole="button"
                         disabled={selectedBusy}
                         onPress={() => onPermission(selectedTask, perm, "once")}
@@ -2681,7 +3080,13 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                         }}
                       >
                         {showInspectorKeycaps ? (
-                          <KeycapBadge label="1" tone="primary" emphasized colors={c} />
+                          <KeycapBadge
+                            label="1"
+                            tone="primary"
+                            emphasized
+                            hit={quickHitKey === "1"}
+                            colors={c}
+                          />
                         ) : null}
                         <Text
                           style={{ fontSize: 11.5, fontWeight: "600", color: c.accentForeground }}
@@ -2691,6 +3096,9 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                       </Pressable>
                       {allowInspectorSession && choices.session ? (
                         <Pressable
+                          {...(Platform.OS === "web"
+                            ? ({ dataSet: { ptbPermBtn: "1" } } as Record<string, unknown>)
+                            : {})}
                           accessibilityRole="button"
                           disabled={selectedBusy}
                           onPress={() => onPermission(selectedTask, perm, "session")}
@@ -2707,7 +3115,13 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                           }}
                         >
                           {showInspectorKeycaps ? (
-                            <KeycapBadge label="2" tone="secondary" emphasized colors={c} />
+                            <KeycapBadge
+                              label="2"
+                              tone="secondary"
+                              emphasized
+                              hit={quickHitKey === "2"}
+                              colors={c}
+                            />
                           ) : null}
                           <Text style={{ fontSize: 11.5, fontWeight: "600", color: c.foreground }}>
                             {choices.session.label}
@@ -2715,6 +3129,9 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                         </Pressable>
                       ) : null}
                       <Pressable
+                        {...(Platform.OS === "web"
+                          ? ({ dataSet: { ptbPermBtn: "1" } } as Record<string, unknown>)
+                          : {})}
                         accessibilityRole="button"
                         disabled={selectedBusy}
                         onPress={() => onPermission(selectedTask, perm, "deny")}
@@ -2731,7 +3148,13 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                         }}
                       >
                         {showInspectorKeycaps ? (
-                          <KeycapBadge label="3" tone="danger" emphasized colors={c} />
+                          <KeycapBadge
+                            label="3"
+                            tone="danger"
+                            emphasized
+                            hit={quickHitKey === "3"}
+                            colors={c}
+                          />
                         ) : null}
                         <Text style={{ fontSize: 11.5, fontWeight: "500", color: c.statusDanger }}>
                           {choices.deny.label}
@@ -3084,7 +3507,11 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
           ) : null}
 
           {selectedTask.childIds.map((cid) => {
-            const childMeta = relatedTaskMeta.get(cid) ?? taskById.get(cid);
+            const childMeta = relatedTaskMeta.get(cid);
+            const childTask = taskById.get(cid);
+            const childLane = childMeta?.lane ?? childTask?.lane;
+            const childError = childMeta?.hasError ?? Boolean(childTask?.lastError || childTask?.status === "error");
+            const showChildMarkRead = childLane === "review" && childError;
             return (
               <Pressable
                 key={cid}
@@ -3097,7 +3524,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                   borderRadius: 6,
                   backgroundColor: c.surface1,
                   borderWidth: 1,
-                  borderColor: c.border,
+                  borderColor: childError ? c.statusDanger : c.border,
                 }}
               >
                 <View
@@ -3105,14 +3532,37 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
                     width: 6,
                     height: 6,
                     borderRadius: 999,
-                    backgroundColor: childMeta
-                      ? laneAccentColor(childMeta.lane, c)
-                      : c.foregroundMuted,
+                    backgroundColor: childError
+                      ? c.statusDanger
+                      : childLane
+                        ? laneAccentColor(childLane, c)
+                        : c.foregroundMuted,
                   }}
                 />
                 <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: c.foreground }}>
-                  ↳ {childMeta?.title ?? cid}
+                  ↳ {childMeta?.title ?? childTask?.title ?? cid}
                 </Text>
+                {showChildMarkRead ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      onMarkChildRead(cid);
+                    }}
+                    style={{
+                      paddingHorizontal: 6,
+                      paddingVertical: 2,
+                      borderRadius: 5,
+                      backgroundColor: c.surface2,
+                      borderWidth: 1,
+                      borderColor: c.border,
+                    }}
+                  >
+                    <Text style={{ fontSize: 10.5, fontWeight: "600", color: c.statusSuccess }}>
+                      {strings.markChildRead}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </Pressable>
             );
           })}
@@ -3121,6 +3571,7 @@ const DetailsPanelBody = memo(function DetailsPanelBody({
 
       {/* Conversation Excerpts (memoized separately so Markdown never re-parses needlessly) */}
       <ConversationExcerpts
+        agentId={selectedTask.id}
         loading={detailLoading}
         data={detailData}
         error={detailError}
@@ -3139,9 +3590,34 @@ export function createTasksBoardScreen(
   client: PluginClientContext,
   store: TasksBoardStore,
 ) {
-  return function TasksBoardScreen({ theme, host, navigation, layout }: PluginScreenProps) {
+  return function TasksBoardScreen({ theme, host, navigation, layout, params }: PluginScreenProps) {
     const snap = useTasksBoardSnapshot(store);
-    const toast = useToast();
+    const nativeToast = useToast();
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+    const toast = useMemo<ToastApi>(
+      () => ({
+        show(message, options) {
+          if (
+            showBoardCenterToast(message, {
+              variant: options?.variant ?? "info",
+              durationMs: options?.durationMs,
+              theme: themeRef.current,
+            })
+          ) {
+            return;
+          }
+          nativeToast.show(message, options);
+        },
+        error(message) {
+          if (showBoardCenterToast(message, { variant: "error", theme: themeRef.current })) {
+            return;
+          }
+          nativeToast.error(message);
+        },
+      }),
+      [nativeToast],
+    );
     const strings = store.getStrings();
     const isZh = store.getLocale() === "zh";
     const c = theme.colors;
@@ -3156,6 +3632,26 @@ export function createTasksBoardScreen(
     const resizeCleanupRef = useRef<(() => void) | null>(null);
     const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
     const [pendingArchiveTask, setPendingArchiveTask] = useState<BoardTaskItem | null>(null);
+    const [quickHitKey, setQuickHitKey] = useState<"1" | "2" | "3" | null>(null);
+    const quickHitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const flashQuickHitKey = useCallback((key: "1" | "2" | "3") => {
+      setQuickHitKey(key);
+      if (quickHitTimerRef.current !== null) {
+        clearTimeout(quickHitTimerRef.current);
+      }
+      quickHitTimerRef.current = setTimeout(() => {
+        quickHitTimerRef.current = null;
+        setQuickHitKey(null);
+      }, 240);
+    }, []);
+    useEffect(() => {
+      return () => {
+        if (quickHitTimerRef.current !== null) {
+          clearTimeout(quickHitTimerRef.current);
+          quickHitTimerRef.current = null;
+        }
+      };
+    }, []);
     const [boardVisible, setBoardVisible] = useState(() => Platform.OS !== "web" || isBoardRootVisible());
     const [inspectorTab, setInspectorTab] = useState<"overview" | "chat">("overview");
     const [laneLimits, setLaneLimits] = useState<Record<TaskLane, number>>({
@@ -3227,10 +3723,17 @@ export function createTasksBoardScreen(
     }, []);
 
     useEffect(() => {
-      if (!snap.selectedTaskId) {
+      if (!snap.selectedTaskId || !detailsVisible) {
         setInspectorTab("overview");
       }
-    }, [snap.selectedTaskId]);
+    }, [snap.selectedTaskId, detailsVisible]);
+
+    useEffect(() => {
+      setBoardEscapeGuard("archive-modal", Boolean(pendingArchiveTask));
+      return () => {
+        setBoardEscapeGuard("archive-modal", false);
+      };
+    }, [pendingArchiveTask]);
 
     useEffect(() => {
       store.setDetailsVisible(detailsVisible && inspectorTab === "overview");
@@ -3275,14 +3778,21 @@ export function createTasksBoardScreen(
 
     const handleCopy = useCallback(
       (value: string, label: string) => {
-        void copyTextSafe(value).then((ok) => {
+        void (async () => {
+          let ok = false;
+          try {
+            await copyText(value);
+            ok = true;
+          } catch {
+            ok = await copyTextSafe(value);
+          }
           if (ok) {
             toast.show(store.getStrings().toastCopied(label), {
               variant: "success",
               durationMs: 1600,
             });
           }
-        });
+        })();
       },
       [toast],
     );
@@ -3314,6 +3824,65 @@ export function createTasksBoardScreen(
       },
       [toast],
     );
+
+    const handleMarkChildRead = useCallback(
+      (childId: string) => {
+        void store.setReadMark(childId, "read").then((res) => {
+          const curStrings = store.getStrings();
+          if (res.ok) {
+            toast.show(curStrings.toastMarkedRead, { variant: "success", durationMs: 1400 });
+          } else {
+            toast.error(curStrings.toastActionFailed(res.error ?? "Unknown error"));
+          }
+        });
+      },
+      [toast],
+    );
+
+    const handleSelectChildFromCard = useCallback(
+      (childId: string) => {
+        const existing = taskByIdRef.current.get(childId);
+        if (existing) {
+          setFocusedTaskId(existing.id);
+          store.selectTask(existing.id);
+        } else if (navigation?.openAgent) {
+          navigation.openAgent({ agentId: childId, serverId: host.id });
+        }
+      },
+      [navigation, host.id],
+    );
+
+    // Honor `params.lane` when jumping directly to a specific lane from Sidebar Overview.
+    const requestedLaneParam = typeof params?.lane === "string" ? params.lane : null;
+    const lastHandledLaneParamRef = useRef<string | null>(null);
+    useEffect(() => {
+      if (!requestedLaneParam) {
+        lastHandledLaneParamRef.current = null;
+        return;
+      }
+      if (requestedLaneParam === lastHandledLaneParamRef.current) return;
+      if (!(ALL_LANES as readonly string[]).includes(requestedLaneParam)) return;
+      const lane = requestedLaneParam as TaskLane;
+      if (lane === "archived" && !s.showArchived) {
+        store.patchSettings({ showArchived: true });
+        return;
+      }
+      if (s.collapsedLanes.includes(lane)) {
+        store.patchSettings({
+          collapsedLanes: s.collapsedLanes.filter((l) => l !== lane),
+        });
+      }
+      if (snap.loading) {
+        return;
+      }
+      lastHandledLaneParamRef.current = lane;
+      scrollBoardLaneIntoView(lane);
+      const firstInLane = tasksByLane[lane]?.[0];
+      if (firstInLane) {
+        setFocusedTaskId(firstInLane.id);
+        store.selectTask(firstInLane.id, { debounceDetailMs: 80 });
+      }
+    }, [requestedLaneParam, snap.loading, s.showArchived, s.collapsedLanes, tasksByLane]);
 
     const handleRetryDetail = useCallback((agentId: string) => {
       void store.loadAgentDetail(agentId);
@@ -3499,6 +4068,49 @@ export function createTasksBoardScreen(
       handleMarkUnread,
     };
 
+    const moveVerticalRef = useRef<(delta: -1 | 1) => void>(() => undefined);
+    const moveHorizontalRef = useRef<(delta: -1 | 1) => void>(() => undefined);
+    const isLiveChatVisible = detailsVisible && inspectorTab === "chat";
+    const isLiveChatVisibleRef = useRef(isLiveChatVisible);
+    isLiveChatVisibleRef.current = isLiveChatVisible;
+
+    // Scoped Paseo keybindings (H/J/K/L) active only while the board is visible and outside modals/live chat.
+    const boardNavScope = useActionScope(TASKS_NAV_SCOPE, {
+      active: boardVisible && !pendingArchiveTask && !isLiveChatVisible,
+    });
+    useActionHandler(
+      TASKS_NAV_ACTIONS.prevLane,
+      () => {
+        if (hasVisibleBoardOverlay()) return { handled: false };
+        moveHorizontalRef.current(-1);
+      },
+      { scope: boardNavScope },
+    );
+    useActionHandler(
+      TASKS_NAV_ACTIONS.nextLane,
+      () => {
+        if (hasVisibleBoardOverlay()) return { handled: false };
+        moveHorizontalRef.current(1);
+      },
+      { scope: boardNavScope },
+    );
+    useActionHandler(
+      TASKS_NAV_ACTIONS.nextCard,
+      () => {
+        if (hasVisibleBoardOverlay()) return { handled: false };
+        moveVerticalRef.current(1);
+      },
+      { scope: boardNavScope },
+    );
+    useActionHandler(
+      TASKS_NAV_ACTIONS.prevCard,
+      () => {
+        if (hasVisibleBoardOverlay()) return { handled: false };
+        moveVerticalRef.current(-1);
+      },
+      { scope: boardNavScope },
+    );
+
     // Keyboard navigation & 1/2/3 quick permission approval
     useEffect(() => {
       const findFocusedPos = (): { laneIdx: number; cardIdx: number } | null => {
@@ -3526,7 +4138,72 @@ export function createTasksBoardScreen(
         return null;
       };
 
+      const moveVertical = (delta: -1 | 1) => {
+        const cur = keyNavStateRef.current;
+        const pos = findFocusedPos();
+        if (!pos) {
+          const first = pickFirstVisibleTask(false);
+          if (first) {
+            setFocusedTaskId(first.id);
+            store.selectTask(first.id, { debounceDetailMs: 120 });
+          }
+          return;
+        }
+        const lane = cur.visibleLanes[pos.laneIdx];
+        const list = cur.tasksByLane[lane];
+        if (list.length === 0) return;
+        const nextIdx = Math.max(0, Math.min(list.length - 1, pos.cardIdx + delta));
+        const curLimit = cur.laneLimits[lane] ?? LANE_PAGE_SIZE;
+        if (nextIdx >= curLimit) {
+          setLaneLimits((prev) => ({
+            ...prev,
+            [lane]: Math.max(prev[lane] ?? LANE_PAGE_SIZE, nextIdx + LANE_PAGE_SIZE),
+          }));
+        }
+        const next = list[nextIdx];
+        if (next) {
+          setFocusedTaskId(next.id);
+          store.selectTask(next.id, { debounceDetailMs: 120 });
+        }
+      };
+
+      const moveHorizontal = (delta: -1 | 1) => {
+        const cur = keyNavStateRef.current;
+        const pos = findFocusedPos();
+        let li = pos
+          ? pos.laneIdx + delta
+          : delta < 0
+            ? cur.visibleLanes.length - 1
+            : 0;
+        while (li >= 0 && li < cur.visibleLanes.length) {
+          const lane = cur.visibleLanes[li];
+          const list = cur.tasksByLane[lane];
+          if (!cur.collapsedLanes.includes(lane) && list.length > 0) {
+            const shownMax = Math.min(list.length, cur.laneLimits[lane] ?? LANE_PAGE_SIZE);
+            const targetIdx = Math.min(pos?.cardIdx ?? 0, Math.max(0, shownMax - 1));
+            const target = list[targetIdx];
+            if (target) {
+              setFocusedTaskId(target.id);
+              store.selectTask(target.id, { debounceDetailMs: 120 });
+            }
+            return;
+          }
+          li += delta;
+        }
+      };
+
+      moveVerticalRef.current = moveVertical;
+      moveHorizontalRef.current = moveHorizontal;
+
       return registerBoardKeyNav({
+        hostOwnsVimMove: typeof useActionScope === "function" && typeof useActionHandler === "function",
+        onBackFromChat() {
+          if (isLiveChatVisibleRef.current) {
+            setInspectorTab("overview");
+            return true;
+          }
+          return false;
+        },
         onQuickPermission(choice) {
           const cur = keyNavStateRef.current;
           if (!cur.quickApproveEnabled) return false;
@@ -3541,6 +4218,7 @@ export function createTasksBoardScreen(
             });
             if (!resolved?.session) return false;
           }
+          flashQuickHitKey(choice === "once" ? "1" : choice === "session" ? "2" : "3");
           cur.handlePermission(target.task, target.permission, choice);
           return true;
         },
@@ -3554,61 +4232,12 @@ export function createTasksBoardScreen(
           if (store.isAgentBusy(task.id)) return false;
           const perm = task.pendingPermissions.find((p) => isQuickApprovablePermission(p));
           if (!perm) return false;
+          flashQuickHitKey("3");
           cur.handlePermission(task, perm, "deny");
           return true;
         },
-        onMoveVertical(delta) {
-          const cur = keyNavStateRef.current;
-          const pos = findFocusedPos();
-          if (!pos) {
-            const first = pickFirstVisibleTask(false);
-            if (first) {
-              setFocusedTaskId(first.id);
-              store.selectTask(first.id, { debounceDetailMs: 120 });
-            }
-            return;
-          }
-          const lane = cur.visibleLanes[pos.laneIdx];
-          const list = cur.tasksByLane[lane];
-          if (list.length === 0) return;
-          const nextIdx = Math.max(0, Math.min(list.length - 1, pos.cardIdx + delta));
-          const curLimit = cur.laneLimits[lane] ?? LANE_PAGE_SIZE;
-          if (nextIdx >= curLimit) {
-            setLaneLimits((prev) => ({
-              ...prev,
-              [lane]: Math.max(prev[lane] ?? LANE_PAGE_SIZE, nextIdx + LANE_PAGE_SIZE),
-            }));
-          }
-          const next = list[nextIdx];
-          if (next) {
-            setFocusedTaskId(next.id);
-            store.selectTask(next.id, { debounceDetailMs: 120 });
-          }
-        },
-        onMoveHorizontal(delta) {
-          const cur = keyNavStateRef.current;
-          const pos = findFocusedPos();
-          let li = pos
-            ? pos.laneIdx + delta
-            : delta < 0
-              ? cur.visibleLanes.length - 1
-              : 0;
-          while (li >= 0 && li < cur.visibleLanes.length) {
-            const lane = cur.visibleLanes[li];
-            const list = cur.tasksByLane[lane];
-            if (!cur.collapsedLanes.includes(lane) && list.length > 0) {
-              const shownMax = Math.min(list.length, cur.laneLimits[lane] ?? LANE_PAGE_SIZE);
-              const targetIdx = Math.min(pos?.cardIdx ?? 0, Math.max(0, shownMax - 1));
-              const target = list[targetIdx];
-              if (target) {
-                setFocusedTaskId(target.id);
-                store.selectTask(target.id, { debounceDetailMs: 120 });
-              }
-              return;
-            }
-            li += delta;
-          }
-        },
+        onMoveVertical: moveVertical,
+        onMoveHorizontal: moveHorizontal,
         onOpenFocused() {
           const cur = keyNavStateRef.current;
           const id = cur.focusedTaskId ?? cur.selectedTaskId;
@@ -3641,6 +4270,10 @@ export function createTasksBoardScreen(
           const cur = keyNavStateRef.current;
           if (cur.pendingArchiveTask) {
             setPendingArchiveTask(null);
+            return true;
+          }
+          if (isLiveChatVisibleRef.current) {
+            setInspectorTab("overview");
             return true;
           }
           if (cur.query) {
@@ -3837,13 +4470,86 @@ export function createTasksBoardScreen(
               typo={typo}
             />
             {hasActiveFilters ? (
-              <PillToggle
-                label={strings.clearFilters}
-                onPress={() => store.clearFilters()}
-                colors={c}
-                icon="X"
-                typo={typo}
-              />
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+                {snap.filters.provider ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => store.setFilters({ provider: "" })}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      height: typo.controlHeight,
+                      paddingHorizontal: 8,
+                      borderRadius: 7,
+                      backgroundColor: c.surface2,
+                      borderWidth: 1,
+                      borderColor: c.accent,
+                    }}
+                  >
+                    <Icon name="Cpu" size={11} color={c.accent} />
+                    <Text style={{ fontSize: typo.meta, fontWeight: "600", color: c.foreground }}>
+                      {snap.providers.find((p) => p.id === snap.filters.provider)?.label ??
+                        snap.filters.provider}
+                    </Text>
+                    <Icon name="X" size={11} color={c.foregroundMuted} />
+                  </Pressable>
+                ) : null}
+                {snap.filters.projectId ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => store.setFilters({ projectId: "" })}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      height: typo.controlHeight,
+                      paddingHorizontal: 8,
+                      borderRadius: 7,
+                      backgroundColor: c.surface2,
+                      borderWidth: 1,
+                      borderColor: c.accent,
+                    }}
+                  >
+                    <Icon name="FolderOpen" size={11} color={c.accent} />
+                    <Text style={{ fontSize: typo.meta, fontWeight: "600", color: c.foreground }}>
+                      {snap.projects.find((p) => p.id === snap.filters.projectId)?.name ??
+                        snap.filters.projectId}
+                    </Text>
+                    <Icon name="X" size={11} color={c.foregroundMuted} />
+                  </Pressable>
+                ) : null}
+                {snap.filters.label ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => store.setFilters({ label: "" })}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      height: typo.controlHeight,
+                      paddingHorizontal: 8,
+                      borderRadius: 7,
+                      backgroundColor: c.surface2,
+                      borderWidth: 1,
+                      borderColor: c.accent,
+                    }}
+                  >
+                    <Icon name="Tag" size={11} color={c.accent} />
+                    <Text style={{ fontSize: typo.meta, fontWeight: "600", color: c.foreground }}>
+                      {snap.filters.label}
+                    </Text>
+                    <Icon name="X" size={11} color={c.foregroundMuted} />
+                  </Pressable>
+                ) : null}
+                <PillToggle
+                  label={strings.clearFilters}
+                  onPress={() => store.clearFilters()}
+                  colors={c}
+                  icon="X"
+                  typo={typo}
+                />
+              </View>
             ) : null}
             {!layout.compact ? (
               <PillToggle
@@ -3936,6 +4642,7 @@ export function createTasksBoardScreen(
               focusedTaskId={focusedTaskId}
               selectedTaskId={snap.selectedTaskId}
               quickApproveTargetId={quickApproveTarget?.task.id ?? null}
+              quickHitKey={quickHitKey}
               showKeycaps={showKeycaps}
               busyAgentIds={snap.busyAgentIds}
               isZh={isZh}
@@ -3957,6 +4664,9 @@ export function createTasksBoardScreen(
               onCopyText={handleCopy}
               onFilterProject={handleFilterProject}
               onFilterLabel={handleFilterLabel}
+              relatedTaskMeta={snap.relatedTaskMeta}
+              onSelectChild={handleSelectChildFromCard}
+              onMarkChildRead={handleMarkChildRead}
             />
 
             {/* Resizable Right Details Sidebar (wide) or Overlay Drawer (compact/mobile) */}
@@ -4056,6 +4766,7 @@ export function createTasksBoardScreen(
                     onRetryDetail={handleRetryDetail}
                     selectedBusy={selectedTask ? snap.busyAgentIds.has(selectedTask.id) : false}
                     showKeycaps={showKeycaps}
+                    quickHitKey={quickHitKey}
                     quickApproveTargetTaskId={quickApproveTarget?.task.id ?? null}
                     quickApproveTargetPermId={quickApproveTarget?.permission.id ?? null}
                     taskById={taskById}
@@ -4084,6 +4795,7 @@ export function createTasksBoardScreen(
                     onToggleProjectFilter={handleToggleProjectFilter}
                     onToggleProviderFilter={handleToggleProviderFilter}
                     onFilterLabel={handleFilterLabel}
+                    onMarkChildRead={handleMarkChildRead}
                   />
                 </View>
               </View>

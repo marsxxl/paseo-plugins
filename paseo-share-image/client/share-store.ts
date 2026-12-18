@@ -6,7 +6,11 @@ import {
   type ShareImageSettingsValues,
 } from "../shared/contracts";
 import type { TurnTargetHint } from "./turn-matcher";
-import { isElementVisibleInDom, isWorkspaceDeckVisibleInDom } from "./web";
+import {
+  isElementVisibleInDom,
+  isWorkspaceDeckVisibleInDom,
+  showCenterWebToast,
+} from "./web";
 
 export interface ShareAgentHint {
   readonly title?: string | null;
@@ -172,10 +176,15 @@ export class ShareModalStore {
     const prev = this.theme;
     if (
       prev &&
+      prev.colors.surface0 === next.colors.surface0 &&
+      prev.colors.surface1 === next.colors.surface1 &&
+      prev.colors.surface2 === next.colors.surface2 &&
       prev.colors.foreground === next.colors.foreground &&
       prev.colors.foregroundMuted === next.colors.foregroundMuted &&
-      prev.colors.surface2 === next.colors.surface2 &&
+      prev.colors.accent === next.colors.accent &&
       prev.colors.statusSuccess === next.colors.statusSuccess &&
+      prev.colors.statusWarning === next.colors.statusWarning &&
+      prev.colors.statusDanger === next.colors.statusDanger &&
       prev.colors.border === next.colors.border
     ) {
       return;
@@ -497,7 +506,12 @@ export class ShareModalStore {
 
   private resolveAgentFromWorkspaceLayout(
     workspaceId: string,
-    options: { tabId?: string | null; domAgentId?: string | null; exactOnly?: boolean } = {},
+    options: {
+      tabId?: string | null;
+      domAgentId?: string | null;
+      exactOnly?: boolean;
+      focusedOnly?: boolean;
+    } = {},
   ): WorkspaceAgentSummary | null {
     if (this.disposed || !workspaceId || typeof this.client.workspaceLayout !== "function") {
       return null;
@@ -538,13 +552,15 @@ export class ShareModalStore {
             candidates.push(extractAgentId(byId.get(focusedPane.activeTabId)));
           }
         }
-        for (const pane of layout.panes) {
-          if (pane.kind === "main" && pane.activeTabId) {
-            candidates.push(extractAgentId(byId.get(pane.activeTabId)));
+        if (!options.focusedOnly) {
+          for (const pane of layout.panes) {
+            if (pane.kind === "main" && pane.activeTabId) {
+              candidates.push(extractAgentId(byId.get(pane.activeTabId)));
+            }
           }
-        }
-        for (const tab of layout.tabs) {
-          candidates.push(extractAgentId(tab));
+          for (const tab of layout.tabs) {
+            candidates.push(extractAgentId(tab));
+          }
         }
       }
 
@@ -625,8 +641,18 @@ export class ShareModalStore {
       }
     }
 
-    // 3. Prefer the authoritative visible / active / layout agent for this workspace.
+    // 3. Prefer Paseo's live focused layout tab first so stale activeAgentByWorkspace never wins
+    //    after switching tabs, then fall back to active / visible / any layout agent in this workspace.
     if (explicitWsId) {
+      const focusedLayoutHit = this.resolveAgentFromWorkspaceLayout(explicitWsId, {
+        tabId: domTabId,
+        domAgentId,
+        exactOnly: false,
+        focusedOnly: true,
+      });
+      if (focusedLayoutHit) {
+        return focusedLayoutHit;
+      }
       const activeId = this.activeAgentByWorkspace.get(explicitWsId);
       if (activeId) {
         const active = this.agentsById.get(activeId);
@@ -709,6 +735,9 @@ export class ShareModalStore {
 
   pushToast(message: string, variant: "success" | "error" | "info" = "info"): void {
     if (this.disposed) return;
+    if (showCenterWebToast(message, { variant, theme: this.theme })) {
+      return;
+    }
     const fallbackToast = this.getLatestFallbackToast();
     if (!this.isHostRegistered(this.state.primaryHostId) && fallbackToast) {
       if (variant === "error") {

@@ -39,14 +39,12 @@ function getSettingsStrings(lang: DashboardLanguage) {
       secPills: "Composer Pills",
       pillLayout: "Pill Layout Mode",
       pillLayoutHint: "Separate shows individual metric pills above the composer; Merged combines them into 1 pill",
-      pillSeparate: "Separate Pills (Speed / Token / Quota / Context) (Default)",
+      pillSeparate: "Separate Pills (Speed / Token / Context) (Default)",
       pillMerged: "Merged Single Pill",
       showSpeed: "Output Speed (tok/s)",
       showSpeedHint: "Show live and latest decode speed in the composer bar",
       showToken: "Tokens & Cache Hit Rate",
       showTokenHint: "Show session total tokens & cache hit rate; tap for cost, breakdown, and daily/monthly totals",
-      showQuota: "5h / Weekly Quota",
-      showQuotaHint: "Follows provider quota (Claude / Codex native; Antigravity reads Paseo host manual-refresh cache only, zero extra probing)",
       showContext: "Context Window Pill",
       showContextHint: "Show context occupancy %; tap for optical vial, breakdown, trend, and manual /compact",
       iconStyle: "Context Pill Icon Style",
@@ -93,14 +91,12 @@ function getSettingsStrings(lang: DashboardLanguage) {
       secPills: "輸入框膠囊顯示",
       pillLayout: "膠囊排布模式",
       pillLayoutHint: "獨立模式在輸入框上方分別展示各指標膠囊；合併模式收斂為 1 個緊湊膠囊",
-      pillSeparate: "獨立膠囊（速度 / Token / 額度 / 上下文）（預設）",
+      pillSeparate: "獨立膠囊（速度 / Token / 上下文）（預設）",
       pillMerged: "精簡合併為 1 個膠囊",
       showSpeed: "輸出速度 (tok/s)",
       showSpeedHint: "在輸入框欄顯示即時與最近一輪輸出速度",
       showToken: "Token 與快取命中率",
       showTokenHint: "顯示目前會話總 Token 與快取命中率，點擊查看費用、構成與今日/本月用量",
-      showQuota: "5h / 週額度配額",
-      showQuotaHint: "自動跟隨目前渠道顯示剩餘額度（Claude / Codex 跟隨原生；Antigravity 僅唯讀 Paseo 宿主手動重新整理快取，零額外探測）",
       showContext: "上下文視窗占用膠囊",
       showContextHint: "顯示目前上下文占用百分比，點擊查看光學淺水瓶、分類構成、趨勢圖與一鍵壓縮",
       iconStyle: "上下文膠囊圖示樣式",
@@ -146,14 +142,12 @@ function getSettingsStrings(lang: DashboardLanguage) {
     secPills: "输入框胶囊显示",
     pillLayout: "胶囊排布模式",
     pillLayoutHint: "独立模式在输入框上方分别展示各指标胶囊；合并模式将所有指标收敛为 1 个紧凑胶囊",
-    pillSeparate: "独立胶囊（速度 / Token / 额度 / 上下文）（默认）",
+    pillSeparate: "独立胶囊（速度 / Token / 上下文）（默认）",
     pillMerged: "精简合并为 1 个胶囊",
     showSpeed: "输出速度 (tok/s)",
     showSpeedHint: "在输入框栏显示实时与最近一轮输出速度",
     showToken: "Token 与缓存命中率",
     showTokenHint: "显示当前会话总 Token 与缓存命中率，点击查看费用、构成与今日/本月用量",
-    showQuota: "5h / 周额度配额",
-    showQuotaHint: "自动跟随当前渠道显示剩余额度（Claude / Codex 跟随原生；Antigravity 仅只读 Paseo 宿主手动刷新缓存，零额外探测）",
     showContext: "上下文窗口占用胶囊",
     showContextHint: "显示当前上下文占用百分比，点击查看光学浅水瓶、分类构成、趋势图与一键压缩",
     iconStyle: "上下文胶囊图标样式",
@@ -279,13 +273,6 @@ export function DashboardSettingsScreen({ theme, layout }: PluginSurfaceProps) {
             value={values.showTokenPill}
             disabled={disabled || values.pillLayout !== "separate"}
             onValueChange={(v) => void update({ showTokenPill: v })}
-          />
-          <SettingsSwitch
-            label={s.showQuota}
-            hint={s.showQuotaHint}
-            value={values.showQuotaPill}
-            disabled={disabled || values.pillLayout !== "separate"}
-            onValueChange={(v) => void update({ showQuotaPill: v })}
           />
           <SettingsSwitch
             label={s.showContext}

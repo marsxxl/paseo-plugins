@@ -10,8 +10,9 @@ import {
   SettingsSwitch,
   Shortcut,
   useToast,
+  type ToastApi,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import {
   DEFAULT_TASKS_SETTINGS,
@@ -22,9 +23,11 @@ import {
   type LaneWidth,
   type SidebarCountsMode,
   type SidebarPlacement,
+  type SidebarStyle,
   type TasksBoardSettings,
 } from "../shared/contracts";
 import { useTasksBoardSnapshot, type TasksBoardStore } from "./tasks-store";
+import { showBoardCenterToast } from "./web";
 
 function ShortcutBadgeWithFallback({
   action,
@@ -57,7 +60,32 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
   return function TasksSettingsScreen({ theme, layout }: PluginSurfaceProps) {
     const settings = useSettings(tasksBoardSettings);
     const snap = useTasksBoardSnapshot(store);
-    const toast = useToast();
+    const nativeToast = useToast();
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+    const toast = useMemo<ToastApi>(
+      () => ({
+        show(message, options) {
+          if (
+            showBoardCenterToast(message, {
+              variant: options?.variant ?? "info",
+              durationMs: options?.durationMs,
+              theme: themeRef.current,
+            })
+          ) {
+            return;
+          }
+          nativeToast.show(message, options);
+        },
+        error(message) {
+          if (showBoardCenterToast(message, { variant: "error", theme: themeRef.current })) {
+            return;
+          }
+          nativeToast.error(message);
+        },
+      }),
+      [nativeToast],
+    );
     const pendingRef = useRef<TasksBoardSettings | null>(null);
     const inFlightRef = useRef(false);
     const retriesRef = useRef(0);
@@ -285,9 +313,24 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
               ]}
               onValueChange={(sidebarPlacement) => patch({ sidebarPlacement })}
             />
+            <SettingsSelect<SidebarStyle>
+              label={strings.setSidebarStyleLabel}
+              hint={strings.setSidebarStyleHint}
+              value={values.sidebarPlacement === "sidebar_footer" ? "classic" : values.sidebarStyle}
+              disabled={values.sidebarPlacement !== "sidebar_header"}
+              options={[
+                { value: "classic", label: strings.setStyleClassic },
+                { value: "overview", label: strings.setStyleOverview },
+              ]}
+              onValueChange={(sidebarStyle) => patch({ sidebarStyle })}
+            />
             <SettingsSelect<SidebarCountsMode>
               label={strings.setSidebarCountsLabel}
               value={values.sidebarCounts}
+              disabled={
+                values.sidebarPlacement === "hidden" ||
+                (values.sidebarPlacement === "sidebar_header" && values.sidebarStyle === "overview")
+              }
               options={[
                 { value: "all", label: strings.setCountsAll },
                 { value: "input_only", label: strings.setCountsInputOnly },

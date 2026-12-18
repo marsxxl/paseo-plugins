@@ -1,6 +1,8 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import {
   isAntigravityProvider,
+  TASKS_NAV_ACTIONS,
+  TASKS_NAV_SCOPE,
   TASKS_SCREEN_ID,
   TASKS_SETTINGS_ID,
   type SidebarPlacement,
@@ -53,6 +55,32 @@ export default function contribute(client: PluginClientContext) {
     action: "open-tasks-board",
     combo: "Mod+Shift+Y",
   });
+
+  // Register Paseo-scoped board navigation shortcuts (H/J/K/L) so users can customize or clear
+  // them in Settings > Shortcuts without colliding with host or input bindings.
+  const navCleanups: Array<() => void> = [];
+  const navSpecs: ReadonlyArray<{ id: string; combo: string; title: string }> = [
+    { id: TASKS_NAV_ACTIONS.prevLane, combo: "H", title: store.getStrings().navActionPrevLane },
+    { id: TASKS_NAV_ACTIONS.nextCard, combo: "J", title: store.getStrings().navActionNextCard },
+    { id: TASKS_NAV_ACTIONS.prevCard, combo: "K", title: store.getStrings().navActionPrevCard },
+    { id: TASKS_NAV_ACTIONS.nextLane, combo: "L", title: store.getStrings().navActionNextLane },
+  ];
+  for (const spec of navSpecs) {
+    const removeAct = client.addAction({
+      id: spec.id,
+      title: spec.title,
+      context: "global",
+    });
+    const removeBind = client.addKeybinding({
+      action: spec.id,
+      combo: spec.combo,
+      when: { scope: TASKS_NAV_SCOPE },
+    });
+    navCleanups.push(() => {
+      removeBind();
+      removeAct();
+    });
+  }
 
   const removeCommand = client.addCommandCenterItem({
     id: "open-tasks-board",
@@ -142,6 +170,9 @@ export default function contribute(client: PluginClientContext) {
     unsubStore();
     removeSidebarEntry?.();
     removeCommand();
+    for (const cleanup of navCleanups) {
+      cleanup();
+    }
     removeOpenBoardKeybinding();
     removeOpenBoardAction();
     removeSettingsScreen();

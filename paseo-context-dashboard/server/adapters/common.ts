@@ -16,7 +16,6 @@ import {
   type ContextSplitSnapshot,
   type ContextToolStat,
   type ContextTrendPoint,
-  type QuotaSnapshot,
 } from "../../shared/contracts.js";
 
 export interface AgentMatchHint {
@@ -80,7 +79,6 @@ export interface ParsedSessionLog {
   sampledOutputTokens: number;
   sampleCount: number;
   speedHistory: number[];
-  embeddedQuota?: Partial<QuotaSnapshot> | null;
 }
 
 export const MAX_REALISTIC_TOK_PER_SEC = 500;

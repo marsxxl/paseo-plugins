@@ -1,5 +1,9 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import {
+  type ArchivedEmptyWorkspaceSummary,
+  listDeletedWorkspacesRpc,
+} from "../shared/contracts";
+import {
   type CindyUiSettings,
   DEFAULT_CINDY_UI_SETTINGS,
   MAX_FAVORITE_MODELS,
@@ -9,6 +13,7 @@ import {
 import {
   applyHideNativeModelControls,
   readCachedHideNativeModelControls,
+  syncHiddenDeletedWorkspacesCss,
 } from "./web";
 
 export interface ProviderThinkingOptionInfo {
@@ -22,8 +27,14 @@ export interface ProviderModelInfo {
   readonly id: string;
   readonly label: string;
   readonly description?: string;
+  readonly legacy?: boolean;
   readonly defaultThinkingOptionId: string | null;
   readonly thinkingOptions: readonly ProviderThinkingOptionInfo[];
+}
+
+export interface ProviderModelGroupInfo {
+  readonly label: string;
+  readonly modelIds: readonly string[];
 }
 
 export interface ProviderCatalogEntry {
@@ -31,6 +42,8 @@ export interface ProviderCatalogEntry {
   readonly label: string;
   readonly status: string;
   readonly iconSvg?: string;
+  readonly shownModels?: readonly string[];
+  readonly modelGroups?: readonly ProviderModelGroupInfo[];
   readonly models: readonly ProviderModelInfo[];
 }
 
@@ -42,6 +55,8 @@ export interface OptimisticAgentPatch {
 
 const MAX_OPTIMISTIC_AGENT_PATCHES = 32;
 const OPTIMISTIC_PATCH_TTL_MS = 2_500;
+const MAX_CACHED_DELETED_WORKSPACES = 500;
+const INITIAL_DELETED_SYNC_DELAY_MS = 180;
 
 type SettingsPatchFn = (
   patch: Partial<CindyUiSettings> | ((current: CindyUiSettings) => Partial<CindyUiSettings>),
@@ -118,11 +133,51 @@ function normalizeProviderEntries(rawEntries: readonly unknown[]): ProviderCatal
         id,
         label: mLabel,
         description,
+        ...(mRec.legacy === true ? { legacy: true } : {}),
         defaultThinkingOptionId,
         thinkingOptions,
       });
     }
-    result.push({ provider, label, status, iconSvg, models });
+    const shownModels = Array.isArray(rec.shownModels)
+      ? rec.shownModels.filter(
+          (id): id is string => typeof id === "string" && id.trim().length > 0,
+        )
+      : undefined;
+    const rawModelGroups = Array.isArray(rec.modelGroups) ? rec.modelGroups : [];
+    const modelGroups: ProviderModelGroupInfo[] = [];
+    for (const grp of rawModelGroups) {
+      if (!grp || typeof grp !== "object") continue;
+      const gRec = grp as Record<string, unknown>;
+      const gLabel = typeof gRec.label === "string" ? gRec.label.trim() : "";
+      const ids: string[] = [];
+      if (Array.isArray(gRec.modelIds)) {
+        for (const id of gRec.modelIds) {
+          if (typeof id === "string" && id.trim()) ids.push(id.trim());
+        }
+      }
+      if (Array.isArray(gRec.models)) {
+        for (const m of gRec.models) {
+          if (typeof m === "string" && m.trim()) {
+            ids.push(m.trim());
+          } else if (m && typeof m === "object") {
+            const id = (m as { id?: unknown }).id;
+            if (typeof id === "string" && id.trim()) ids.push(id.trim());
+          }
+        }
+      }
+      if (ids.length > 0) {
+        modelGroups.push({ label: gLabel || label, modelIds: ids });
+      }
+    }
+    result.push({
+      provider,
+      label,
+      status,
+      iconSvg,
+      ...(shownModels && shownModels.length > 0 ? { shownModels } : {}),
+      ...(modelGroups.length > 0 ? { modelGroups } : {}),
+      models,
+    });
   }
   return result;
 }
@@ -148,6 +203,12 @@ export class CindyRuntimeStore {
   private settingsListeners = new Set<() => void>();
   private providerListeners = new Set<() => void>();
   private agentListeners = new Set<(agentId: string) => void>();
+  private deletedWorkspaceIds: string[] = [];
+  private orphanEmptyWorkspaces: readonly ArchivedEmptyWorkspaceSummary[] = [];
+  private purgeableDeletedCount = 0;
+  private deletedListeners = new Set<() => void>();
+  private initialDeletedSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private deletedRefreshInFlight = false;
   private settingsPatchers = new Set<SettingsPatchFn>();
   private pendingPatches: Array<
     Partial<CindyUiSettings> | ((current: CindyUiSettings) => Partial<CindyUiSettings>)
@@ -184,18 +245,27 @@ export class CindyRuntimeStore {
       // Older or offline host; initial snapshot remains valid.
     }
 
-    // 2. Defer initial provider catalog snapshot off synchronous `contribute(client)` turn
-    //    so CindySidebarView and UI styles commit immediately with zero boot stall.
+    // 2. Defer initial provider catalog snapshot & deleted-workspace CSS tombstone sync off the
+    //    synchronous `contribute(client)` turn so CindySidebarView commits with zero boot stall.
     void Promise.resolve().then(() => {
       if (this.disposed) return;
       void this.refreshProviders();
     });
+    this.initialDeletedSyncTimer = setTimeout(() => {
+      this.initialDeletedSyncTimer = null;
+      if (this.disposed) return;
+      void this.refreshDeletedWorkspaces();
+    }, INITIAL_DELETED_SYNC_DELAY_MS);
   }
 
   dispose(): void {
     this.disposed = true;
     this.unsubProviders?.();
     this.unsubProviders = null;
+    if (this.initialDeletedSyncTimer) {
+      clearTimeout(this.initialDeletedSyncTimer);
+      this.initialDeletedSyncTimer = null;
+    }
     for (const timer of this.optimisticTimers.values()) {
       clearTimeout(timer);
     }
@@ -206,6 +276,10 @@ export class CindyRuntimeStore {
     this.settingsListeners.clear();
     this.providerListeners.clear();
     this.agentListeners.clear();
+    this.deletedListeners.clear();
+    this.deletedWorkspaceIds = [];
+    this.orphanEmptyWorkspaces = [];
+    this.purgeableDeletedCount = 0;
     this.modelIndexByProvider.clear();
     this.modelIndexById.clear();
   }
@@ -434,6 +508,84 @@ export class CindyRuntimeStore {
     applyHideNativeModelControls(shouldHide, persist);
   }
 
+  // --- Deleted Workspace Tombstone Sync (Command Center CSS hiding + physical purge count) ---
+
+  async refreshDeletedWorkspaces(options?: { readonly includeOrphans?: boolean }): Promise<void> {
+    if (this.disposed || this.deletedRefreshInFlight) return;
+    const includeOrphans = options?.includeOrphans === true;
+    this.deletedRefreshInFlight = true;
+    try {
+      const res = await this.client.rpc(listDeletedWorkspacesRpc, {
+        ...(includeOrphans ? { includeOrphans: true } : {}),
+      });
+      if (this.disposed) return;
+      const nextIds = Array.isArray(res.workspaceIds)
+        ? res.workspaceIds.slice(-MAX_CACHED_DELETED_WORKSPACES)
+        : [];
+      this.deletedWorkspaceIds = nextIds;
+      if (includeOrphans) {
+        this.orphanEmptyWorkspaces = Array.isArray(res.orphanEmptyWorkspaces)
+          ? res.orphanEmptyWorkspaces.slice(0, MAX_CACHED_DELETED_WORKSPACES)
+          : [];
+      }
+      this.purgeableDeletedCount =
+        typeof res.purgeableCount === "number" && res.purgeableCount >= 0
+          ? res.purgeableCount
+          : nextIds.length;
+      syncHiddenDeletedWorkspacesCss(this.deletedWorkspaceIds);
+      this.emitDeleted();
+    } catch {
+      // Older or offline server; keep last known CSS tombstones.
+    } finally {
+      this.deletedRefreshInFlight = false;
+    }
+  }
+
+  recordDeletedWorkspace(workspaceId: string): void {
+    if (this.disposed) return;
+    const id = workspaceId.trim();
+    if (!id) return;
+    const existedInTombstones = this.deletedWorkspaceIds.includes(id);
+    const next = this.deletedWorkspaceIds.filter((item) => item !== id);
+    next.push(id);
+    this.deletedWorkspaceIds =
+      next.length > MAX_CACHED_DELETED_WORKSPACES
+        ? next.slice(next.length - MAX_CACHED_DELETED_WORKSPACES)
+        : next;
+    this.orphanEmptyWorkspaces = this.orphanEmptyWorkspaces.filter(
+      (item) => item.workspaceId !== id,
+    );
+    if (!existedInTombstones) {
+      this.purgeableDeletedCount = Math.max(
+        this.deletedWorkspaceIds.length,
+        this.purgeableDeletedCount + 1,
+      );
+    }
+    syncHiddenDeletedWorkspacesCss(this.deletedWorkspaceIds);
+    this.emitDeleted();
+  }
+
+  clearPurgedWorkspaces(): void {
+    if (this.disposed) return;
+    this.deletedWorkspaceIds = [];
+    this.orphanEmptyWorkspaces = [];
+    this.purgeableDeletedCount = 0;
+    syncHiddenDeletedWorkspacesCss([]);
+    this.emitDeleted();
+  }
+
+  getPurgeableDeletedCount = (): number => this.purgeableDeletedCount;
+
+  getOrphanEmptyWorkspaces = (): readonly ArchivedEmptyWorkspaceSummary[] =>
+    this.orphanEmptyWorkspaces;
+
+  subscribeDeletedWorkspaces = (listener: () => void): (() => void) => {
+    this.deletedListeners.add(listener);
+    return () => {
+      this.deletedListeners.delete(listener);
+    };
+  };
+
   // --- Read & Subscribe APIs ---
 
   getSettings = (): CindyUiSettings => this.settings;
@@ -481,5 +633,9 @@ export class CindyRuntimeStore {
 
   private emitAgent(agentId: string): void {
     for (const cb of Array.from(this.agentListeners)) cb(agentId);
+  }
+
+  private emitDeleted(): void {
+    for (const cb of Array.from(this.deletedListeners)) cb();
   }
 }

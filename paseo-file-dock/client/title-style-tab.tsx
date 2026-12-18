@@ -18,7 +18,11 @@ import {
   type SettingsInputHandle,
 } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
-import { titleStyleSettings, type TitleStyleSettings } from "../shared/contracts";
+import {
+  listTitleModelsRpc,
+  titleStyleSettings,
+  type TitleStyleSettings,
+} from "../shared/contracts";
 import {
   BUILTIN_PRESETS,
   TITLE_DETAILS,
@@ -263,6 +267,19 @@ function TitleStyleEditor({
   const readSettingsRpc = useRpc(TITLE_STYLE_SETTINGS_RPC.read);
   const writeSettingsRpc = useRpc(TITLE_STYLE_SETTINGS_RPC.write);
   const resetSettingsRpc = useRpc(TITLE_STYLE_SETTINGS_RPC.reset);
+  const listTitleModels = useRpc(listTitleModelsRpc);
+  const [modelGroups, setModelGroups] = useState<
+    ReadonlyArray<{
+      readonly provider: string;
+      readonly providerLabel: string;
+      readonly groupLabel: string;
+      readonly models: ReadonlyArray<{
+        readonly id: string;
+        readonly label: string;
+        readonly value: string;
+      }>;
+    }>
+  >([]);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const rpcRef = useRef({ readSettingsRpc, writeSettingsRpc, resetSettingsRpc });
@@ -468,6 +485,28 @@ function TitleStyleEditor({
     localDirtyRef.current = true;
     lastFailedDraftKeyRef.current = null;
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void listTitleModels({})
+      .then((res) => {
+        if (alive && Array.isArray(res.groups)) {
+          setModelGroups(res.groups);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [listTitleModels]);
+
+  const handleSelectQuickModel = useCallback(
+    (modelValue: string) => {
+      enqueueImmediate((current) => ({ ...current, model: modelValue }));
+      modelInputRef.current?.replaceText(modelValue);
+    },
+    [enqueueImmediate],
+  );
 
   const textDirty = settings.status === "ready" && isDraftDirty(draft, settings.values);
 
@@ -682,6 +721,86 @@ function TitleStyleEditor({
             onChangeText={handleChangeModel}
             disabled={loading}
           />
+          {modelGroups.length > 0 ? (
+            <SettingsRow label={strings.tsQuickModelsLabel} hint={strings.tsQuickModelsHint}>
+              <View style={{ gap: 8, marginTop: 4 }}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  <Pressable
+                    disabled={loading}
+                    onPress={() => handleSelectQuickModel("")}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor:
+                        draft.model.trim() === "" ? theme.colors.accent : theme.colors.border,
+                      backgroundColor:
+                        draft.model.trim() === "" ? theme.colors.surface2 : theme.colors.surface1,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: draft.model.trim() === "" ? "600" : "500",
+                        color:
+                          draft.model.trim() === ""
+                            ? theme.colors.accent
+                            : theme.colors.foreground,
+                      }}
+                    >
+                      {strings.tsQuickModelsAuto}
+                    </Text>
+                  </Pressable>
+                </View>
+                {modelGroups.map((group) => (
+                  <View key={`${group.provider}:${group.groupLabel}`} style={{ gap: 4 }}>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: "600",
+                        color: theme.colors.foregroundMuted,
+                      }}
+                    >
+                      {group.groupLabel}
+                    </Text>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      {group.models.slice(0, 12).map((item) => {
+                        const selected = draft.model.trim() === item.value;
+                        return (
+                          <Pressable
+                            key={item.value}
+                            disabled={loading}
+                            onPress={() => handleSelectQuickModel(item.value)}
+                            style={{
+                              paddingHorizontal: 9,
+                              paddingVertical: 4,
+                              borderRadius: 999,
+                              borderWidth: 1,
+                              borderColor: selected ? theme.colors.accent : theme.colors.border,
+                              backgroundColor: selected
+                                ? theme.colors.surface2
+                                : theme.colors.surface1,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 11.5,
+                                fontWeight: selected ? "600" : "400",
+                                color: selected ? theme.colors.accent : theme.colors.foreground,
+                              }}
+                            >
+                              {item.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </SettingsRow>
+          ) : null}
           <SettingsRow label={strings.tsRetitleTipLabel} hint={strings.tsRetitleTipHint} />
           {settings.saveError ? (
             <SettingsRow label={strings.tabTitleStyle} error={strings.tsSaveFailed} />

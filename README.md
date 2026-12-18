@@ -2,11 +2,22 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-A curated monorepo of 8 lightweight, productivity-focused plugins for [Paseo](https://paseo.sh) — covering curated themes, a Cindy-style sidebar & unified model picker, multi-lane Kanban agent management, real-time context & token telemetry, conversation navigation & global search, side-panel file preview, 2× PNG conversation sharing, and live turn progress tracking.
+A curated monorepo of 8 lightweight, productivity-focused plugins for [Paseo](https://paseo.sh) — covering curated themes, a Cindy-style sidebar & unified model picker, multi-lane Kanban agent management, real-time context & token telemetry, conversation navigation & global search, side-panel file preview & IDE launch, 2× PNG conversation sharing, and live turn progress tracking.
 
-- **Local-first & lightweight**: Pure-client architecture wherever possible (`Theme Studio`, `Work Progress`), bounded caches, and lazy-loaded server modules.
-- **Safety-first**: Zero external telemetry, zero Antigravity quota probing, zero background headless Antigravity sessions, and zero automatic permission approvals for Antigravity.
-- **Monorepo-friendly**: Install any plugin individually straight from GitHub without cloning the whole repository.
+- **Local-first & lightweight**: Pure-client zero-subprocess architecture wherever possible (`Theme Studio`, `Work Progress`), bounded caches, scoped DOM hooks, and lazy-loaded server modules.
+- **Safety-first**: Zero external telemetry, zero account/plan quota collection, probing, or display across all providers, zero background headless Antigravity sessions, and zero automatic permission approvals for Antigravity.
+- **Monorepo-friendly**: Each plugin declares an explicit `gitFiles` allowlist and bilingual `OVERVIEW.md` / `OVERVIEW.zh-CN.md` docs — install or update any plugin individually straight from GitHub without cloning the whole repository.
+
+---
+
+## What's New (Paseo 0.21.6 SDK)
+
+- **All 8 plugins**: Upgraded to `@getpaseo/plugin@0.21.6`, added explicit `gitFiles` packaging allowlists, completed bilingual `OVERVIEW.zh-CN.md` documentation for all 8 plugins, unified calibrated optical UI & centered toast polish, and added root npm workspaces (`npm run typecheck`).
+- **Context Dashboard**: Fully removed all account/plan quota collection, probing, and display across all providers for strict account safety, focusing purely on local read-only context, token, speed, global analytics, and shareable receipts.
+- **File & Chat Dock**: Added file-chip hover preview cards, auto-detected external IDE/editor launch (Cursor, VS Code, Zed, Sublime Text, Xcode, JetBrains, Neovim, Vim) with line-number jump, split-editor open action, native PDF file preview panel, streaming OpenAI-compatible selection translation (with daemon-local `0600` API key storage & Google/Antigravity host blocking), and grouped safe model presets for workspace auto-naming.
+- **Tasks Board**: Added Grouped Overview sidebar card style, non-marking in-board conversation preview, and customizable Paseo-scoped `H`/`J`/`K`/`L` navigation keybindings.
+- **Cindy UI**: Added empty archived workspace tombstone tracking & one-click physical purge (with running-agent safety guard and daemon-shutdown auto-flush) plus cleaner collapsible model groups.
+- **Work Progress**: Added a docked collapsible chat-footer progress bar (auto-yielding for permission/question prompts) and waiting-for-input sidebar badges.
 
 ---
 
@@ -14,14 +25,14 @@ A curated monorepo of 8 lightweight, productivity-focused plugins for [Paseo](ht
 
 | Icon | Plugin | Runtime | Min Paseo | Highlights |
 | :---: | --- | :---: | :---: | --- |
-| <img src="./paseo-theme-studio/assets/icon.png" width="40" alt="Theme Studio" /> | **[Theme Studio](./paseo-theme-studio/OVERVIEW.md)**<br/>`paseo-theme-studio` | Client | `>=0.21.0` | 18 curated light/dark themes (Ivory, Codex, Claude, Porcelain, TE, Liquid, Matcha, Nothing, Rosé Pine), 14-token visual editor, per-theme materials, Markdown presets & Chinese UI localization. |
-| <img src="./paseo-cindy-ui/assets/icon.png" width="40" alt="Cindy UI" /> | **[Cindy UI](./paseo-cindy-ui/OVERVIEW.md)**<br/>`paseo-cindy-ui` | Client + Server | `>=0.21.0` | Minimal dual-state sidebar, unified model picker (48px provider rail, instant search, favorites, absolute-tier `EffortSlider`), collapsible Archived section & permanent conversation deletion. |
-| <img src="./paseo-tasks-board/assets/icon.png" width="40" alt="Tasks Board" /> | **[Tasks Board](./paseo-tasks-board/OVERVIEW.md)**<br/>`paseo-tasks-board` | Client + Server | `>=0.21.0` | Multi-lane Kanban board (Waiting / Running / Review / Done / Archived), `1`/`2`/`3` keyboard permission approval, sidebar status badges & resizable details inspector. |
-| <img src="./paseo-context-dashboard/assets/icon.png" width="40" alt="Context Dashboard" /> | **[Context Dashboard](./paseo-context-dashboard/OVERVIEW.md)**<br/>`paseo-context-dashboard` | Client + Server | `>=0.21.0` | Live context window optical vial, decode speed (`tok/s`), cache hit rate, 48-week activity heatmap, one-click manual `/compact` & shareable AI usage receipts. |
+| <img src="./paseo-theme-studio/assets/icon.png" width="40" alt="Theme Studio" /> | **[Theme Studio](./paseo-theme-studio/OVERVIEW.md)**<br/>`paseo-theme-studio` | Client | `>=0.21.0` | 18 curated light/dark themes (Ivory, Codex, Claude, Porcelain, TE, Liquid, Matcha, Nothing, Rosé Pine), 14-token visual editor, per-theme materials, Markdown presets with auto-balanced tables & Chinese UI localization. |
+| <img src="./paseo-cindy-ui/assets/icon.png" width="40" alt="Cindy UI" /> | **[Cindy UI](./paseo-cindy-ui/OVERVIEW.md)**<br/>`paseo-cindy-ui` | Client + Server | `>=0.21.0` | Minimal dual-state sidebar, unified model picker (48px provider rail, instant search, favorites, collapsible model groups, absolute-tier `EffortSlider`), lazy Archived section, permanent conversation deletion & empty-workspace physical purge. |
+| <img src="./paseo-tasks-board/assets/icon.png" width="40" alt="Tasks Board" /> | **[Tasks Board](./paseo-tasks-board/OVERVIEW.md)**<br/>`paseo-tasks-board` | Client + Server | `>=0.21.0` | Multi-lane Kanban board (Waiting / Running / Review / Done / Archived), `1`/`2`/`3` keyboard permission approval, customizable `H`/`J`/`K`/`L` navigation, Grouped Overview sidebar card, in-board chat preview & resizable details inspector. |
+| <img src="./paseo-context-dashboard/assets/icon.png" width="40" alt="Context Dashboard" /> | **[Context Dashboard](./paseo-context-dashboard/OVERVIEW.md)**<br/>`paseo-context-dashboard` | Client + Server | `>=0.21.0` | Pure local read-only telemetry (zero quota probing): 1M optical context vial, 8-category breakdown, decode speed (`tok/s`), cache hit rate, 48-week heatmap, manual `/compact` & shareable @2× PNG usage receipts. |
 | <img src="./paseo-chat-navigator/assets/icon.png" width="40" alt="Chat Navigator" /> | **[Chat Navigator & Search](./paseo-chat-navigator/OVERVIEW.md)**<br/>`paseo-chat-navigator` | Client + Server | `>=0.21.0` | Right-side conversation TOC outline, sticky current prompt bar, persistent starred bookmarks, fast cross-provider full-text chat search & verbose tool-call compaction. |
-| <img src="./paseo-file-dock/assets/icon.png" width="40" alt="File & Chat Dock" /> | **[File & Chat Dock](./paseo-file-dock/OVERVIEW.md)**<br/>`paseo-file-dock` | Client + Server | `>=0.21.0` | Right-side multi-tab file preview (code, HTML, CSV, Markdown, images, PDF), interactive chat file chips, drag-to-composer pills, selection quote & translate, table export & workspace auto-naming. |
-| <img src="./paseo-share-image/assets/icon.png" width="40" alt="Share as Image" /> | **[Share as Image](./paseo-share-image/OVERVIEW.md)**<br/>`paseo-share-image` | Client + Server | `>=0.21.0` | Instant client-side preview modal exporting conversations as crisp 2× PNG cards (Chat 420px / Post 680px, 6 backdrops, Light/Dark, local path masking) or structured Markdown. |
-| <img src="./paseo-work-progress/assets/icon.png" width="40" alt="Work Progress" /> | **[Work Progress](./paseo-work-progress/OVERVIEW.md)**<br/>`paseo-work-progress` | Client | `>=0.21.0` | Unified live plan checklist & turn progress across Antigravity (`update_steps`), Claude (`TodoWrite`/`Task*`), Codex (`update_plan`) & Paseo `todo` in timeline, composer pill & sidebar badge. |
+| <img src="./paseo-file-dock/assets/icon.png" width="40" alt="File & Chat Dock" /> | **[File & Chat Dock](./paseo-file-dock/OVERVIEW.md)**<br/>`paseo-file-dock` | Client + Server | `>=0.21.0` | Multi-tab file preview & native HTML/CSV/PDF panels, file-chip hover cards, external IDE/editor launch & split-editor open, drag-to-composer pills, selection quote & streaming translate (MyMemory / OpenAI-compatible), table export & workspace auto-naming. |
+| <img src="./paseo-share-image/assets/icon.png" width="40" alt="Share as Image" /> | **[Share as Image](./paseo-share-image/OVERVIEW.md)**<br/>`paseo-share-image` | Client + Server | `>=0.21.0` | Instant centered preview modal & turn-footer quick actions exporting conversations as crisp 2× PNG cards (Chat 420px / Post 680px, 6 backdrops, Light/Dark, local path masking) or structured Markdown. |
+| <img src="./paseo-work-progress/assets/icon.png" width="40" alt="Work Progress" /> | **[Work Progress](./paseo-work-progress/OVERVIEW.md)**<br/>`paseo-work-progress` | Client | `>=0.21.0` | Unified live plan checklist & turn progress across Antigravity (`update_steps`), Claude (`TodoWrite`/`Task*`), Codex (`update_plan`) & Paseo `todo` in docked chat footer, timeline cards, composer pill & sidebar waiting badges. |
 
 ---
 
@@ -98,6 +109,17 @@ paseo plugin update --all --yes
 | Live Timeline Checklist, Popover & Composer Pill | Completed Checklist & Multi-Provider Parsing |
 | --- | --- |
 | ![Work Progress Cover](./paseo-work-progress/assets/cover.png) | ![Work Progress Detail](./paseo-work-progress/assets/detail.png) |
+
+---
+
+## Development
+
+The root `package.json` configures npm workspaces across all 8 plugins so development dependencies are shared locally:
+
+```bash
+npm install
+npm run typecheck
+```
 
 ---
 

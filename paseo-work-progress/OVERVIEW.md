@@ -12,11 +12,12 @@ Requires Paseo 0.21.0 or later. No accounts, tokens, or external tools are requi
 
 Capabilities and settings
 
+- Docked chat footer progress bar: displays a collapsible task checklist directly above the composer while an agent is active (automatically yielding when a question or permission prompt is waiting for input).
 - Composer progress pill: displays current step count, active step title or elapsed time above the composer, opening a full checklist popover with per-step durations and markdown copy.
 - Timeline milestone cards: transforms raw `update_steps`, `TodoWrite`, and `update_plan` tool calls into readable expandable milestone cards, compact single lines, hidden rows, or native rows.
-- Sidebar workspace badge: shows active progress counts under running workspace titles in the sidebar.
+- Sidebar workspace badge: shows active progress counts and waiting-for-input status under workspace titles in the sidebar.
 - Step guidance snippets: 1-click copy of Chinese or English progress guidance prompts in Settings for `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`.
-- Settings: configure timeline display style, idle pill retention, live activity fallback without steps, sidebar badge visibility, and interface language.
+- Settings: configure timeline display style, docked chat footer bar, idle pill retention, live activity fallback without steps, sidebar badge visibility, and interface language.
 
 Data access
 

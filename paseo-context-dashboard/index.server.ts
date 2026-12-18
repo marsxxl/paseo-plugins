@@ -145,11 +145,10 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(
     getAgentTelemetryRpc,
-    async ({ agentId, forceRefresh, allowQuotaFetch, includeTotalsSummary }, { paseo }) => {
+    async ({ agentId, forceRefresh, includeTotalsSummary }, { paseo }) => {
       return getAgentTelemetry(agentId, paseo, {
         forceRefresh: forceRefresh === true,
         allowTimelineBackfill: true,
-        allowQuotaFetch: allowQuotaFetch === true,
         allowRecentDiscovery: false,
         includeTotalsSummary: includeTotalsSummary === true,
       });
@@ -187,18 +186,13 @@ export default function contribute(server: PluginServerContext) {
     return subscribeAgentTelemetry(agentId, context);
   });
 
-  server.handle(refreshTelemetryRpc, async ({ agentId, allowQuotaFetch, forceHostUsageRefresh }, { paseo }) => {
+  server.handle(refreshTelemetryRpc, async ({ agentId }, { paseo }) => {
     if (agentId) {
-      const wantForceHostUsage = forceHostUsageRefresh === true;
-      const wantQuota = allowQuotaFetch === true || wantForceHostUsage;
-      // Preserve other providers' cached host usage entries when doing a targeted provider force-refresh.
-      invalidateAgentCaches(agentId, { invalidateQuota: wantQuota && !wantForceHostUsage });
+      invalidateAgentCaches(agentId);
       const loadedAnalytics = getLoadedGlobalAnalytics();
       const telemetry = await getAgentTelemetry(agentId, paseo, {
         forceRefresh: true,
         allowTimelineBackfill: true,
-        allowQuotaFetch: wantQuota,
-        forceHostUsageRefresh: wantForceHostUsage,
         allowRecentDiscovery: false,
         includeTotalsSummary: loadedAnalytics !== null,
       });

@@ -56,7 +56,6 @@ export const DashboardSettingsSchema = z.object({
   receiptMetric: ReceiptMetricSchema.default("cost"),
   showSpeedPill: z.boolean().default(true),
   showTokenPill: z.boolean().default(true),
-  showQuotaPill: z.boolean().default(true),
   showContextPill: z.boolean().default(true),
 });
 
@@ -80,20 +79,22 @@ export const DEFAULT_DASHBOARD_SETTINGS: DashboardSettings = {
   receiptMetric: "cost",
   showSpeedPill: true,
   showTokenPill: true,
-  showQuotaPill: true,
   showContextPill: true,
 };
 
 export const dashboardSettings = defineSettings({
   id: "preferences",
   scope: "host",
-  version: 3,
+  version: 4,
   schema: DashboardSettingsSchema,
   migrate(values, fromVersion) {
     const rec =
       values && typeof values === "object" ? { ...(values as Record<string, unknown>) } : {};
     if (fromVersion < 3 && (rec.pillLayout === "composer_inline" || !rec.pillLayout)) {
       rec.pillLayout = "separate";
+    }
+    if ("showQuotaPill" in rec) {
+      delete rec.showQuotaPill;
     }
     return rec;
   },

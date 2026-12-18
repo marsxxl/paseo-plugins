@@ -1,6 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
   type AgentRef,
+  openExternalUrl,
   type PluginWorkspacePanelProps,
   useAgent,
   useAgents,
@@ -42,7 +43,7 @@ import {
   stripPreviewMarkdown,
   webStyle,
 } from "./optical-ui";
-import type { ChatNavigatorStore, NavigatorTab } from "./store";
+import { useCenterToast, type ChatNavigatorStore, type NavigatorTab } from "./store";
 import {
   applyTimelineStreamItem,
   compactTimelineEntries,
@@ -51,7 +52,17 @@ import {
   type ConversationTurn,
   type TimelineEntryLike,
 } from "./timeline-turns";
-import { scrollChatToBoundary, scrollToTurnInChat } from "./web";
+import { ensureNavigatorMotionStyles, scrollChatToBoundary, scrollToTurnInChat } from "./web";
+
+function makeScrollProgressRingSvg(progress: number, accent: string, track: string): { svg: string } {
+  const clamped = Math.max(0, Math.min(1, progress));
+  const r = 5.4;
+  const c = 2 * Math.PI * r;
+  const offset = (c * (1 - clamped)).toFixed(2);
+  return {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="${r}" stroke="${track}" stroke-width="1.5"/><circle cx="7" cy="7" r="${r}" stroke="${accent}" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset}" transform="rotate(-90 7 7)"/></svg>`,
+  };
+}
 
 type PaseoClientApi = ReturnType<typeof usePaseo>;
 type AgentTimelineHandle = ReturnType<PaseoClientApi["agents"]["ref"]>["timeline"];
@@ -234,6 +245,7 @@ const OutlineTurnRow = memo(function OutlineTurnRow({
   onJump,
   onToggleStar,
   onCopyPrompt,
+  onRowLayout,
 }: {
   turn: ConversationTurn;
   isCurrentViewport: boolean;
@@ -243,11 +255,31 @@ const OutlineTurnRow = memo(function OutlineTurnRow({
   onJump: (turn: ConversationTurn) => void;
   onToggleStar: (turn: ConversationTurn) => void;
   onCopyPrompt: (text: string) => void;
+  onRowLayout?: (turnIndex: number, y: number, height: number) => void;
 }) {
   const dark = isDarkHostTheme(theme);
+  const [copiedJustNow, setCopiedJustNow] = useState(false);
+  const copyTimerRef = useRef<TimerRef>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const cleanSnippet = turn.assistantSnippet ? stripPreviewMarkdown(turn.assistantSnippet) : "";
   return (
-    <View style={{ position: "relative" }}>
+    <View
+      style={{ position: "relative" }}
+      onLayout={(e) => {
+        if (onRowLayout) {
+          onRowLayout(turn.turnIndex, e.nativeEvent.layout.y, e.nativeEvent.layout.height);
+        }
+      }}
+    >
       {/* Precision timeline rail node aligned with row top */}
       <View
         pointerEvents="none"
@@ -362,10 +394,42 @@ const OutlineTurnRow = memo(function OutlineTurnRow({
                 onPress={(ev) => {
                   ev.stopPropagation?.();
                   onCopyPrompt(turn.promptText || turn.promptTitle);
+                  setCopiedJustNow(true);
+                  if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+                  copyTimerRef.current = setTimeout(() => {
+                    copyTimerRef.current = null;
+                    setCopiedJustNow(false);
+                  }, 1250);
                 }}
-                style={{ padding: 4, borderRadius: 5 }}
+                style={{ padding: 4, borderRadius: 5, position: "relative" }}
               >
-                <Icon name="Copy" size={12} color={theme.colors.foregroundMuted} />
+                {Platform.OS === "web" && copiedJustNow ? (
+                  <View
+                    pointerEvents="none"
+                    {...({ dataSet: { pcnCopyRing: "1" } } as Partial<ViewProps>)}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      right: 0,
+                      bottom: 0,
+                      left: 0,
+                      borderRadius: 5,
+                      borderWidth: 1.5,
+                      borderColor: theme.colors.statusSuccess,
+                    }}
+                  />
+                ) : null}
+                <View
+                  {...(Platform.OS === "web" && copiedJustNow
+                    ? ({ dataSet: { pcnCopyCheck: "1" } } as Partial<ViewProps>)
+                    : {})}
+                >
+                  <Icon
+                    name={copiedJustNow ? "Check" : "Copy"}
+                    size={12}
+                    color={copiedJustNow ? theme.colors.statusSuccess : theme.colors.foregroundMuted}
+                  />
+                </View>
               </Pressable>
             </View>
           </View>
@@ -520,7 +584,7 @@ function OutlineTabView({
   onTurnCountChange?: (count: number) => void;
 }) {
   const paseo = usePaseo();
-  const toast = useToast();
+  const toast = useCenterToast(theme);
   const queryClient = useQueryClient();
   const listBookmarks = useRpc(listBookmarksRpc);
   const upsertBookmark = useRpc(upsertBookmarkRpc);
@@ -570,7 +634,47 @@ function OutlineTabView({
   const requestSeqRef = useRef(0);
   const historyEpochRef = useRef(0);
   const timelineEpochRef = useRef<string | null>(null);
+  const maxSeenSeqRef = useRef(-1);
+  const seenSeqsRef = useRef<Set<number>>(new Set());
+  const prevTurnsRef = useRef<ConversationTurn[]>([]);
   const hasLoadedOlderRef = useRef(false);
+  const rowRectsRef = useRef<Map<number, { y: number; height: number }>>(new Map());
+  const visibleTurnIndexRef = useRef<number | null>(visibleTurnIndex);
+  visibleTurnIndexRef.current = visibleTurnIndex;
+  const [beaconRect, setBeaconRect] = useState<{ y: number; height: number } | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS === "web") ensureNavigatorMotionStyles();
+  }, []);
+
+  const handleTurnRowLayout = useCallback((turnIndex: number, y: number, height: number) => {
+    if (Platform.OS !== "web") return;
+    const prev = rowRectsRef.current.get(turnIndex);
+    if (prev && Math.abs(prev.y - y) <= 0.5 && Math.abs(prev.height - height) <= 0.5) {
+      return;
+    }
+    const next = { y, height };
+    rowRectsRef.current.set(turnIndex, next);
+    if (visibleTurnIndexRef.current === turnIndex) {
+      setBeaconRect(next);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    rowRectsRef.current.clear();
+    setBeaconRect(null);
+  }, [agentId, filterText]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    if (visibleTurnIndex === null) {
+      setBeaconRect(null);
+      return;
+    }
+    const hit = rowRectsRef.current.get(visibleTurnIndex);
+    setBeaconRect(hit ?? null);
+  }, [visibleTurnIndex, filterText]);
 
   // Track mounted outline panel so web bridge can pause completely when both sticky bar and outline are off
   useEffect(() => store.registerOutlinePanelMount(), [store]);
@@ -680,6 +784,11 @@ function OutlineTabView({
           const end = e.seqEnd ?? e.seqStart;
           if (end > maxFetchedSeq) maxFetchedSeq = end;
         }
+        if (replace) {
+          maxSeenSeqRef.current = maxFetchedSeq;
+        } else if (maxFetchedSeq > maxSeenSeqRef.current) {
+          maxSeenSeqRef.current = maxFetchedSeq;
+        }
 
         const compactFetched = compactTimelineEntries(payload.entries);
         const applyBuffered = (
@@ -688,6 +797,9 @@ function OutlineTabView({
           let next = base;
           for (const evt of buffered) {
             if (typeof evt.seq === "number" && evt.seq <= maxFetchedSeq) continue;
+            if (typeof evt.seq === "number" && evt.seq > maxSeenSeqRef.current) {
+              maxSeenSeqRef.current = evt.seq;
+            }
             next = applyTimelineStreamItem(next, evt);
           }
           return capPanelEntries(next);
@@ -803,6 +915,10 @@ function OutlineTabView({
     requestSeqRef.current += 1;
     historyEpochRef.current += 1;
     timelineEpochRef.current = null;
+    maxSeenSeqRef.current = -1;
+    seenSeqsRef.current.clear();
+    rowRectsRef.current.clear();
+    setBeaconRect(null);
     hasLoadedOlderRef.current = false;
     pendingRefetchRef.current = false;
     pendingReplaceRef.current = false;
@@ -813,14 +929,30 @@ function OutlineTabView({
     setStartCursor(null);
     setHasOlder(false);
 
+    const invalidateForRewindOrReplace = (nextEpoch?: string | null) => {
+      if (nextEpoch) {
+        timelineEpochRef.current = nextEpoch;
+      }
+      maxSeenSeqRef.current = -1;
+      seenSeqsRef.current.clear();
+      rowRectsRef.current.clear();
+      setBeaconRect(null);
+      prevTurnsRef.current = [];
+      streamBatchRef.current = [];
+      inFlightStreamQueueRef.current = [];
+      store.clearOutlineSnapshot(agentId);
+      store.setVisibleTurnIndex(null);
+      scheduleRecoveryRefetch(true);
+    };
+
     const sub = paseo.agents.ref(agentId).timeline.subscribe((event: PaseoAgentTimelineEvent) => {
       if (!mountedRef.current) return;
 
-      if (event.event.type === "replacement") {
-        timelineEpochRef.current = event.event.epoch;
-        streamBatchRef.current = [];
-        inFlightStreamQueueRef.current = [];
-        scheduleRecoveryRefetch(true);
+      const rawEvent = event.event as { type?: string; epoch?: string };
+      if (rawEvent.type === "replacement" || rawEvent.type === "rewind") {
+        invalidateForRewindOrReplace(
+          typeof rawEvent.epoch === "string" ? rawEvent.epoch : null,
+        );
         return;
       }
 
@@ -838,11 +970,27 @@ function OutlineTabView({
       }
 
       if (event.epoch && timelineEpochRef.current && event.epoch !== timelineEpochRef.current) {
-        timelineEpochRef.current = event.epoch;
-        streamBatchRef.current = [];
-        inFlightStreamQueueRef.current = [];
-        scheduleRecoveryRefetch(true);
+        invalidateForRewindOrReplace(event.epoch);
         return;
+      }
+
+      if (typeof event.seq === "number") {
+        // Ignore already-seen seq updates/re-deliveries (e.g. tool status patch or reconnect replay);
+        // true rewinds arrive via `replacement`/`rewind` or a new `epoch`.
+        if (maxSeenSeqRef.current >= 0 && event.seq < maxSeenSeqRef.current) {
+          if (!seenSeqsRef.current.has(event.seq)) {
+            seenSeqsRef.current.add(event.seq);
+          }
+        } else {
+          if (event.seq > maxSeenSeqRef.current) {
+            maxSeenSeqRef.current = event.seq;
+          }
+          seenSeqsRef.current.add(event.seq);
+          if (seenSeqsRef.current.size > 1200) {
+            seenSeqsRef.current.clear();
+            seenSeqsRef.current.add(maxSeenSeqRef.current);
+          }
+        }
       }
 
       let incoming: StreamItemPayload | null = null;
@@ -905,7 +1053,7 @@ function OutlineTabView({
         streamFlushTimerRef.current = null;
       }
     };
-  }, [agentId, fetchLatestTimeline, flushStreamBatch, paseo, scheduleRecoveryRefetch]);
+  }, [agentId, fetchLatestTimeline, flushStreamBatch, paseo, scheduleRecoveryRefetch, store]);
 
   const bookmarksQueryKey = useMemo(
     () => ["chat-navigator-bookmarks", "agent", agentId] as const,
@@ -919,7 +1067,6 @@ function OutlineTabView({
   });
 
   const isRunning = agentInfo?.status === "running" || agentInfo?.status === "initializing";
-  const prevTurnsRef = useRef<ConversationTurn[]>([]);
   const allTurns = useMemo(() => {
     const next = parseTimelineTurns(entries, isRunning, prevTurnsRef.current);
     prevTurnsRef.current = next;
@@ -1031,6 +1178,13 @@ function OutlineTabView({
       );
     });
   }, [allTurns, filterText]);
+
+  const isBeaconVisibleInFiltered = useMemo(
+    () =>
+      visibleTurnIndex !== null &&
+      filteredTurns.some((t) => t.turnIndex === visibleTurnIndex),
+    [filteredTurns, visibleTurnIndex],
+  );
 
   const handleJumpToTurn = useCallback(
     (turn: ConversationTurn) => {
@@ -1144,19 +1298,61 @@ function OutlineTabView({
                   toast.show(copy.toastNoActiveChatScroll, { variant: "warning", durationMs: 2200 });
                 }
               }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 3,
-                paddingHorizontal: 7,
-                paddingVertical: 4,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-              }}
+              {...(Platform.OS === "web"
+                ? ({ dataSet: { pcnJumpBtn: "1" } } as Partial<ViewProps>)
+                : {})}
+              style={[
+                {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 7,
+                  paddingVertical: 4,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface1,
+                },
+                webStyle({ cursor: "pointer", transition: "transform 120ms ease, border-color 140ms ease" }),
+              ]}
             >
-              <Icon name="ArrowUpToLine" size={11} color={theme.colors.foregroundMuted} />
+              <View
+                style={{
+                  width: 14,
+                  height: 14,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  position: "relative",
+                }}
+              >
+                {allTurns.length > 1 && visibleTurnIndex !== null ? (
+                  <View pointerEvents="none" style={{ position: "absolute", inset: 0 }}>
+                    <Icon
+                      icon={makeScrollProgressRingSvg(
+                        (visibleTurnIndex - 1) / Math.max(1, allTurns.length - 1),
+                        theme.colors.accent,
+                        theme.colors.border,
+                      )}
+                      size={14}
+                    />
+                  </View>
+                ) : null}
+                <View
+                  {...(Platform.OS === "web"
+                    ? ({ dataSet: { pcnJumpArrow: "up" } } as Partial<ViewProps>)
+                    : {})}
+                >
+                  <Icon
+                    name={allTurns.length > 1 && visibleTurnIndex !== null ? "ArrowUp" : "ArrowUpToLine"}
+                    size={allTurns.length > 1 && visibleTurnIndex !== null ? 8.5 : 11}
+                    color={
+                      allTurns.length > 1 && visibleTurnIndex !== null
+                        ? theme.colors.accent
+                        : theme.colors.foregroundMuted
+                    }
+                  />
+                </View>
+              </View>
               <Text style={{ fontSize: 11, color: theme.colors.foreground }}>
                 {copy.jumpToTop}
               </Text>
@@ -1173,19 +1369,31 @@ function OutlineTabView({
                   toast.show(copy.toastNoActiveChatScroll, { variant: "warning", durationMs: 2200 });
                 }
               }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 3,
-                paddingHorizontal: 7,
-                paddingVertical: 4,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-              }}
+              {...(Platform.OS === "web"
+                ? ({ dataSet: { pcnJumpBtn: "1" } } as Partial<ViewProps>)
+                : {})}
+              style={[
+                {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 7,
+                  paddingVertical: 4,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface1,
+                },
+                webStyle({ cursor: "pointer", transition: "transform 120ms ease, border-color 140ms ease" }),
+              ]}
             >
-              <Icon name="ArrowDownToLine" size={11} color={theme.colors.foregroundMuted} />
+              <View
+                {...(Platform.OS === "web"
+                  ? ({ dataSet: { pcnJumpArrow: "down" } } as Partial<ViewProps>)
+                  : {})}
+              >
+                <Icon name="ArrowDownToLine" size={11} color={theme.colors.foregroundMuted} />
+              </View>
               <Text style={{ fontSize: 11, color: theme.colors.foreground }}>
                 {copy.jumpToLatest}
               </Text>
@@ -1279,7 +1487,7 @@ function OutlineTabView({
             </View>
           ) : (
             <View style={{ position: "relative", paddingLeft: 18, gap: 8.5 }}>
-              {/* Vertical hairline timeline rail */}
+              {/* Vertical hairline timeline rail + shared gliding active beacon */}
               <View
                 pointerEvents="none"
                 style={{
@@ -1292,6 +1500,27 @@ function OutlineTabView({
                   borderRadius: 1,
                 }}
               />
+              {Platform.OS === "web" && beaconRect && isBeaconVisibleInFiltered ? (
+                <View
+                  pointerEvents="none"
+                  {...({ dataSet: { pcnTocRail: "1" } } as Partial<ViewProps>)}
+                  style={[
+                    {
+                      position: "absolute",
+                      left: 7,
+                      top: 0,
+                      width: 2.5,
+                      height: Math.max(22, beaconRect.height - 14),
+                      borderRadius: 99,
+                      backgroundColor: theme.colors.accent,
+                      zIndex: 1,
+                    },
+                    webStyle({
+                      transform: `translate3d(0, ${Math.round(beaconRect.y + 7)}px, 0)`,
+                    }),
+                  ]}
+                />
+              ) : null}
               {filteredTurns.map((turn) => (
                 <OutlineTurnRow
                   key={turn.anchorKey}
@@ -1303,6 +1532,7 @@ function OutlineTabView({
                   onJump={handleJumpToTurn}
                   onToggleStar={handleToggleStar}
                   onCopyPrompt={handleCopyPrompt}
+                  onRowLayout={handleTurnRowLayout}
                 />
               ))}
             </View>
@@ -1657,6 +1887,7 @@ const BookmarkRow = memo(function BookmarkRow({
 
 function BookmarksTabView({
   currentAgentId,
+  hostId,
   theme,
   copy,
   store,
@@ -1664,13 +1895,14 @@ function BookmarksTabView({
   onBookmarkCountChange,
 }: {
   currentAgentId: string | null;
+  hostId?: string;
   theme: PluginTheme;
   copy: NavigatorCopy;
   store: ChatNavigatorStore;
   navigation: PluginWorkspacePanelProps["navigation"];
   onBookmarkCountChange?: (count: number) => void;
 }) {
-  const toast = useToast();
+  const toast = useCenterToast(theme);
   const queryClient = useQueryClient();
   const listBookmarks = useRpc(listBookmarksRpc);
   const updateBookmark = useRpc(updateBookmarkRpc);
@@ -1859,9 +2091,15 @@ function BookmarksTabView({
           agentId: targetAgentId,
           ...(navigation.supportsFocusHost ? { focusHost: true } : {}),
         });
+      } else if (typeof openExternalUrl === "function" && hostId) {
+        void openExternalUrl(
+          `paseo://h/${encodeURIComponent(hostId)}/agent/${encodeURIComponent(targetAgentId)}`,
+        ).catch(() => {
+          // Host declined deep link.
+        });
       }
     },
-    [copy, currentAgentId, navigation, store, theme.colors.accent, toast],
+    [copy, currentAgentId, hostId, navigation, store, theme.colors.accent, toast],
   );
 
   const handleCopy = useCallback(
@@ -1880,7 +2118,9 @@ function BookmarksTabView({
     [copy, toast],
   );
 
-  const hasOpenAgent = Boolean(navigation?.openAgent);
+  const hasOpenAgent = Boolean(
+    navigation?.openAgent || (typeof openExternalUrl === "function" && hostId),
+  );
 
   return (
     <View style={{ flex: 1 }}>
@@ -2134,6 +2374,7 @@ function BookmarksTabView({
 
 export function createNavigatorPanel(store: ChatNavigatorStore) {
   return function NavigatorPanel({
+    host,
     workspaceId,
     theme,
     navigation,
@@ -2340,6 +2581,7 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
         ) : (
           <BookmarksTabView
             currentAgentId={selectedAgentId}
+            hostId={host?.id}
             theme={theme}
             copy={copy}
             store={store}

@@ -28,6 +28,6 @@ Requires Paseo 0.21.0 or newer.
 
 ## Privacy, Safety & Resource Notes
 
-- **Minimal on-demand daemon entrypoint**: Uses a lightweight `index.server.ts` registering only two explicit user-triggered deletion RPCs (`cindy.workspace.delete` and `cindy.agent.delete`, bounded concurrency, cross-host guard, 15s timeout). Zero background timers, zero polling, zero lifecycle hooks, zero global DOM `MutationObserver`, and a single delegated `contextmenu` listener for both active and archived sidebar rows.
+- **Minimal on-demand daemon entrypoint**: Uses a lightweight `index.server.ts` registering only four explicit user-triggered deletion & cleanup RPCs (`cindy.workspace.delete`, `cindy.agent.delete`, `cindy.workspace.deleted-list`, and `cindy.workspace.purge-deleted`, with bounded concurrency, local-host verification, and timeouts) plus a daemon-shutdown flush for deleted-workspace tombstones (`deleted-workspaces.json`). Physical purge restarts the local daemon only when explicitly confirmed by the user. Zero background timers, zero polling, zero global DOM `MutationObserver`, and a single delegated `contextmenu` listener for both active and archived sidebar rows.
 - **Zero quota probing**: Reads only Paseo's cached client provider/agent snapshots and never queries provider quota or Antigravity endpoints.
 - **Local device storage**: Favorites and UI preferences are stored locally via Paseo device-scoped plugin settings.

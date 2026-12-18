@@ -12,6 +12,7 @@ import {
   subscribePreferenceChanges,
   useDashboardPreferences,
 } from "./client/use-telemetry.js";
+import { disposeCenterWebToast, disposeDashboardMotionStyles } from "./client/web.js";
 
 const SESSION_PANEL_ID = "session-dashboard";
 const GLOBAL_SCREEN_ID = "global-dashboard";
@@ -143,7 +144,7 @@ export default function contribute(client: PluginClientContext) {
     title: "打开当前会话上下文与 Token 仪表盘",
     icon: "Gauge",
     context: "agent",
-    keywords: ["context", "token", "cache", "speed", "quota", "dashboard", "上下文"],
+    keywords: ["context", "token", "cache", "speed", "dashboard", "上下文"],
     onSelect({ agent, workspaceLayout }) {
       workspaceLayout.open({ panelId: SESSION_PANEL_ID, params: { agentId: agent.id } });
     },
@@ -176,6 +177,8 @@ export default function contribute(client: PluginClientContext) {
     removeSettings();
     removePanel();
     removeScreen();
+    disposeCenterWebToast();
+    disposeDashboardMotionStyles();
     resetClientTelemetryState();
   };
 }

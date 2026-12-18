@@ -1,3 +1,4 @@
+import type { PluginTheme } from "@getpaseo/plugin";
 import { Platform } from "react-native";
 
 // Minimal DOM interfaces kept strictly inside client/web.ts so tsconfig stays DOM-free.
@@ -177,6 +178,7 @@ const WEB_BRIDGE_SINGLETON_KEY = Symbol.for("paseo.chat-navigator.web");
 const STYLE_TAG_ID = "pcn-chat-navigator-styles";
 const STICKY_BAR_ID = "pcn-sticky-prompt-bar";
 const FALLBACK_TOAST_ID = "pcn-fallback-toast";
+const CENTER_TOAST_ATTR = "data-paseo-center-toast";
 const CHAT_SCROLL_SELECTOR = '[data-testid="agent-chat-scroll"]';
 const USER_MSG_SELECTOR = '[data-testid="user-message"]';
 const DECK_SELECTOR = '[data-testid^="workspace-deck-entry-"]';
@@ -209,6 +211,7 @@ const BLOCKING_OVERLAY_SELECTOR = [
   '[data-testid="chat-outline-preview"]',
   '[data-popover="true"]',
   "#pfd-context-menu",
+  "#pfd-file-hover-card",
   "#pfd-selection-toolbar",
   "#pfd-translate-popover",
   "#pfd-table-toolbar",
@@ -316,15 +319,34 @@ function isExcludedChatScroll(el: WebElement): boolean {
   return false;
 }
 
+function isDeckHiddenFast(deck: WebElement): boolean {
+  if (deck.isConnected === false) return true;
+  if (deck.getAttribute("hidden") !== null || deck.getAttribute("aria-hidden") === "true") {
+    return true;
+  }
+  const rawStyle = deck.getAttribute("style");
+  if (
+    rawStyle &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(rawStyle) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(rawStyle) ||
+      /(?:^|;)\s*pointer-events\s*:\s*none\b/i.test(rawStyle) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(rawStyle))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isChatScrollVisibleWithRect(
   el: WebElement,
   win: WebWindow,
 ): WebRect | null {
   if (el.isConnected === false) return null;
   if (isExcludedChatScroll(el)) return null;
+  const deck = el.closest(DECK_SELECTOR);
+  if (deck && isDeckHiddenFast(deck)) return null;
   const rect = getVisibleRect(el, win, 40);
   if (!rect) return null;
-  const deck = el.closest(DECK_SELECTOR);
   if (deck && !getVisibleRect(deck, win, 40)) return null;
   return rect;
 }
@@ -539,6 +561,13 @@ function isInsideStreamingProse(node: WebNode | null | undefined): boolean {
   );
 }
 
+function isInsideHiddenDeck(node: WebNode | null | undefined): boolean {
+  if (!node) return false;
+  const el: WebNode | null = node.nodeType === 1 ? node : (node.parentElement ?? null);
+  const deck = el?.closest?.(DECK_SELECTOR) ?? null;
+  return Boolean(deck && isDeckHiddenFast(deck));
+}
+
 function hasRelevantMutation(
   records: readonly WebMutationRecord[],
   bar: WebElement,
@@ -550,8 +579,9 @@ function hasRelevantMutation(
     const target = record.target;
     if (!target || target === bar || bar.contains?.(target)) continue;
     if (target.id === STICKY_BAR_ID || target.id === STYLE_TAG_ID) continue;
-    // Fast-skip live terminal output mutations before inspecting attributes or children.
+    // Fast-skip live terminal output and hidden RetainedPanel background decks before inspecting children.
     if (target !== body && isInsideTerminalSurface(target)) continue;
+    if (target !== body && isInsideHiddenDeck(target)) continue;
     if (target !== body && isIgnoredMutationNode(target, bar, body)) continue;
     // Streaming assistant prose / tool spinner ticks never change user-message positions or overlays.
     if (target !== body && isInsideStreamingProse(target)) continue;
@@ -704,84 +734,351 @@ function ensureStylesInjected(doc: WebDocument): void {
 }
 #${FALLBACK_TOAST_ID} {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 2147483000;
-  max-width: 360px;
-  padding: 7px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--colors-border, rgba(128, 128, 128, 0.35));
-  background-color: var(--colors-surface2, #27272a);
-  color: var(--colors-foreground, #ffffff);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 12px;
+  left: 50%;
+  top: 50%;
+  z-index: 2147483645;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 11px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--pcn-toast-border, var(--colors-border, rgba(15, 23, 42, 0.12)));
+  background-color: var(--pcn-toast-bg, var(--colors-surface1, #ffffff));
+  color: var(--pcn-toast-fg, var(--colors-foreground, #111827));
+  box-shadow: var(--pcn-toast-shadow, 0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08));
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 13.5px;
   font-weight: 500;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  line-height: 1.45;
+  box-sizing: border-box;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 140ms ease-out, transform 140ms ease-out;
+  transform: translate3d(-50%, -50%, 0) scale(0.95);
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 #${FALLBACK_TOAST_ID}[data-visible="1"] {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate3d(-50%, -50%, 0) scale(1);
 }
-#${FALLBACK_TOAST_ID}[data-variant="error"] {
-  border-color: var(--colors-status-danger, #ef4444);
+#${FALLBACK_TOAST_ID} .pcn-toast-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--pcn-toast-accent, var(--colors-accent, #3b82f6));
 }
-#${FALLBACK_TOAST_ID}[data-variant="warning"] {
-  border-color: var(--colors-status-warning, #f59e0b);
+#${FALLBACK_TOAST_ID} .pcn-toast-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
-#${FALLBACK_TOAST_ID}[data-variant="success"] {
-  border-color: var(--colors-status-success, #10b981);
+#${FALLBACK_TOAST_ID} .pcn-toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+@media (prefers-reduced-motion: reduce) {
+  #${FALLBACK_TOAST_ID} {
+    transition: none;
+    transform: translate3d(-50%, -50%, 0);
+  }
 }
 `;
   host.appendChild(styleEl);
 }
 
-let fallbackToastTimer: ReturnType<typeof setTimeout> | null = null;
+export type CenterToastVariant = "default" | "info" | "success" | "warning" | "error";
 
-function clearFallbackWebToast(doc?: WebDocument): void {
+export interface CenterToastOptions {
+  readonly variant?: CenterToastVariant;
+  readonly durationMs?: number;
+  readonly theme?: PluginTheme | null;
+}
+
+const PCN_TOAST_ICON_SVGS: Record<"info" | "success" | "warning" | "error", string> = {
+  success:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+  info:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+  warning:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  error:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+};
+
+let fallbackToastRaf1: number | null = null;
+let fallbackToastRaf2: number | null = null;
+let fallbackToastTimer: ReturnType<typeof setTimeout> | null = null;
+let fallbackToastRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function parseToastColorLum(color: string | undefined): number | null {
+  if (!color) return null;
+  const s = color.trim().toLowerCase();
+  let r: number | null = null;
+  let g: number | null = null;
+  let b: number | null = null;
+  if (s.startsWith("#")) {
+    const h = s.slice(1);
+    if (h.length === 3 || h.length === 4) {
+      r = parseInt(h[0]! + h[0]!, 16);
+      g = parseInt(h[1]! + h[1]!, 16);
+      b = parseInt(h[2]! + h[2]!, 16);
+    } else if (h.length >= 6) {
+      r = parseInt(h.slice(0, 2), 16);
+      g = parseInt(h.slice(2, 4), 16);
+      b = parseInt(h.slice(4, 6), 16);
+    }
+  } else {
+    const m = s.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+    if (m) {
+      r = Number(m[1]);
+      g = Number(m[2]);
+      b = Number(m[3]);
+    }
+  }
+  if (r === null || g === null || b === null || Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return null;
+  }
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function isDarkCenterTheme(theme: PluginTheme | null | undefined, doc: WebDocument): boolean {
+  if (theme) {
+    const s0 = parseToastColorLum(theme.colors.surface0);
+    if (s0 !== null) return s0 < 0.48;
+    const s1 = parseToastColorLum(theme.colors.surface1);
+    if (s1 !== null) return s1 < 0.48;
+  }
+  const rootCls = doc.documentElement?.getAttribute?.("class") ?? "";
+  if (/\b(?:dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkPureBlack|darkNikus|pluginDark)\b/i.test(rootCls)) {
+    return true;
+  }
+  return false;
+}
+
+function isToastContainerHidden(el: WebElement, win: WebWindow): boolean {
+  if (el.isConnected === false) return true;
+  if (el.getAttribute("hidden") !== null || el.getAttribute("aria-hidden") === "true") return true;
+  const raw = el.getAttribute("style");
+  if (
+    raw &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(raw) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(raw) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(raw))
+  ) {
+    return true;
+  }
+  const cs = win.getComputedStyle?.(el);
+  if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) {
+    return true;
+  }
+  return false;
+}
+
+function resolveCenterToastPos(doc: WebDocument, win: WebWindow): { left: string; top: string } {
+  const vw = win.innerWidth > 0 ? win.innerWidth : 0;
+  const vh = win.innerHeight > 0 ? win.innerHeight : 0;
+  const decks = Array.from(doc.querySelectorAll(DECK_SELECTOR));
+  for (let i = 0; i < decks.length; i += 1) {
+    const deck = decks[i];
+    if (isToastContainerHidden(deck, win)) continue;
+    const rect = deck.getBoundingClientRect();
+    if (rect.width < 240 || rect.height < 200) continue;
+    if (vw > 0 && (rect.right <= 0 || rect.left >= vw)) continue;
+    if (vh > 0 && (rect.bottom <= 0 || rect.top >= vh)) continue;
+
+    let leftEdge = rect.left;
+    let rightEdge = rect.right;
+    const explorer = deck.querySelector('[data-testid="workspace-explorer-sidebar"]');
+    if (explorer && !isToastContainerHidden(explorer, win)) {
+      const exRect = explorer.getBoundingClientRect();
+      if (
+        exRect.width >= 160 &&
+        exRect.left >= leftEdge + 260 &&
+        Math.abs(exRect.right - rightEdge) <= 24
+      ) {
+        rightEdge = exRect.left;
+      }
+    }
+    if (vw > 0) {
+      leftEdge = Math.max(0, leftEdge);
+      rightEdge = Math.min(vw, rightEdge);
+    }
+    const topEdge = vh > 0 ? Math.max(0, rect.top) : rect.top;
+    const bottomEdge = vh > 0 ? Math.min(vh, rect.bottom) : rect.bottom;
+    if (rightEdge - leftEdge < 200 || bottomEdge - topEdge < 160) continue;
+    let cx = Math.round((leftEdge + rightEdge) / 2);
+    let cy = Math.round((topEdge + bottomEdge) / 2);
+    if (vw > 0) cx = Math.max(32, Math.min(vw - 32, cx));
+    if (vh > 0) cy = Math.max(88, Math.min(vh - 48, cy));
+    return { left: `${cx}px`, top: `${cy}px` };
+  }
+  return { left: "50%", top: "50%" };
+}
+
+function clearFallbackToastTimers(win?: WebWindow): void {
+  if (fallbackToastRaf1 !== null) {
+    win?.cancelAnimationFrame?.(fallbackToastRaf1);
+    fallbackToastRaf1 = null;
+  }
+  if (fallbackToastRaf2 !== null) {
+    win?.cancelAnimationFrame?.(fallbackToastRaf2);
+    fallbackToastRaf2 = null;
+  }
   if (fallbackToastTimer !== null) {
     clearTimeout(fallbackToastTimer);
     fallbackToastTimer = null;
   }
+  if (fallbackToastRemoveTimer !== null) {
+    clearTimeout(fallbackToastRemoveTimer);
+    fallbackToastRemoveTimer = null;
+  }
+}
+
+function clearFallbackWebToast(doc?: WebDocument): void {
+  clearFallbackToastTimers(getWebGlobals()?.win);
   doc?.getElementById(FALLBACK_TOAST_ID)?.remove();
+}
+
+export function showCenterWebToast(
+  message: string,
+  options?: CenterToastOptions,
+): boolean {
+  const globals = getWebGlobals();
+  const body = globals?.doc.body;
+  if (!globals || !body) return false;
+  const { doc, win } = globals;
+  const rawVariant = options?.variant ?? "info";
+  const variant: "info" | "success" | "warning" | "error" =
+    rawVariant === "default" ? "info" : rawVariant;
+  const theme = options?.theme ?? null;
+  const durationMs =
+    options?.durationMs ?? (variant === "error" ? 3200 : message.length > 28 ? 2600 : 2100);
+
+  ensureStylesInjected(doc);
+  clearFallbackToastTimers(win);
+
+  const others = doc.querySelectorAll(`[${CENTER_TOAST_ATTR}="1"]`);
+  for (let i = 0; i < others.length; i += 1) {
+    const other = others[i];
+    if (other && other.id !== FALLBACK_TOAST_ID) {
+      other.remove();
+    }
+  }
+
+  let el = doc.getElementById(FALLBACK_TOAST_ID);
+  const wasCreated = !el;
+  if (!el) {
+    el = doc.createElement("div");
+    el.id = FALLBACK_TOAST_ID;
+    el.setAttribute(CENTER_TOAST_ATTR, "1");
+    el.setAttribute("data-pcn-ignore", "1");
+    el.setAttribute("data-pfd-ignore", "1");
+    el.setAttribute("data-ts-ignore", "1");
+    el.setAttribute("data-visible", "0");
+    const iconSpan = doc.createElement("span");
+    iconSpan.setAttribute("class", "pcn-toast-icon");
+    iconSpan.setAttribute("aria-hidden", "true");
+    const textSpan = doc.createElement("span");
+    textSpan.setAttribute("class", "pcn-toast-text");
+    el.appendChild(iconSpan);
+    el.appendChild(textSpan);
+    body.appendChild(el);
+  }
+
+  el.setAttribute("role", variant === "error" ? "alert" : "status");
+  el.setAttribute("aria-live", variant === "error" ? "assertive" : "polite");
+  el.setAttribute("data-variant", variant);
+
+  const iconEl = el.querySelector(".pcn-toast-icon");
+  const textEl = el.querySelector(".pcn-toast-text");
+  if (iconEl) iconEl.innerHTML = PCN_TOAST_ICON_SVGS[variant];
+  if (textEl) textEl.textContent = message;
+
+  const isDark = isDarkCenterTheme(theme, doc);
+  const bg = theme
+    ? isDark
+      ? theme.colors.surface1
+      : theme.colors.surface0
+    : isDark
+      ? "var(--ts-control, var(--colors-surface2, #222328))"
+      : "var(--ts-raised, var(--colors-surface0, #ffffff))";
+  const fg = theme?.colors.foreground || "var(--ts-fg, var(--colors-foreground, #111827))";
+  const border = theme
+    ? isDark
+      ? "rgba(255, 255, 255, 0.13)"
+      : theme.colors.border || "rgba(15, 23, 42, 0.1)"
+    : "var(--colors-border, rgba(128, 128, 128, 0.28))";
+  const shadow = isDark
+    ? "0 16px 40px -8px rgba(0, 0, 0, 0.56), 0 4px 12px -2px rgba(0, 0, 0, 0.34)"
+    : "0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)";
+  const accent =
+    variant === "success"
+      ? theme?.colors.statusSuccess || "var(--colors-status-success, #16a34a)"
+      : variant === "warning"
+        ? theme?.colors.statusWarning || "var(--colors-status-warning, #f59e0b)"
+        : variant === "error"
+          ? theme?.colors.statusDanger || "var(--colors-status-danger, #ef4444)"
+          : theme?.colors.accent || "var(--colors-accent, #3b82f6)";
+
+  el.style.setProperty("--pcn-toast-bg", bg);
+  el.style.setProperty("--pcn-toast-fg", fg);
+  el.style.setProperty("--pcn-toast-border", border);
+  el.style.setProperty("--pcn-toast-shadow", shadow);
+  el.style.setProperty("--pcn-toast-accent", accent);
+
+  const pos = resolveCenterToastPos(doc, win);
+  el.style.setProperty("left", pos.left);
+  el.style.setProperty("top", pos.top);
+
+  const reveal = () => {
+    const current = getWebGlobals()?.doc.getElementById(FALLBACK_TOAST_ID);
+    current?.setAttribute("data-visible", "1");
+  };
+
+  if (wasCreated || el.getAttribute("data-visible") !== "1") {
+    if (win.requestAnimationFrame) {
+      fallbackToastRaf1 = win.requestAnimationFrame(() => {
+        fallbackToastRaf1 = null;
+        if (win.requestAnimationFrame) {
+          fallbackToastRaf2 = win.requestAnimationFrame(() => {
+            fallbackToastRaf2 = null;
+            reveal();
+          });
+        } else {
+          reveal();
+        }
+      });
+    } else {
+      reveal();
+    }
+  }
+
+  fallbackToastTimer = setTimeout(() => {
+    fallbackToastTimer = null;
+    const current = getWebGlobals()?.doc.getElementById(FALLBACK_TOAST_ID);
+    if (!current) return;
+    current.setAttribute("data-visible", "0");
+    fallbackToastRemoveTimer = setTimeout(() => {
+      fallbackToastRemoveTimer = null;
+      const stale = getWebGlobals()?.doc.getElementById(FALLBACK_TOAST_ID);
+      if (stale && stale.getAttribute("data-visible") === "0") {
+        stale.remove();
+      }
+    }, 200);
+  }, durationMs);
+  return true;
 }
 
 export function showFallbackWebToast(
   message: string,
-  variant: "default" | "info" | "success" | "warning" | "error" = "info",
+  variant: CenterToastVariant = "info",
 ): void {
-  const globals = getWebGlobals();
-  const body = globals?.doc.body;
-  if (!globals || !body) return;
-  const { doc } = globals;
-  ensureStylesInjected(doc);
-  let el = doc.getElementById(FALLBACK_TOAST_ID);
-  if (!el) {
-    el = doc.createElement("div");
-    el.id = FALLBACK_TOAST_ID;
-    el.setAttribute("data-pcn-ignore", "1");
-    el.setAttribute("data-pfd-ignore", "1");
-    el.setAttribute("data-ts-ignore", "1");
-    body.appendChild(el);
-  }
-  el.textContent = message;
-  el.setAttribute("data-variant", variant);
-  el.setAttribute("data-visible", "1");
-  if (fallbackToastTimer !== null) {
-    clearTimeout(fallbackToastTimer);
-  }
-  fallbackToastTimer = setTimeout(() => {
-    fallbackToastTimer = null;
-    const current = getWebGlobals()?.doc.getElementById(FALLBACK_TOAST_ID);
-    current?.setAttribute("data-visible", "0");
-  }, 2400);
+  showCenterWebToast(message, { variant });
 }
 
 const flashTimers = new Map<WebElement, ReturnType<typeof setTimeout>>();
@@ -1547,6 +1844,7 @@ export function installChatNavigatorWebBridge(
   let observer: WebMutationObserver | null = null;
   let deckAttrObserver: WebMutationObserver | null = null;
   let observedDeckElements = new Set<WebElement>();
+  let deckObserverDirty = true;
   let resizeObserver: WebResizeObserver | null = null;
   let observedResizeTarget: WebElement | null = null;
   let rafId: number | null = null;
@@ -1795,7 +2093,10 @@ export function installChatNavigatorWebBridge(
       return;
     }
 
-    syncDeckAttrObserver();
+    if (deckObserverDirty || !activeChatScroll) {
+      deckObserverDirty = false;
+      syncDeckAttrObserver();
+    }
 
     if (preferredChatScroll && !isChatScrollVisibleWithRect(preferredChatScroll, win)) {
       preferredChatScroll = null;
@@ -2344,10 +2645,12 @@ export function installChatNavigatorWebBridge(
       observer = new MutationObserver((records) => {
         if (disposed || !isBridgeActive()) return;
         if (!hasRelevantMutation(records, bar, doc.body)) return;
+        deckObserverDirty = true;
         scheduleMutationEvaluate();
       });
       observer.observe(doc.body, { childList: true, subtree: true });
     }
+    deckObserverDirty = false;
     syncDeckAttrObserver();
   };
 
@@ -2355,6 +2658,7 @@ export function installChatNavigatorWebBridge(
     clearPendingTimers();
     disconnectResizeObserver();
     disconnectDeckAttrObserver();
+    deckObserverDirty = true;
     if (observer) {
       observer.disconnect();
       observer = null;
@@ -2418,6 +2722,7 @@ export function installChatNavigatorWebBridge(
     bar.remove();
     const styleEl = doc.getElementById(STYLE_TAG_ID);
     if (styleEl) styleEl.remove();
+    disposeNavigatorMotionStyles();
     if (singletonRegistry[WEB_BRIDGE_SINGLETON_KEY] === dispose) {
       delete singletonRegistry[WEB_BRIDGE_SINGLETON_KEY];
     }
@@ -2451,4 +2756,111 @@ export function installChatNavigatorWebBridge(
     },
     dispose,
   };
+}
+
+const PCN_MOTION_STYLE_ID = "pcn-motion-styles";
+
+const PCN_MOTION_CSS = `
+@keyframes pcn-seg-stretch-a {
+  0% { transform: scale3d(1, 1, 1); }
+  38% { transform: scale3d(1.075, 0.955, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+@keyframes pcn-seg-stretch-b {
+  0% { transform: scale3d(1, 1, 1); }
+  38% { transform: scale3d(1.075, 0.955, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+[data-pcn-seg-pulse="a"], [data-pcnsegpulse="a"] {
+  animation: pcn-seg-stretch-a 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-pcn-seg-pulse="b"], [data-pcnsegpulse="b"] {
+  animation: pcn-seg-stretch-b 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-pcn-toc-rail="1"], [data-pcntocrail="1"] {
+  transition: transform 200ms cubic-bezier(0.22, 1.12, 0.36, 1), height 200ms cubic-bezier(0.22, 1.12, 0.36, 1), opacity 150ms ease;
+}
+@keyframes pcn-check-pop {
+  0% { transform: scale(0.7); opacity: 0.35; }
+  65% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes pcn-copy-ring {
+  0% { transform: scale(0.72); opacity: 0.55; }
+  100% { transform: scale(1.48); opacity: 0; }
+}
+[data-pcn-copy-check="1"], [data-pcncopycheck="1"] {
+  animation: pcn-check-pop 220ms cubic-bezier(0.22, 1.18, 0.36, 1) both;
+}
+[data-pcn-copy-ring="1"], [data-pcncopyring="1"] {
+  animation: pcn-copy-ring 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+[data-pcn-jump-btn="1"] [data-pcn-jump-arrow],
+[data-pcnjumpbtn="1"] [data-pcnjumparrow] {
+  transition: transform 180ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+[data-pcn-jump-btn="1"]:hover [data-pcn-jump-arrow="up"],
+[data-pcnjumpbtn="1"]:hover [data-pcnjumparrow="up"] {
+  transform: translate3d(0, -2px, 0);
+}
+[data-pcn-jump-btn="1"]:hover [data-pcn-jump-arrow="down"],
+[data-pcnjumpbtn="1"]:hover [data-pcnjumparrow="down"] {
+  transform: translate3d(0, 2px, 0);
+}
+[data-pcn-jump-btn="1"]:active,
+[data-pcnjumpbtn="1"]:active {
+  transform: translate3d(0, 1px, 0) scale(0.96);
+}
+@keyframes pcn-skel-sheen {
+  0% { transform: translate3d(-110%, 0, 0); }
+  100% { transform: translate3d(130%, 0, 0); }
+}
+[data-pcn-skel="1"], [data-pcnskel="1"] {
+  position: relative;
+  overflow: hidden;
+}
+[data-pcn-skel="1"]::after, [data-pcnskel="1"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 25%, rgba(148, 163, 184, 0.16) 50%, transparent 75%);
+  animation: pcn-skel-sheen 1.4s cubic-bezier(0.22, 1, 0.36, 1) 2;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-pcn-seg-thumb="1"], [data-pcnsegthumb="1"],
+  [data-pcn-toc-rail="1"], [data-pcntocrail="1"],
+  [data-pcn-jump-btn="1"] [data-pcn-jump-arrow],
+  [data-pcnjumpbtn="1"] [data-pcnjumparrow] {
+    transition: none !important;
+  }
+  [data-pcn-seg-pulse], [data-pcnsegpulse],
+  [data-pcn-copy-check="1"], [data-pcncopycheck="1"],
+  [data-pcn-copy-ring="1"], [data-pcncopyring="1"],
+  [data-pcn-skel="1"]::after, [data-pcnskel="1"]::after {
+    animation: none !important;
+  }
+}
+`;
+
+export function ensureNavigatorMotionStyles(): void {
+  if (Platform.OS !== "web") return;
+  const g = globalThis as unknown as { document?: WebDocument };
+  const doc = g.document;
+  if (!doc || typeof doc.getElementById !== "function" || typeof doc.createElement !== "function") {
+    return;
+  }
+  if (doc.getElementById(PCN_MOTION_STYLE_ID)) return;
+  const host = doc.head ?? doc.body;
+  if (!host) return;
+  const styleEl = doc.createElement("style");
+  styleEl.id = PCN_MOTION_STYLE_ID;
+  styleEl.textContent = PCN_MOTION_CSS;
+  host.appendChild(styleEl);
+}
+
+export function disposeNavigatorMotionStyles(): void {
+  if (Platform.OS !== "web") return;
+  const g = globalThis as unknown as { document?: WebDocument };
+  g.document?.getElementById?.(PCN_MOTION_STYLE_ID)?.remove?.();
 }

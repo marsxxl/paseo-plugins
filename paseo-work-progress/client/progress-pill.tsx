@@ -214,6 +214,9 @@ export function createProgressPillItem(client: PluginClientContext, store: WorkP
     useEffect(() => {
       if (!agentId) return;
       store.scheduleForegroundHydrate(agentId, "focused");
+      return () => {
+        store.untrackForegroundAgent(agentId);
+      };
     }, [agentId]);
 
     const subscribeAgent = useCallback(

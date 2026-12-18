@@ -469,6 +469,8 @@ function InlineStepper({
             <Text
               style={{
                 flex: 1,
+                minWidth: 0,
+                flexShrink: 1,
                 fontSize: 12,
                 lineHeight: 17,
                 fontWeight: isCurrent || isFailed ? "600" : "400",

@@ -15,7 +15,13 @@ import {
   type ThemePreset,
 } from "../shared/presets";
 import type { ResolvedLocale, StudioStrings } from "./i18n";
-import { FluidSegmentedControl, getOpticalCardStyle, webStyle } from "./optical-ui";
+import {
+  EclipseThemeButton,
+  FluidSegmentedControl,
+  getOpticalCardStyle,
+  isDarkHostTheme,
+  webStyle,
+} from "./optical-ui";
 import { canControlHostAppearance, type HostAppearanceSnapshot } from "./web";
 
 type GalleryFilter = "all" | "light" | "dark" | "custom";
@@ -821,19 +827,30 @@ export function GalleryTab({
   const isBuiltinActive = (id: string) =>
     canControlHostAppearance && !hostAppearance.pluginThemeId && hostAppearance.theme === id;
 
+  const eclipseIsDark =
+    filter === "dark" ? true : filter === "light" ? false : isDarkHostTheme(hostTheme);
+
   const filterBar = (
-    <FluidSegmentedControl<GalleryFilter>
-      theme={hostTheme}
-      size="sm"
-      value={filter}
-      onChange={setFilter}
-      options={[
-        { value: "all", label: strings.filterAll },
-        { value: "light", label: strings.filterLight },
-        { value: "dark", label: strings.filterDark },
-        { value: "custom", label: `${strings.filterCustom} (${customThemes.length})` },
-      ]}
-    />
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <EclipseThemeButton
+        isDark={eclipseIsDark}
+        theme={hostTheme}
+        accessibilityLabel={eclipseIsDark ? strings.filterLight : strings.filterDark}
+        onPress={() => setFilter(eclipseIsDark ? "light" : "dark")}
+      />
+      <FluidSegmentedControl<GalleryFilter>
+        theme={hostTheme}
+        size="sm"
+        value={filter}
+        onChange={setFilter}
+        options={[
+          { value: "all", label: strings.filterAll },
+          { value: "light", label: strings.filterLight },
+          { value: "dark", label: strings.filterDark },
+          { value: "custom", label: `${strings.filterCustom} (${customThemes.length})` },
+        ]}
+      />
+    </View>
   );
 
   const customRows = chunkIntoRows(visibleCustom, curatedCols);

@@ -462,41 +462,14 @@ export function isProgressToolCall(
   item: Pick<ToolCallTimelineItem, "name" | "mcp"> & { detail?: ToolCallTimelineItem["detail"] },
 ): boolean {
   if (isExternalMcpToolCall(item)) return false;
-  if (isProgressToolName(item.name)) return true;
-  if (item.detail?.type === "plan" && typeof item.detail.text === "string") {
-    return parsePlanTextToRecord(item.detail.text) !== null;
-  }
-  return false;
+  // Never hijack Paseo's native <PlanCard> (e.g. ExitPlanMode / plan_approval); only transform explicit progress tools.
+  return isProgressToolName(item.name);
 }
 
 export function parseToolCallProgress(item: ToolCallTimelineItem): ParsedProgressUpdate | null {
   if (isExternalMcpToolCall(item)) return null;
 
   const norm = normalizeToolName(item.name);
-
-  if (item.detail.type === "plan" && !isProgressToolName(item.name)) {
-    const planInput = getToolRawInput(item);
-    if (!planInput) return null;
-    const parsed = parseCodexPlan(planInput);
-    if (parsed) {
-      return {
-        kind: "replace",
-        source: "codex_plan",
-        toolName: item.name,
-        steps: parsed.steps,
-        note: parsed.note,
-      };
-    }
-    const fallbackSteps = parseAntigravitySteps(planInput) ?? parseClaudeTodos(planInput);
-    if (!fallbackSteps) return null;
-    return {
-      kind: "replace",
-      source: "codex_plan",
-      toolName: item.name,
-      steps: fallbackSteps,
-    };
-  }
-
   if (!isProgressToolName(item.name)) return null;
   const input = getToolRawInput(item);
   if (!input) return null;
@@ -1046,7 +1019,8 @@ export function describeToolCall(item: ToolCallTimelineItem): ActivityDescriptor
       };
     }
     case "search": {
-      const q = truncateText(detail.query, 28);
+      const rawQuery = detail.query?.trim() || detail.webResults?.[0]?.title?.trim() || "";
+      const q = rawQuery ? truncateText(rawQuery, 28) : "";
       return {
         callId: item.callId,
         toolName: item.name,

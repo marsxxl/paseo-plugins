@@ -1,5 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
+  openExternalUrl,
   type PluginScreenProps,
   type PluginSidebarItemProps,
   useRpc,
@@ -44,8 +45,12 @@ import {
   VendorMicroBadge,
   webStyle,
 } from "./optical-ui";
-import type { ChatNavigatorStore } from "./store";
+import {
+  type ChatNavigatorStore,
+  useCenterToast,
+} from "./store";
 import { buildTurnAnchorKey, normalizeAnchorText } from "./timeline-turns";
+import { ensureNavigatorMotionStyles } from "./web";
 
 function buildHitBookmarkMeta(hit: SearchHit): {
   agentId: string;
@@ -123,6 +128,96 @@ const HighlightedSnippet = memo(function HighlightedSnippet({
       </Text>
       {after}
     </Text>
+  );
+});
+
+const HitCopyButton = memo(function HitCopyButton({
+  hit,
+  theme,
+  label,
+  onCopy,
+}: {
+  hit: SearchHit;
+  theme: PluginTheme;
+  label: string;
+  onCopy: (hit: SearchHit) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => {
+        onCopy(hit);
+        setCopied(true);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          setCopied(false);
+        }, 1250);
+      }}
+      style={[
+        {
+          position: "relative",
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4,
+          paddingHorizontal: 9,
+          paddingVertical: 5,
+          borderRadius: 7,
+          borderWidth: 1,
+          borderColor: copied ? theme.colors.statusSuccess : theme.colors.border,
+          backgroundColor: theme.colors.surface2,
+        },
+        webStyle({ cursor: "pointer", transition: "border-color 150ms ease, transform 110ms ease" }),
+      ]}
+    >
+      {Platform.OS === "web" && copied ? (
+        <View
+          pointerEvents="none"
+          {...({ dataSet: { pcnCopyRing: "1" } } as Partial<ViewProps>)}
+          style={{
+            position: "absolute",
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            borderRadius: 7,
+            borderWidth: 1.5,
+            borderColor: theme.colors.statusSuccess,
+          }}
+        />
+      ) : null}
+      <View
+        {...(Platform.OS === "web" && copied
+          ? ({ dataSet: { pcnCopyCheck: "1" } } as Partial<ViewProps>)
+          : {})}
+      >
+        <Icon
+          name={copied ? "Check" : "Copy"}
+          size={12}
+          color={copied ? theme.colors.statusSuccess : theme.colors.foreground}
+        />
+      </View>
+      <Text
+        style={{
+          fontSize: 12,
+          color: copied ? theme.colors.statusSuccess : theme.colors.foreground,
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
   );
 });
 
@@ -303,26 +398,7 @@ const SearchHitRow = memo(function SearchHitRow({
         )}
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => onCopy(hit)}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 9,
-              paddingVertical: 5,
-              borderRadius: 7,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface2,
-            }}
-          >
-            <Icon name="Copy" size={12} color={theme.colors.foreground} />
-            <Text style={{ fontSize: 12, color: theme.colors.foreground }}>
-              {copy.copyHitButton}
-            </Text>
-          </Pressable>
+          <HitCopyButton hit={hit} theme={theme} label={copy.copyHitButton} onCopy={onCopy} />
 
           <Pressable
             accessibilityRole="button"
@@ -424,8 +500,14 @@ export function createGlobalSearchSidebarItem(store: ChatNavigatorStore) {
 }
 
 export function createGlobalSearchScreen(store: ChatNavigatorStore) {
-  return function GlobalSearchScreen({ theme, layout, params, navigation }: PluginScreenProps) {
-    const toast = useToast();
+  return function GlobalSearchScreen({
+    host,
+    theme,
+    layout,
+    params,
+    navigation,
+  }: PluginScreenProps) {
+    const toast = useCenterToast(theme);
     const queryClient = useQueryClient();
     const runSearch = useRpc(searchHistoryRpc);
     const listBookmarks = useRpc(listBookmarksRpc);
@@ -508,6 +590,10 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
           limit: settings.maxSearchResults,
         }),
     });
+
+    useEffect(() => {
+      if (Platform.OS === "web") ensureNavigatorMotionStyles();
+    }, []);
 
     const bookmarkByHitId = useMemo(() => {
       const map = new Map<string, BookmarkItem>();
@@ -657,6 +743,7 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
       setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
     }, []);
 
+    const hostId = host?.id;
     const handleOpenAgent = useCallback(
       (agentId: string) => {
         if (navigation?.openAgent) {
@@ -664,12 +751,20 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
             agentId,
             ...(navigation.supportsFocusHost ? { focusHost: true } : {}),
           });
+        } else if (typeof openExternalUrl === "function" && hostId) {
+          void openExternalUrl(
+            `paseo://h/${encodeURIComponent(hostId)}/agent/${encodeURIComponent(agentId)}`,
+          ).catch(() => {
+            // Host declined deep link.
+          });
         }
       },
-      [navigation],
+      [hostId, navigation],
     );
 
-    const hasOpenAgent = Boolean(navigation?.openAgent);
+    const hasOpenAgent = Boolean(
+      navigation?.openAgent || (typeof openExternalUrl === "function" && hostId),
+    );
 
     const handleSubmitSearch = () => {
       const nextQuery = inputText.trim();
@@ -976,6 +1071,56 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
               >
                 {copy.searchIdleHint}
               </Text>
+            </View>
+          ) : searchQuery.isFetching && !data ? (
+            <View style={{ gap: 10 }}>
+              {[0, 1, 2].map((idx) => (
+                <View
+                  key={idx}
+                  {...(Platform.OS === "web"
+                    ? ({ dataSet: { pcnSkel: "1" } } as Partial<ViewProps>)
+                    : {})}
+                  style={[
+                    getOpticalCardStyle(theme, { radius: 12 }),
+                    { padding: 14, gap: 9 },
+                  ]}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <View
+                      style={{
+                        width: 58,
+                        height: 16,
+                        borderRadius: 5,
+                        backgroundColor: theme.colors.surface2,
+                      }}
+                    />
+                    <View
+                      style={{
+                        width: `${52 + idx * 11}%`,
+                        height: 14,
+                        borderRadius: 5,
+                        backgroundColor: theme.colors.surface2,
+                      }}
+                    />
+                  </View>
+                  <View
+                    style={{
+                      width: "92%",
+                      height: 12,
+                      borderRadius: 4,
+                      backgroundColor: theme.colors.surface2,
+                    }}
+                  />
+                  <View
+                    style={{
+                      width: `${68 - idx * 8}%`,
+                      height: 12,
+                      borderRadius: 4,
+                      backgroundColor: theme.colors.surface2,
+                    }}
+                  />
+                </View>
+              ))}
             </View>
           ) : searchQuery.isError ? (
             <View

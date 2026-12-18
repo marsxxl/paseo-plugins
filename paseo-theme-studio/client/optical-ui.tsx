@@ -1,8 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { Animated, Platform, Pressable, Text, View, type ViewProps, type ViewStyle } from "react-native";
 import { withAlpha } from "../shared/color-math";
+import { ensureStudioMotionStyles } from "./web";
+
+const WEB_SEG_THUMB_PROPS = (
+  Platform.OS === "web" ? { dataSet: { tsSegThumb: "1" } } : {}
+) as Partial<ViewProps>;
 
 function parseLum(color: string | undefined): number | null {
   if (!color) return null;
@@ -115,16 +120,190 @@ export function getOpticalButtonShadow(theme: PluginTheme, primary = false): Vie
   if (Platform.OS !== "web") return {};
   if (primary) {
     return webStyle({
-      boxShadow: `0 1px 3px ${withAlpha(theme.colors.accent, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.22)`,
+      boxShadow: `0 1.5px 3px ${withAlpha(theme.colors.accent, 0.30)}, inset 0 1px 0 rgba(255, 255, 255, 0.24)`,
       cursor: "pointer",
-      transition: "opacity 140ms ease, transform 120ms ease, box-shadow 160ms ease",
+      transition: "opacity 130ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease",
     });
   }
   return webStyle({
     ...((getOpticalPillShadow(theme) as unknown as Record<string, string>) ?? {}),
     cursor: "pointer",
-    transition: "opacity 140ms ease, transform 120ms ease, box-shadow 160ms ease",
+    transition: "opacity 130ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease",
   });
+}
+
+const ECLIPSE_RAY_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
+
+/**
+ * Pure geometric Sun/Moon Eclipse toggle (inspired by dinggao.design motion-theme-sun-moon).
+ * Zero rAF, zero WebGL, pure GPU CSS transform/opacity transitions on click; 100% RN cross-platform.
+ */
+export function EclipseThemeButton({
+  isDark,
+  theme,
+  accessibilityLabel,
+  onPress,
+}: {
+  isDark: boolean;
+  theme: PluginTheme;
+  accessibilityLabel: string;
+  onPress: () => void;
+}) {
+  const hostDark = isDarkHostTheme(theme);
+  const bg = theme.colors.surface1;
+  const fg = isDark ? theme.colors.accent : hostDark ? "#F59E0B" : "#1E293B";
+  const tactileProps = (
+    Platform.OS === "web" ? { dataSet: { tsTactile: "1" } } : {}
+  ) as Partial<ViewProps>;
+
+  useEffect(() => {
+    if (Platform.OS === "web") ensureStudioMotionStyles();
+  }, []);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      {...tactileProps}
+      style={[
+        {
+          width: 30,
+          height: 30,
+          borderRadius: 999,
+          backgroundColor: bg,
+          alignItems: "center",
+          justifyContent: "center",
+          borderWidth: Platform.OS === "web" ? 0 : 1,
+          borderColor: theme.colors.border,
+          overflow: "hidden",
+        },
+        getOpticalButtonShadow(theme, false),
+      ]}
+    >
+      <View
+        pointerEvents="none"
+        style={{
+          width: 18,
+          height: 18,
+          alignItems: "center",
+          justifyContent: "center",
+          position: "relative",
+        }}
+      >
+        {/* 8 radial sun rays retracting cleanly on eclipse */}
+        <View
+          style={[
+            {
+              position: "absolute",
+              width: 18,
+              height: 18,
+              alignItems: "center",
+              justifyContent: "center",
+              opacity: isDark ? 0 : 1,
+              transform: [{ rotate: isDark ? "45deg" : "0deg" }, { scale: isDark ? 0.35 : 1 }],
+            },
+            webStyle({
+              transition:
+                "transform 270ms cubic-bezier(0.22, 1.12, 0.36, 1), opacity 180ms ease",
+            }),
+          ]}
+        >
+          {ECLIPSE_RAY_ANGLES.map((deg) => (
+            <View
+              key={deg}
+              style={{
+                position: "absolute",
+                width: 1.5,
+                height: 2.6,
+                borderRadius: 1,
+                backgroundColor: fg,
+                transform: [{ rotate: `${deg}deg` }, { translateY: -6.8 }],
+              }}
+            />
+          ))}
+        </View>
+
+        {/* Core sun/moon disc */}
+        <View
+          style={[
+            {
+              width: 9,
+              height: 9,
+              borderRadius: 99,
+              backgroundColor: fg,
+              transform: [{ scale: isDark ? 1.24 : 1 }],
+            },
+            webStyle({
+              transition:
+                "transform 280ms cubic-bezier(0.22, 1.12, 0.36, 1), background-color 220ms ease",
+            }),
+          ]}
+        />
+
+        {/* Sliding eclipse shadow mask carving the crescent */}
+        <View
+          style={[
+            {
+              position: "absolute",
+              width: 9,
+              height: 9,
+              borderRadius: 99,
+              backgroundColor: bg,
+              transform: [
+                { translateX: isDark ? 3.4 : 11 },
+                { translateY: isDark ? -2.8 : -11 },
+                { scale: isDark ? 1 : 0.45 },
+              ],
+            },
+            webStyle({
+              transition: "transform 280ms cubic-bezier(0.22, 1.12, 0.36, 1)",
+            }),
+          ]}
+        />
+
+        {/* Twin celestial stars blooming inside the crescent bay */}
+        <View
+          style={[
+            {
+              position: "absolute",
+              top: 2.5,
+              right: 2.2,
+              width: 2.2,
+              height: 2.2,
+              borderRadius: 1,
+              backgroundColor: fg,
+              opacity: isDark ? 0.92 : 0,
+              transform: [{ rotate: "45deg" }, { scale: isDark ? 1 : 0 }],
+            },
+            webStyle({
+              transition:
+                "transform 240ms cubic-bezier(0.22, 1.25, 0.36, 1) 70ms, opacity 180ms ease 50ms",
+            }),
+          ]}
+        />
+        <View
+          style={[
+            {
+              position: "absolute",
+              top: 6.2,
+              right: 0.8,
+              width: 1.6,
+              height: 1.6,
+              borderRadius: 1,
+              backgroundColor: fg,
+              opacity: isDark ? 0.68 : 0,
+              transform: [{ rotate: "45deg" }, { scale: isDark ? 1 : 0 }],
+            },
+            webStyle({
+              transition:
+                "transform 240ms cubic-bezier(0.22, 1.25, 0.36, 1) 110ms, opacity 180ms ease 80ms",
+            }),
+          ]}
+        />
+      </View>
+    </Pressable>
+  );
 }
 
 export function getStickyBarStyle(theme: PluginTheme, scrolled: boolean): ViewStyle {
@@ -160,17 +339,43 @@ export function FluidSegmentedControl<T extends string>({
   size?: "sm" | "md";
 }) {
   const dark = isDarkHostTheme(theme);
+  const isWeb = Platform.OS === "web";
   const layoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const hasInitRef = useRef(false);
+  const prevValueRef = useRef<T>(value);
   const animRef = useRef<Animated.CompositeAnimation | null>(null);
   const thumbX = useRef(new Animated.Value(0)).current;
   const thumbW = useRef(new Animated.Value(0)).current;
   const [thumbReady, setThumbReady] = useState(false);
+  const [webThumbRect, setWebThumbRect] = useState<{ x: number; width: number } | null>(null);
+  const [webAnimate, setWebAnimate] = useState(false);
+  const [pulseSlot, setPulseSlot] = useState<"" | "a" | "b">("");
+
+  useEffect(() => {
+    if (isWeb) ensureStudioMotionStyles();
+  }, [isWeb]);
 
   const syncThumb = useCallback(
-    (targetVal: T, immediate: boolean) => {
+    (targetVal: T, immediate: boolean, valueChanged = false) => {
       const rect = layoutsRef.current[targetVal];
       if (!rect || rect.width <= 0) return;
+
+      if (isWeb) {
+        const shouldAnimate = !immediate && hasInitRef.current;
+        hasInitRef.current = true;
+        setWebAnimate(shouldAnimate);
+        setWebThumbRect((prev) =>
+          prev && Math.abs(prev.x - rect.x) <= 0.5 && Math.abs(prev.width - rect.width) <= 0.5
+            ? prev
+            : { x: rect.x, width: rect.width },
+        );
+        setThumbReady(true);
+        if (shouldAnimate && valueChanged) {
+          setPulseSlot((prev) => (prev === "a" ? "b" : "a"));
+        }
+        return;
+      }
+
       animRef.current?.stop();
       if (immediate || !hasInitRef.current) {
         thumbX.setValue(rect.x);
@@ -198,11 +403,13 @@ export function FluidSegmentedControl<T extends string>({
         if (animRef.current === nextAnim) animRef.current = null;
       });
     },
-    [thumbX, thumbW],
+    [isWeb, thumbX, thumbW],
   );
 
   useEffect(() => {
-    syncThumb(value, false);
+    const changed = prevValueRef.current !== value;
+    prevValueRef.current = value;
+    syncThumb(value, false, changed);
   }, [value, syncThumb]);
 
   useEffect(() => {
@@ -217,6 +424,10 @@ export function FluidSegmentedControl<T extends string>({
   const padV = size === "sm" ? 4.5 : 6;
   const fontSize = size === "sm" ? 11.5 : 12.5;
   const thumbBg = dark ? theme.colors.surface1 : theme.colors.surface0;
+  const thumbRadius = size === "sm" ? 6.5 : 7.5;
+  const pulseProps = (
+    isWeb && pulseSlot ? { dataSet: { tsSegPulse: pulseSlot } } : {}
+  ) as Partial<ViewProps>;
 
   return (
     <View
@@ -240,22 +451,60 @@ export function FluidSegmentedControl<T extends string>({
       ]}
     >
       {thumbReady ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            {
-              position: "absolute",
-              top: pad,
-              bottom: pad,
-              left: 0,
-              borderRadius: size === "sm" ? 6.5 : 7.5,
-              backgroundColor: thumbBg,
-              width: thumbW,
-              transform: [{ translateX: thumbX }],
-            },
-            pillShadow,
-          ]}
-        />
+        isWeb && webThumbRect ? (
+          <View
+            pointerEvents="none"
+            {...WEB_SEG_THUMB_PROPS}
+            style={[
+              {
+                position: "absolute",
+                top: pad,
+                bottom: pad,
+                left: 0,
+                width: webThumbRect.width,
+              },
+              webStyle({
+                transform: `translate3d(${webThumbRect.x}px, 0, 0)`,
+                transition: webAnimate
+                  ? "transform 240ms cubic-bezier(0.22, 1.12, 0.36, 1), width 240ms cubic-bezier(0.22, 1.12, 0.36, 1)"
+                  : "none",
+              }),
+            ]}
+          >
+            <View
+              {...pulseProps}
+              style={[
+                {
+                  position: "absolute",
+                  top: 0,
+                  right: 0,
+                  bottom: 0,
+                  left: 0,
+                  borderRadius: thumbRadius,
+                  backgroundColor: thumbBg,
+                },
+                pillShadow,
+              ]}
+            />
+          </View>
+        ) : (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              {
+                position: "absolute",
+                top: pad,
+                bottom: pad,
+                left: 0,
+                borderRadius: thumbRadius,
+                backgroundColor: thumbBg,
+                width: thumbW,
+                transform: [{ translateX: thumbX }],
+              },
+              pillShadow,
+            ]}
+          />
+        )
       ) : null}
 
       {options.map((opt) => {

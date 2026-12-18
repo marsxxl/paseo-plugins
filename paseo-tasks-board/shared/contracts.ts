@@ -4,6 +4,13 @@ import { z } from "zod";
 export const TASKS_PLUGIN_ID = "paseo-tasks-board";
 export const TASKS_SCREEN_ID = "board";
 export const TASKS_SETTINGS_ID = "preferences";
+export const TASKS_NAV_SCOPE = "tasks.board";
+export const TASKS_NAV_ACTIONS = {
+  prevLane: "tasks.previous-lane",
+  nextCard: "tasks.next-card",
+  prevCard: "tasks.previous-card",
+  nextLane: "tasks.next-lane",
+} as const;
 
 export const TaskLaneSchema = z.enum(["waiting", "running", "review", "done", "archived"]);
 export type TaskLane = z.output<typeof TaskLaneSchema>;
@@ -25,6 +32,9 @@ export type SidebarPlacement = z.output<typeof SidebarPlacementSchema>;
 export const SidebarCountsModeSchema = z.enum(["all", "input_only", "none"]);
 export type SidebarCountsMode = z.output<typeof SidebarCountsModeSchema>;
 
+export const SidebarStyleSchema = z.enum(["classic", "overview"]);
+export type SidebarStyle = z.output<typeof SidebarStyleSchema>;
+
 export const SortBySchema = z.enum(["activity", "created", "title"]);
 export type SortBy = z.output<typeof SortBySchema>;
 
@@ -41,6 +51,7 @@ export const TasksBoardSettingsSchema = z.object({
   showDetailsPanel: z.boolean().default(true),
   detailsWidth: z.number().int().min(260).max(640).default(340),
   sidebarPlacement: SidebarPlacementSchema.default("sidebar_header"),
+  sidebarStyle: SidebarStyleSchema.default("classic"),
   sidebarCounts: SidebarCountsModeSchema.default("all"),
   shortcut: z.string().trim().max(40).default("Mod+Shift+Y"),
   quickApproveEnabled: z.boolean().default(true),
@@ -230,4 +241,17 @@ export function formatTokensCompact(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(tokens >= 10_000 ? 0 : 1)}K`;
   return String(Math.round(tokens));
+}
+
+export function formatFullTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function taskCompositeKey(hostId: string | null | undefined, agentId: string): string {
+  return hostId ? `${hostId}:${agentId}` : agentId;
 }

@@ -67,8 +67,10 @@ export interface DockStrings {
   settingsQuoteModeAttachment: string;
   settingsQuoteModeInline: string;
   menuPreviewInSidePanel: string;
+  menuOpenBesideEditor: string;
   menuRevealInFinder: string;
   menuOpenExternal: string;
+  menuOpenInEditor: (editorName: string) => string;
   menuAttachAsPill: string;
   menuInsertPathText: string;
   menuCopyFullPath: string;
@@ -97,7 +99,7 @@ export interface DockStrings {
   dirEmpty: string;
   dirItemsCount: (count: number) => string;
   toastRevealed: (name: string) => string;
-  toastOpenedExternal: (name: string) => string;
+  toastOpenedExternal: (name: string, editorLabel?: string) => string;
   toastCopiedPath: string;
   toastCopiedName: string;
   toastAttachedPill: (name: string) => string;
@@ -120,8 +122,40 @@ export interface DockStrings {
   settingsClickActionLabel: string;
   settingsClickActionHint: string;
   settingsClickPreview: string;
+  settingsClickBesideEditor: string;
   settingsClickReveal: string;
   settingsClickExternal: string;
+  settingsPreferredEditorLabel: string;
+  settingsPreferredEditorHint: string;
+  settingsEditorSystem: string;
+  settingsFileHoverCardLabel: string;
+  settingsFileHoverCardHint: string;
+  hoverCardCopyPath: string;
+  hoverCardReveal: string;
+  hoverCardPreview: string;
+  hoverCardBeside: string;
+  hoverCardOpenWith: (editorName: string) => string;
+  hoverCardAmbiguous: string;
+  hoverCardMissing: string;
+  settingsSectionTranslation: string;
+  settingsTranslationModeLabel: string;
+  settingsTranslationModeHint: string;
+  settingsTranslationModeMyMemory: string;
+  settingsTranslationModeOpenAi: string;
+  settingsTranslationEndpointLabel: string;
+  settingsTranslationEndpointHint: string;
+  settingsTranslationModelLabel: string;
+  settingsTranslationModelHint: string;
+  settingsTranslationApiKeyLabel: string;
+  settingsTranslationApiKeyHint: string;
+  settingsTranslationApiKeySaved: string;
+  settingsTranslationApiKeyMissing: string;
+  settingsTranslationApiKeySave: string;
+  settingsTranslationApiKeyClear: string;
+  toastApiKeySaved: string;
+  toastApiKeyCleared: string;
+  toastOpenedBeside: (name: string) => string;
+  toastAmbiguousPath: (raw: string) => string;
   settingsPanelLocationLabel: string;
   settingsPanelLocationHint: string;
   settingsPanelExplorer: string;
@@ -189,6 +223,9 @@ export interface DockStrings {
   tsModelLabel: string;
   tsModelHint: string;
   tsModelPlaceholder: string;
+  tsQuickModelsLabel: string;
+  tsQuickModelsHint: string;
+  tsQuickModelsAuto: string;
   tsRetitleTipLabel: string;
   tsRetitleTipHint: string;
   tsResetLabel: string;
@@ -270,8 +307,10 @@ const ZH_STRINGS: DockStrings = {
   settingsQuoteModeAttachment: "始终收折为引用胶囊附件",
   settingsQuoteModeInline: "始终作为正文引用块（> ...）插入",
   menuPreviewInSidePanel: "在 Paseo 右侧窗口预览",
+  menuOpenBesideEditor: "在 Paseo 分屏编辑器中打开",
   menuRevealInFinder: "在访达中显示",
   menuOpenExternal: "用系统默认应用打开",
+  menuOpenInEditor: (editorName) => `用 ${editorName} 打开`,
   menuAttachAsPill: "添加为对话附件胶囊",
   menuInsertPathText: "插入文件路径到输入框",
   menuCopyFullPath: "复制完整路径",
@@ -305,7 +344,8 @@ const ZH_STRINGS: DockStrings = {
   dirEmpty: "目录为空",
   dirItemsCount: (count) => `${count} 项`,
   toastRevealed: (name) => `已在访达中定位：${name}`,
-  toastOpenedExternal: (name) => `已用默认应用打开：${name}`,
+  toastOpenedExternal: (name, editorLabel) =>
+    editorLabel ? `已在 ${editorLabel} 中打开：${name}` : `已用默认应用打开：${name}`,
   toastCopiedPath: "已复制完整文件路径",
   toastCopiedName: "已复制文件名",
   toastAttachedPill: (name) => `已添加文件胶囊：${name}`,
@@ -328,8 +368,40 @@ const ZH_STRINGS: DockStrings = {
   settingsClickActionLabel: "左键点击默认动作",
   settingsClickActionHint: "按住 Alt/Option 点击可临时在访达中显示，按住 Cmd/Ctrl 点击可外部打开",
   settingsClickPreview: "在 Paseo 右侧栏预览",
+  settingsClickBesideEditor: "代码走 Paseo 分屏编辑器，其余走右侧栏预览",
   settingsClickReveal: "在访达中显示",
-  settingsClickExternal: "用默认应用打开",
+  settingsClickExternal: "用选定编辑器 / 默认应用打开",
+  settingsPreferredEditorLabel: "本地打开编辑器",
+  settingsPreferredEditorHint: "控制「外部打开」、Cmd/Ctrl+点击 与悬停文件卡直开按钮使用的本机应用（自动探测已安装编辑器，支持 Vim/Neovim 终端打开）",
+  settingsEditorSystem: "系统默认应用",
+  settingsFileHoverCardLabel: "文件链接悬停快捷卡",
+  settingsFileHoverCardHint: "悬停对话中的本地文件链接时显示文件大小、复制路径、访达定位与本地编辑器直开按钮",
+  hoverCardCopyPath: "复制路径",
+  hoverCardReveal: "访达显示",
+  hoverCardPreview: "侧栏预览",
+  hoverCardBeside: "分屏打开",
+  hoverCardOpenWith: (editorName) => `用 ${editorName} 打开`,
+  hoverCardAmbiguous: "工作区存在多个同名文件",
+  hoverCardMissing: "文件不存在或路径不可达",
+  settingsSectionTranslation: "划词翻译引擎",
+  settingsTranslationModeLabel: "翻译服务",
+  settingsTranslationModeHint: "默认使用免 Key 的 MyMemory；可切换为自定义 OpenAI 兼容端点实现流式就地翻译（不含工具调用，且禁用 Google/Antigravity 端点）",
+  settingsTranslationModeMyMemory: "免费公共机翻（MyMemory · 免 Key）",
+  settingsTranslationModeOpenAi: "自定义 OpenAI 兼容端点（支持流式）",
+  settingsTranslationEndpointLabel: "API Endpoint",
+  settingsTranslationEndpointHint: "如 https://api.openai.com/v1 或任意 OpenAI 兼容 /v1/chat/completions 地址",
+  settingsTranslationModelLabel: "翻译模型",
+  settingsTranslationModelHint: "推荐轻量快速模型（如 gpt-4o-mini、deepseek-chat、qwen-turbo）",
+  settingsTranslationApiKeyLabel: "API Key（仅保存在本机守护进程）",
+  settingsTranslationApiKeyHint: "以 0600 权限单独保存在 ~/.paseo/plugin-data/paseo-file-dock/，不写入前端设置",
+  settingsTranslationApiKeySaved: "已配置本机 API Key",
+  settingsTranslationApiKeyMissing: "尚未设置 API Key（本地免鉴权端点可留空）",
+  settingsTranslationApiKeySave: "保存 Key",
+  settingsTranslationApiKeyClear: "清除 Key",
+  toastApiKeySaved: "已安全保存翻译 API Key",
+  toastApiKeyCleared: "已清除翻译 API Key",
+  toastOpenedBeside: (name) => `已在分屏编辑器打开：${name}`,
+  toastAmbiguousPath: (raw) => `工作区存在多个匹配的「${raw}」，请使用更完整的相对路径`,
   settingsPanelLocationLabel: "预览窗口打开位置",
   settingsPanelLocationHint: "选择点击文件后预览标签页的停靠区域",
   settingsPanelExplorer: "右侧 Explorer 边栏（推荐）",
@@ -397,6 +469,9 @@ const ZH_STRINGS: DockStrings = {
   tsModelHint:
     "格式为 provider/model；留空则优先跟随「元数据」设置，并自动选用可用的非 Antigravity 轻量模型（为保护账号安全，后台命名始终排除 Antigravity）。",
   tsModelPlaceholder: "留空自动选择安全轻量模型，或填如 claude/claude-haiku-4-5",
+  tsQuickModelsLabel: "宿主可用安全模型（按分组快选）",
+  tsQuickModelsHint: "点击下方分组模型即可一键填入；列表已按账号安全规则自动过滤 Antigravity",
+  tsQuickModelsAuto: "自动选择（推荐）",
   tsRetitleTipLabel: "随时测试不同风格与长度",
   tsRetitleTipHint:
     "在任意对话输入 /retitle，也可指定风格或长度，如 /retitle tag detailed、/retitle 适中、/retitle emoji 详细。",
@@ -479,8 +554,10 @@ const EN_STRINGS: DockStrings = {
   settingsQuoteModeAttachment: "Always attach as quote pill",
   settingsQuoteModeInline: "Always insert as Markdown blockquote",
   menuPreviewInSidePanel: "Preview in Paseo Side Panel",
+  menuOpenBesideEditor: "Open Beside in Paseo Editor",
   menuRevealInFinder: "Reveal in Finder / Explorer",
   menuOpenExternal: "Open in Default App",
+  menuOpenInEditor: (editorName) => `Open in ${editorName}`,
   menuAttachAsPill: "Attach as File Pill",
   menuInsertPathText: "Insert File Path into Composer",
   menuCopyFullPath: "Copy Full Path",
@@ -514,7 +591,8 @@ const EN_STRINGS: DockStrings = {
   dirEmpty: "Empty directory",
   dirItemsCount: (count) => `${count} items`,
   toastRevealed: (name) => `Revealed in file manager: ${name}`,
-  toastOpenedExternal: (name) => `Opened externally: ${name}`,
+  toastOpenedExternal: (name, editorLabel) =>
+    editorLabel ? `Opened in ${editorLabel}: ${name}` : `Opened externally: ${name}`,
   toastCopiedPath: "Copied full file path",
   toastCopiedName: "Copied file name",
   toastAttachedPill: (name) => `Attached file pill: ${name}`,
@@ -537,8 +615,40 @@ const EN_STRINGS: DockStrings = {
   settingsClickActionLabel: "Primary Click Action",
   settingsClickActionHint: "Alt/Option+click reveals in Finder; Cmd/Ctrl+click opens in default app",
   settingsClickPreview: "Preview in Paseo Side Panel",
+  settingsClickBesideEditor: "Open code beside in Paseo editor (others in side panel)",
   settingsClickReveal: "Reveal in Finder / Explorer",
-  settingsClickExternal: "Open in Default App",
+  settingsClickExternal: "Open in Selected Editor / Default App",
+  settingsPreferredEditorLabel: "Open Files With",
+  settingsPreferredEditorHint: "App used by Open External, Cmd/Ctrl+Click, and file hover cards (auto-detects installed editors including Vim/Neovim in terminal)",
+  settingsEditorSystem: "System Default App",
+  settingsFileHoverCardLabel: "File Link Hover Card",
+  settingsFileHoverCardHint: "Show file size, copy path, reveal, and one-click local editor open when hovering chat file links",
+  hoverCardCopyPath: "Copy path",
+  hoverCardReveal: "Reveal",
+  hoverCardPreview: "Side preview",
+  hoverCardBeside: "Open beside",
+  hoverCardOpenWith: (editorName) => `Open in ${editorName}`,
+  hoverCardAmbiguous: "Multiple files match in workspace",
+  hoverCardMissing: "File not found",
+  settingsSectionTranslation: "Selection Translation Engine",
+  settingsTranslationModeLabel: "Translation Provider",
+  settingsTranslationModeHint: "Defaults to free MyMemory; optionally switch to an OpenAI-compatible endpoint for live streaming inline translation (no tools, Google/Antigravity endpoints blocked)",
+  settingsTranslationModeMyMemory: "Free Public Translation (MyMemory · No Key)",
+  settingsTranslationModeOpenAi: "OpenAI-Compatible Endpoint (Streaming)",
+  settingsTranslationEndpointLabel: "API Endpoint",
+  settingsTranslationEndpointHint: "e.g. https://api.openai.com/v1 or any OpenAI-compatible /v1/chat/completions URL",
+  settingsTranslationModelLabel: "Translation Model",
+  settingsTranslationModelHint: "Prefer a fast model such as gpt-4o-mini, deepseek-chat, or qwen-turbo",
+  settingsTranslationApiKeyLabel: "API Key (Daemon-Local Only)",
+  settingsTranslationApiKeyHint: "Stored with 0600 permissions under ~/.paseo/plugin-data/paseo-file-dock/, never saved in client settings",
+  settingsTranslationApiKeySaved: "Local API key is configured",
+  settingsTranslationApiKeyMissing: "No API key saved (optional for local endpoints)",
+  settingsTranslationApiKeySave: "Save Key",
+  settingsTranslationApiKeyClear: "Clear Key",
+  toastApiKeySaved: "Saved translation API key",
+  toastApiKeyCleared: "Cleared translation API key",
+  toastOpenedBeside: (name) => `Opened beside in editor: ${name}`,
+  toastAmbiguousPath: (raw) => `Multiple workspace files match "${raw}". Use a more specific path.`,
   settingsPanelLocationLabel: "Preview Panel Dock Location",
   settingsPanelLocationHint: "Where the preview tab opens when clicking a file",
   settingsPanelExplorer: "Right Explorer Sidebar (Recommended)",
@@ -606,6 +716,9 @@ const EN_STRINGS: DockStrings = {
   tsModelHint:
     "Format: provider/model. Leave blank to follow Metadata Generation or an available non-Antigravity provider (Antigravity is always excluded from background naming for account safety).",
   tsModelPlaceholder: "Leave blank for auto-pick, or e.g. claude/claude-haiku-4-5",
+  tsQuickModelsLabel: "Available Host Models (Grouped)",
+  tsQuickModelsHint: "Click any model below to fill the override; Antigravity providers are automatically excluded for account safety",
+  tsQuickModelsAuto: "Auto-pick (Recommended)",
   tsRetitleTipLabel: "Quick test in any chat",
   tsRetitleTipHint: "Type /retitle (or /retitle tag balanced, /retitle emoji detailed, etc.) in the composer.",
   tsResetLabel: "Reset title settings",

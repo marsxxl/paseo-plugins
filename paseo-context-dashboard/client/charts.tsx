@@ -1,6 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Platform, Pressable, Text, View } from "react-native";
+import { Animated, Platform, Pressable, Text, View, type ViewProps } from "react-native";
+import { ensureDashboardMotionStyles } from "./web.js";
+
+const CTX_SEG_THUMB_PROPS = (
+  Platform.OS === "web" ? { dataSet: { ctxSegThumb: "1" } } : {}
+) as Partial<ViewProps>;
 import type {
   ContextTrendPoint,
   DailyBucket,
@@ -36,13 +41,24 @@ export const SegmentedBar = memo(function SegmentedBar({
   height = 6,
   trackColor,
   thresholdPct,
+  activeKey,
+  onHoverKey,
 }: {
   segments: readonly BarSegment[];
   total?: number;
   height?: number;
   trackColor: string;
   thresholdPct?: number;
+  activeKey?: string | null;
+  onHoverKey?: (key: string | null) => void;
 }) {
+  const isWeb = Platform.OS === "web";
+  const [localHoverKey, setLocalHoverKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isWeb) ensureDashboardMotionStyles();
+  }, [isWeb]);
+
   const { activeSegments, remainder } = useMemo(() => {
     const active = segments.filter((s) => s.value > 0);
     const segSum = active.reduce((acc, s) => acc + s.value, 0);
@@ -51,6 +67,8 @@ export const SegmentedBar = memo(function SegmentedBar({
   }, [segments, total]);
 
   const radius = Math.round(height / 2);
+  const focusedKey = activeKey ?? localHoverKey;
+  const interactive = isWeb && activeSegments.length > 1;
 
   return (
     <View style={{ position: "relative", height }}>
@@ -60,20 +78,52 @@ export const SegmentedBar = memo(function SegmentedBar({
           borderRadius: radius,
           backgroundColor: trackColor,
           flexDirection: "row",
-          overflow: "hidden",
+          overflow: interactive ? "visible" : "hidden",
           gap: 1.5,
         }}
       >
-        {activeSegments.map((seg) => (
-          <View
-            key={seg.key}
-            style={{
-              flex: seg.value,
-              backgroundColor: seg.color,
-              height: "100%",
-            }}
-          />
-        ))}
+        {activeSegments.map((seg, idx) => {
+          const isFirst = idx === 0;
+          const isLast = idx === activeSegments.length - 1 && remainder <= 0;
+          const isFocused = interactive && focusedKey === seg.key;
+          const isDim = interactive && focusedKey !== null && focusedKey !== seg.key;
+          const webSegProps = interactive
+            ? ({
+                dataSet: {
+                  ctxBarSeg: "1",
+                  ...(isFocused ? { ctxBarActive: "1" } : {}),
+                  ...(isDim ? { ctxBarDim: "1" } : {}),
+                },
+                onMouseEnter: () => {
+                  setLocalHoverKey(seg.key);
+                  onHoverKey?.(seg.key);
+                },
+                onMouseLeave: () => {
+                  setLocalHoverKey((cur) => (cur === seg.key ? null : cur));
+                  onHoverKey?.(null);
+                },
+              } as Record<string, unknown>)
+            : {};
+
+          return (
+            <View
+              key={seg.key}
+              {...webSegProps}
+              style={[
+                {
+                  flex: seg.value,
+                  backgroundColor: seg.color,
+                  height: "100%",
+                  borderTopLeftRadius: isFirst ? radius : 1.5,
+                  borderBottomLeftRadius: isFirst ? radius : 1.5,
+                  borderTopRightRadius: isLast ? radius : 1.5,
+                  borderBottomRightRadius: isLast ? radius : 1.5,
+                },
+                interactive ? webStyle({ cursor: "pointer" }) : null,
+              ]}
+            />
+          );
+        })}
         {remainder > 0 ? (
           <View style={{ flex: remainder, backgroundColor: "transparent" }} />
         ) : null}
@@ -116,17 +166,43 @@ export function SegmentedControl<T extends string>({
   compact?: boolean;
 }) {
   const dark = isDarkTheme(theme);
+  const isWeb = Platform.OS === "web";
   const layoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const hasInitRef = useRef(false);
+  const prevValueRef = useRef<T>(value);
   const animRef = useRef<Animated.CompositeAnimation | null>(null);
   const thumbX = useRef(new Animated.Value(0)).current;
   const thumbW = useRef(new Animated.Value(0)).current;
   const [thumbReady, setThumbReady] = useState(false);
+  const [webThumbRect, setWebThumbRect] = useState<{ x: number; width: number } | null>(null);
+  const [webAnimate, setWebAnimate] = useState(false);
+  const [pulseSlot, setPulseSlot] = useState<"" | "a" | "b">("");
+
+  useEffect(() => {
+    if (isWeb) ensureDashboardMotionStyles();
+  }, [isWeb]);
 
   const syncThumb = useCallback(
-    (targetVal: T, immediate: boolean) => {
+    (targetVal: T, immediate: boolean, valueChanged = false) => {
       const rect = layoutsRef.current[targetVal];
       if (!rect || rect.width <= 0) return;
+
+      if (isWeb) {
+        const shouldAnimate = !immediate && hasInitRef.current;
+        hasInitRef.current = true;
+        setWebAnimate(shouldAnimate);
+        setWebThumbRect((prev) =>
+          prev && Math.abs(prev.x - rect.x) <= 0.5 && Math.abs(prev.width - rect.width) <= 0.5
+            ? prev
+            : { x: rect.x, width: rect.width },
+        );
+        setThumbReady(true);
+        if (shouldAnimate && valueChanged) {
+          setPulseSlot((prev) => (prev === "a" ? "b" : "a"));
+        }
+        return;
+      }
+
       animRef.current?.stop();
       if (immediate || !hasInitRef.current) {
         thumbX.setValue(rect.x);
@@ -154,11 +230,13 @@ export function SegmentedControl<T extends string>({
         if (animRef.current === nextAnim) animRef.current = null;
       });
     },
-    [thumbX, thumbW],
+    [isWeb, thumbX, thumbW],
   );
 
   useEffect(() => {
-    syncThumb(value, false);
+    const changed = prevValueRef.current !== value;
+    prevValueRef.current = value;
+    syncThumb(value, false, changed);
   }, [value, syncThumb]);
 
   useEffect(() => {
@@ -169,6 +247,9 @@ export function SegmentedControl<T extends string>({
 
   const thumbBg = dark ? theme.colors.surface1 : "#FFFFFF";
   const pillShadow = useMemo(() => getOpticalPillShadow(theme), [theme]);
+  const pulseProps = (
+    isWeb && pulseSlot ? { dataSet: { ctxSegPulse: pulseSlot } } : {}
+  ) as Partial<ViewProps>;
 
   return (
     <View
@@ -190,22 +271,60 @@ export function SegmentedControl<T extends string>({
       ]}
     >
       {thumbReady ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            {
-              position: "absolute",
-              top: 2.5,
-              bottom: 2.5,
-              left: 0,
-              borderRadius: 7,
-              backgroundColor: thumbBg,
-              width: thumbW,
-              transform: [{ translateX: thumbX }],
-            },
-            pillShadow,
-          ]}
-        />
+        isWeb && webThumbRect ? (
+          <View
+            pointerEvents="none"
+            {...CTX_SEG_THUMB_PROPS}
+            style={[
+              {
+                position: "absolute",
+                top: 2.5,
+                bottom: 2.5,
+                left: 0,
+                width: webThumbRect.width,
+              },
+              webStyle({
+                transform: `translate3d(${webThumbRect.x}px, 0, 0)`,
+                transition: webAnimate
+                  ? "transform 240ms cubic-bezier(0.22, 1.12, 0.36, 1), width 240ms cubic-bezier(0.22, 1.12, 0.36, 1)"
+                  : "none",
+              }),
+            ]}
+          >
+            <View
+              {...pulseProps}
+              style={[
+                {
+                  position: "absolute",
+                  top: 0,
+                  right: 0,
+                  bottom: 0,
+                  left: 0,
+                  borderRadius: 7,
+                  backgroundColor: thumbBg,
+                },
+                pillShadow,
+              ]}
+            />
+          </View>
+        ) : (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              {
+                position: "absolute",
+                top: 2.5,
+                bottom: 2.5,
+                left: 0,
+                borderRadius: 7,
+                backgroundColor: thumbBg,
+                width: thumbW,
+                transform: [{ translateX: thumbX }],
+              },
+              pillShadow,
+            ]}
+          />
+        )
       ) : null}
 
       {options.map((opt) => {
@@ -809,8 +928,6 @@ export const DailyBarChart = memo(function DailyBarChart({
                       : "rgba(37, 99, 235, 0.20)",
                   },
                   webStyle({
-                    backdropFilter: "blur(1.5px) saturate(1.25)",
-                    WebkitBackdropFilter: "blur(1.5px) saturate(1.25)",
                     boxShadow: dark
                       ? "inset 0 1px 0 rgba(255,255,255,0.18), 0 0 0 0.75px rgba(96,165,250,0.26)"
                       : "inset 0 1px 0 rgba(255,255,255,0.58), 0 0 0 0.75px rgba(37,99,235,0.18)",
@@ -976,7 +1093,7 @@ export const DailyBarChart = memo(function DailyBarChart({
             })}
           </View>
 
-          {/* Floating Frosted Glass Scrubbing Tooltip Card */}
+          {/* Floating Scrubbing Tooltip Card */}
           {hoveredBucket ? (
             <View
               pointerEvents="none"
@@ -990,16 +1107,14 @@ export const DailyBarChart = memo(function DailyBarChart({
                   paddingVertical: 8,
                   borderRadius: 11,
                   backgroundColor: dark
-                    ? "rgba(28, 31, 40, 0.90)"
-                    : "rgba(255, 255, 255, 0.88)",
+                    ? "rgba(28, 31, 40, 0.97)"
+                    : "rgba(255, 255, 255, 0.97)",
                   borderWidth: Platform.OS === "web" ? 0 : 1,
                   borderColor: theme.colors.border,
                   gap: 3,
                   zIndex: 10,
                 },
                 webStyle({
-                  backdropFilter: "blur(16px) saturate(1.4)",
-                  WebkitBackdropFilter: "blur(16px) saturate(1.4)",
                   boxShadow: dark
                     ? "0 14px 30px rgba(0,0,0,0.56), 0 0 0 0.75px rgba(218,230,255,0.16), inset 0 1px 0 rgba(255,255,255,0.12)"
                     : "0 12px 26px -6px rgba(20,18,16,0.22), 0 0 0 0.75px rgba(23,22,21,0.15), inset 0 1px 0 rgba(255,255,255,0.72)",
@@ -1318,6 +1433,11 @@ const HeatmapDayCell = memo(function HeatmapDayCell({
     [baseStyle, inFuture],
   );
 
+  const cellWebProps =
+    Platform.OS === "web" && !inFuture
+      ? ({ dataSet: { ctxHmCell: "1" } } as Partial<ViewProps>)
+      : {};
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -1328,6 +1448,7 @@ const HeatmapDayCell = memo(function HeatmapDayCell({
       }}
       onPointerLeave={() => setHovered(false)}
       style={resolveStyle}
+      {...cellWebProps}
     />
   );
 });

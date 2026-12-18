@@ -1,3 +1,4 @@
+import type { PluginTheme } from "@getpaseo/plugin";
 import { Platform } from "react-native";
 import type { CindyStrings } from "./i18n";
 import { CINDY_COLORS, type CindySurfaceTokens } from "./palette";
@@ -22,7 +23,10 @@ import type {
  */
 
 const STYLE_ELEMENT_ID = "paseo-cindy-ui-web-style";
+const DELETED_WS_STYLE_ELEMENT_ID = "paseo-cindy-ui-deleted-ws-style";
 const MENU_ELEMENT_ID = "paseo-cindy-ui-context-menu";
+const SAFE_DELETED_WS_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{3,127}$/;
+const MAX_HIDDEN_DELETED_WS = 500;
 const HIDE_NATIVE_ATTR = "data-cindy-hide-native-model";
 const AGENT_INPUT_ATTR = "data-cindy-agent-input";
 const PILL_PRESENT_ATTR = "data-cindy-pill-present";
@@ -30,6 +34,10 @@ const NATIVE_REVEAL_ATTR = "data-cindy-native-reveal";
 const HIDDEN_DOC_ATTR = "data-cindy-doc-hidden";
 const ROW_MENU_KEY_ATTR = "data-cindy-row-key";
 const MODEL_POPOVER_ATTR = "data-cindy-model-popover";
+const HIDDEN_SLOT_ATTR = "data-cindy-hidden-slot";
+const PILL_BTN_ATTR = "data-cindy-pill-btn";
+const POPOVER_SHELL_ATTR = "data-cindy-popover-shell";
+const TS_CINDY_SIDEBAR_ROOT_ATTR = "data-ts-cindy-sidebar";
 const CINDY_MODEL_PILL_SELECTOR =
   '[data-cindy-model-pill="1"], [data-testid="plugin-composer-pill-cindy-ui-model"], [data-testid="plugin-composer-pill-paseo-cindy-ui-model"]';
 const CACHE_KEY_HIDE_NATIVE = "paseo-cindy-ui.hideNativeModelControls";
@@ -61,6 +69,7 @@ interface WebStyleLike {
   justifyContent: string;
   flex: string;
   gap: string;
+  pointerEvents?: string;
   cursor: string;
   userSelect: string;
   outline: string;
@@ -101,9 +110,11 @@ interface WebEventLike {
 
 interface WebElementLike {
   id: string;
+  tagName?: string;
   nodeType?: number;
   isConnected?: boolean;
   parentElement: WebElementLike | null;
+  children?: ArrayLike<WebElementLike>;
   value?: string;
   type?: string;
   disabled?: boolean;
@@ -119,6 +130,8 @@ interface WebElementLike {
   getBoundingClientRect(): WebRectLike;
   querySelector?(selector: string): WebElementLike | null;
   querySelectorAll?(selector: string): ArrayLike<WebElementLike>;
+  showPopover?(): void;
+  hidePopover?(): void;
   appendChild(child: WebElementLike): WebElementLike;
   remove(): void;
   click?(): void;
@@ -130,6 +143,10 @@ interface WebElementLike {
 
 interface WebDocumentLike {
   documentElement?: {
+    style?: {
+      setProperty(name: string, value: string): void;
+      removeProperty(name: string): void;
+    };
     setAttribute(name: string, value: string): void;
     removeAttribute(name: string): void;
   };
@@ -166,6 +183,9 @@ interface WebWindowLike {
     overflow: string;
     overflowX: string;
     left: string;
+    display?: string;
+    visibility?: string;
+    opacity?: string;
     borderTopWidth?: string;
     borderRadius?: string;
     backgroundColor?: string;
@@ -233,8 +253,7 @@ const CINDY_WEB_CSS = `
    So if a pill is ever absent on any tab, Paseo's native selectors stay visible as a fail-safe,
    and "+" / mode-control (Auto) always stay visible. High specificity beats Theme Studio inline-flex. */
 [data-cindy-agent-composer="1"],
-[data-testid="message-input-root"] div:has(> [data-cindy-agent-composer="1"]:only-child),
-[data-testid="composer-track-scroll"] div:has(> [data-cindy-agent-composer="1"]:only-child) {
+[${HIDDEN_SLOT_ATTR}="composer"] {
   display: none !important;
 }
 :root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${AGENT_INPUT_ATTR}="1"][${PILL_PRESENT_ATTR}="1"]:not([${NATIVE_REVEAL_ATTR}="1"]) [data-testid="combined-model-selector"],
@@ -247,11 +266,11 @@ const CINDY_WEB_CSS = `
 
 /* 2. Allow Cindy's composer model pill label (e.g. "Gemini 4 Neon · 极高") to show in full
    without premature truncation by Paseo's tight default pill max-width. */
-[data-testid="composer-track-scroll"] :is(button, [role="button"]):has([data-cindy-model-pill="1"]),
+[data-testid="composer-track-scroll"] [${PILL_BTN_ATTR}="1"],
 [data-testid="composer-track-scroll"] :is([data-testid="plugin-composer-pill-cindy-ui-model"], [data-testid="plugin-composer-pill-paseo-cindy-ui-model"]) {
   max-width: 280px !important;
 }
-[data-testid="composer-track-scroll"] :is(button, [role="button"]):has([data-cindy-model-pill="1"]) [dir],
+[data-testid="composer-track-scroll"] [${PILL_BTN_ATTR}="1"] [dir],
 [data-testid="composer-track-scroll"] :is([data-testid="plugin-composer-pill-cindy-ui-model"], [data-testid="plugin-composer-pill-paseo-cindy-ui-model"]) [dir] {
   max-width: none !important;
 }
@@ -260,13 +279,15 @@ const CINDY_WEB_CSS = `
    left 256px parameter flyout + right 396px unified model panel never clip horizontally.
    On Paseo 0.20.3's raw popover canvas ([data-menu-surface="true"]), strip the host outer box
    chrome on desktop so Cindy's own bordered/shadowed flyoutCard & mainPanel float cleanly as
-   separate cards without an ugly outer double-border box. */
-:is([data-menu-surface="true"], [data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]:not([data-cindy-popover-mode="compact"])),
-:is([data-menu-surface="true"], [data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]:not([data-cindy-popover-mode="compact"])) > div {
+   separate cards without an ugly outer double-border box.
+   Stamped directly via [${POPOVER_SHELL_ATTR}="desktop"] in expandCindyModelPopoverShell() so
+   unrelated Paseo menus/popovers incur zero CSS :has() invalidation overhead. */
+[${POPOVER_SHELL_ATTR}="desktop"],
+[${POPOVER_SHELL_ATTR}="desktop"] > div {
   width: max-content !important;
   max-width: min(696px, calc(100vw - 24px)) !important;
 }
-:is([data-menu-surface="true"], [data-popover="true"], [data-ts-part="plugin-popover"]):has([${MODEL_POPOVER_ATTR}="1"]:not([data-cindy-popover-mode="compact"])) {
+[${POPOVER_SHELL_ATTR}="desktop"] {
   overflow: visible !important;
   background: transparent !important;
   background-color: transparent !important;
@@ -284,12 +305,26 @@ const CINDY_WEB_CSS = `
 }
 
 /* 4. Protect Cindy's inverted active rail button contrast from host/theme generic button rules. */
-[data-cindy-rail-active="light"] {
+[data-cindy-rail-active="light"],
+[data-cindy-rail-pill="light"] {
   background-color: #3C3F43 !important;
   color: #FCFCFC !important;
 }
-[data-cindy-rail-active="dark"] {
+[data-cindy-rail-active="dark"],
+[data-cindy-rail-pill="dark"] {
   background-color: #EEEEEE !important;
+  color: #151515 !important;
+}
+[data-cindy-rail-pill] {
+  transition: transform 220ms cubic-bezier(0.22, 1.12, 0.36, 1);
+  pointer-events: none;
+}
+[data-cindy-rail-active-gliding="light"] {
+  background-color: transparent !important;
+  color: #FCFCFC !important;
+}
+[data-cindy-rail-active-gliding="dark"] {
+  background-color: transparent !important;
   color: #151515 !important;
 }
 
@@ -321,8 +356,30 @@ const CINDY_WEB_CSS = `
   font-weight: 500 !important;
   opacity: 0.92;
 }
+[data-cindy-sidebar-row="1"]:hover [data-cindy-row-title="idle"],
 [role="button"]:hover [data-cindy-row-title="idle"] {
   opacity: 1;
+}
+
+/* 5c. Pure-CSS hover reveal for Cindy sidebar row actions (Trash / Archive / More).
+   Avoids RNW nested-<Pressable> hover-stealing (which unmounts child buttons on hover)
+   and eliminates React re-renders while sweeping across sidebar rows. */
+[data-cindy-sidebar-row="1"] {
+  transition: background-color 110ms ease-out;
+}
+[data-cindy-sidebar-row="1"]:not([data-cindy-row-active="1"]):hover {
+  background-color: var(--cindy-row-hover-bg, rgba(128, 128, 128, 0.08)) !important;
+}
+[data-cindy-sidebar-row="1"] [data-cindy-row-actions="1"] {
+  display: none !important;
+}
+[data-cindy-sidebar-row="1"]:hover [data-cindy-row-actions="1"],
+[data-cindy-sidebar-row="1"]:focus-within [data-cindy-row-actions="1"] {
+  display: flex !important;
+}
+[data-cindy-sidebar-row="1"]:hover [data-cindy-row-meta="1"],
+[data-cindy-sidebar-row="1"]:focus-within [data-cindy-row-meta="1"] {
+  display: none !important;
 }
 
 /* 6. Smooth hover, flyout & context menu micro-interactions on Web (compositor-only). */
@@ -368,10 +425,72 @@ const CINDY_WEB_CSS = `
   height: 21px !important;
   transition: none !important;
 }
+[data-cindy-vernier-tick="1"] {
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 110ms ease-out;
+  transform-origin: center bottom;
+}
+[data-cindy-effort-dragging="1"] [data-cindy-vernier-tick="1"] {
+  transition: none !important;
+}
+
+/* 7. Hold-to-confirm permanent delete button (pure CSS perimeter + fill sweep, 0 rAF / 0 interval). */
+[data-cindy-hold-btn="1"] {
+  position: relative;
+  overflow: hidden;
+  transition: transform 130ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease, opacity 140ms ease;
+}
+[data-cindy-hold-btn="1"][data-cindy-holding="1"] {
+  transform: translate3d(0, 1px, 0) scale(0.972);
+  box-shadow: 0 0 0 2px rgba(217, 31, 55, 0.24);
+}
+[data-cindy-hold-btn="1"] .cindy-hold-fill {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.22);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 180ms ease-out;
+  pointer-events: none;
+}
+[data-cindy-hold-btn="1"][data-cindy-holding="1"] .cindy-hold-fill {
+  transform: scaleX(1);
+  transition: transform 680ms linear;
+}
+[data-cindy-hold-btn="1"] .cindy-hold-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+[data-cindy-hold-btn="1"] .cindy-hold-ring rect {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 2;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  transition: stroke-dashoffset 180ms ease-out;
+}
+[data-cindy-hold-btn="1"][data-cindy-holding="1"] .cindy-hold-ring rect {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 680ms linear;
+}
+@keyframes cindy-hold-confirm-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(217, 31, 55, 0.45); }
+  100% { box-shadow: 0 0 0 10px rgba(217, 31, 55, 0); }
+}
+[data-cindy-hold-btn="1"][data-cindy-hold-done="1"] {
+  animation: cindy-hold-confirm-pulse 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
 @media (prefers-reduced-motion: reduce) {
   [data-cindy-flyout="1"],
-  #${MENU_ELEMENT_ID} {
+  #${MENU_ELEMENT_ID},
+  [data-cindy-hold-btn="1"][data-cindy-hold-done="1"] {
     animation: none !important;
+  }
+  [data-cindy-rail-pill],
+  [data-cindy-vernier-tick="1"] {
+    transition: none !important;
   }
 }
 `;
@@ -454,6 +573,59 @@ export function installCindyWebStyles(): void {
     doc.head.appendChild(style);
   }
   ensureVisibilityListener();
+}
+
+/**
+ * Pure-CSS hiding of permanently-deleted empty workspace shells inside Paseo's native Command
+ * Center ("Archived" & "All" tabs). Zero MutationObserver, zero polling: Paseo renders desktop
+ * Command Center rows inside a flex-flow FlatList with deterministic `command-center-workspace-*`
+ * testIDs, so hiding the row & its FlatList cell collapses cleanly with zero vertical gap.
+ */
+export function syncHiddenDeletedWorkspacesCss(workspaceIds: readonly string[]): void {
+  const doc = getWebDocument();
+  if (!doc?.head) return;
+  const seen = new Set<string>();
+  const cleanIds: string[] = [];
+  for (const rawId of workspaceIds) {
+    if (typeof rawId !== "string") continue;
+    const id = rawId.trim();
+    if (!SAFE_DELETED_WS_ID_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    cleanIds.push(id);
+    if (cleanIds.length >= MAX_HIDDEN_DELETED_WS) break;
+  }
+
+  const existing = doc.getElementById(DELETED_WS_STYLE_ELEMENT_ID);
+  if (cleanIds.length === 0) {
+    existing?.remove();
+    return;
+  }
+
+  const rowMatchers: string[] = [];
+  for (const id of cleanIds) {
+    const exact = `[data-testid="command-center-workspace-${id}"]`;
+    const scoped = `[data-testid^="command-center-workspace-"][data-testid$=":${id}"]`;
+    rowMatchers.push(exact, scoped);
+  }
+
+  const joined = rowMatchers.join(",");
+  const css = [
+    `[data-testid="command-center-results"] :is(${joined}),`,
+    `[data-testid="command-center-results"] > div > div:has(${joined}) {`,
+    "  display: none !important;",
+    "}",
+  ].join("\n");
+
+  if (existing) {
+    if (existing.textContent !== css) {
+      existing.textContent = css;
+    }
+  } else {
+    const style = doc.createElement("style");
+    style.id = DELETED_WS_STYLE_ELEMENT_ID;
+    style.textContent = css;
+    doc.head.appendChild(style);
+  }
 }
 
 export function applyHideNativeModelControls(enabled: boolean, persist = true): void {
@@ -547,6 +719,15 @@ export function disposeCindyContextMenu(): void {
   }
   const doc = getWebDocument();
   doc?.getElementById(MENU_ELEMENT_ID)?.remove();
+  const shield = doc?.getElementById("paseo-cindy-ui-escape-shield");
+  if (shield) {
+    try {
+      shield.hidePopover?.();
+    } catch {
+      // Ignore popover close errors.
+    }
+    shield.remove();
+  }
 }
 
 function positionPopoverInViewport(
@@ -578,9 +759,53 @@ function openCindyFloatingMenuAt(
   disposeCindyContextMenu();
 
   const { target, tokens, strings, callbacks } = spec;
-  let mode: CindyWorkspaceMenuMode = spec.initialMode ?? "menu";
+  let mode: CindyWorkspaceMenuMode =
+    spec.initialMode === "confirm-delete" && target.allowDelete === false
+      ? "menu"
+      : (spec.initialMode ?? "menu");
   let busy = false;
   let closed = false;
+
+  const ESCAPE_SHIELD_ID = "paseo-cindy-ui-escape-shield";
+  const openEscapeShield = () => {
+    let shield = doc.getElementById(ESCAPE_SHIELD_ID);
+    if (!shield) {
+      shield = doc.createElement("div");
+      shield.id = ESCAPE_SHIELD_ID;
+      shield.setAttribute("popover", "manual");
+      shield.setAttribute("aria-hidden", "true");
+      shield.setAttribute("data-ts-ignore", "1");
+      shield.setAttribute("data-pfd-ignore", "1");
+      shield.style.position = "fixed";
+      shield.style.left = "0px";
+      shield.style.top = "0px";
+      shield.style.width = "0px";
+      shield.style.height = "0px";
+      shield.style.margin = "0px";
+      shield.style.padding = "0px";
+      shield.style.border = "0";
+      shield.style.backgroundColor = "transparent";
+      shield.style.opacity = "0";
+      shield.style.pointerEvents = "none";
+      shield.style.overflow = "hidden";
+      body.appendChild(shield);
+    }
+    try {
+      shield.showPopover?.();
+    } catch {
+      // Ignore unsupported Popover API or already-open state.
+    }
+  };
+  const closeEscapeShield = () => {
+    const shield = doc.getElementById(ESCAPE_SHIELD_ID);
+    if (!shield) return;
+    try {
+      shield.hidePopover?.();
+    } catch {
+      // Ignore popover close errors.
+    }
+    shield.remove();
+  };
 
   const menu = doc.createElement("div");
   menu.id = MENU_ELEMENT_ID;
@@ -610,9 +835,19 @@ function openCindyFloatingMenuAt(
 
   const dangerHoverBg = tokens.dark ? "rgba(217, 31, 55, 0.18)" : "rgba(217, 31, 55, 0.08)";
 
+  let activeHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearActiveHoldTimer = () => {
+    if (activeHoldTimer !== null) {
+      clearTimeout(activeHoldTimer);
+      activeHoldTimer = null;
+    }
+  };
+
   const close = () => {
     if (closed) return;
     closed = true;
+    clearActiveHoldTimer();
+    closeEscapeShield();
     menu.remove();
     doc.removeEventListener("mousedown", onDocMouseDown, true);
     doc.removeEventListener("contextmenu", onDocContextMenu, true);
@@ -992,7 +1227,7 @@ function openCindyFloatingMenuAt(
       actions.appendChild(confirmBtn);
       box.appendChild(actions);
       menu.appendChild(box);
-    } else if (mode === "confirm-delete") {
+    } else if (mode === "confirm-delete" && target.allowDelete !== false) {
       menu.appendChild(makeHeader(strings.confirmDeleteTitle, target.title));
       const box = doc.createElement("div");
       box.style.padding = "4px 8px 6px";
@@ -1001,11 +1236,13 @@ function openCindyFloatingMenuAt(
       box.style.gap = "9px";
 
       const desc = doc.createElement("div");
-      desc.textContent = target.isArchived
-        ? strings.confirmDeleteArchivedDesc
-        : target.kind === "worktree"
-          ? strings.confirmDeleteWorktreeDesc
-          : strings.confirmDeleteLocalDesc;
+      desc.textContent = target.isEmptyWorkspace
+        ? strings.confirmDeleteEmptyWorkspaceDesc
+        : target.isArchived
+          ? strings.confirmDeleteArchivedDesc
+          : target.kind === "worktree"
+            ? strings.confirmDeleteWorktreeDesc
+            : strings.confirmDeleteLocalDesc;
       desc.style.fontSize = "11.5px";
       desc.style.lineHeight = "16px";
       desc.style.color = tokens.textSecondary;
@@ -1029,17 +1266,43 @@ function openCindyFloatingMenuAt(
       });
 
       const deleteBtn = makeButton(
-        strings.confirmDeleteBtn,
+        "",
         CINDY_COLORS.statusError,
         "#FFFFFF",
       );
-      deleteBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
+      deleteBtn.setAttribute("data-cindy-hold-btn", "1");
+      const holdHintZh = /[\u4e00-\u9fff]/.test(strings.confirmDeleteBtn);
+      const idleLabel = holdHintZh
+        ? `按住${strings.confirmDeleteBtn}`
+        : `Hold to ${strings.confirmDeleteBtn}`;
+      deleteBtn.setAttribute(
+        "title",
+        holdHintZh ? "长按 0.7 秒确认永久删除（防误触）" : "Hold 0.7s to permanently delete",
+      );
+
+      const fillLayer = doc.createElement("span");
+      fillLayer.setAttribute("class", "cindy-hold-fill");
+      deleteBtn.appendChild(fillLayer);
+
+      const ringWrap = doc.createElement("span");
+      ringWrap.innerHTML =
+        '<svg class="cindy-hold-ring" viewBox="0 0 100 32" preserveAspectRatio="none"><rect x="1" y="1" width="98" height="30" rx="6" ry="6" pathLength="100"/></svg>';
+      deleteBtn.appendChild(ringWrap);
+
+      const labelEl = doc.createElement("span");
+      labelEl.textContent = idleLabel;
+      labelEl.style.position = "relative";
+      labelEl.style.zIndex = "1";
+      deleteBtn.appendChild(labelEl);
+
+      const executeDelete = () => {
         if (busy || closed) return;
         busy = true;
-        deleteBtn.textContent = strings.confirmDeletingBtn;
-        deleteBtn.style.opacity = "0.75";
+        clearActiveHoldTimer();
+        deleteBtn.removeAttribute("data-cindy-holding");
+        deleteBtn.setAttribute("data-cindy-hold-done", "1");
+        labelEl.textContent = strings.confirmDeletingBtn;
+        deleteBtn.style.opacity = "0.78";
         void callbacks
           .onDelete(target)
           .then((ok) => {
@@ -1048,10 +1311,46 @@ function openCindyFloatingMenuAt(
           .finally(() => {
             busy = false;
             if (!closed) {
-              deleteBtn.textContent = strings.confirmDeleteBtn;
+              deleteBtn.removeAttribute("data-cindy-hold-done");
+              labelEl.textContent = idleLabel;
               deleteBtn.style.opacity = "1";
             }
           });
+      };
+
+      const startHold = (ev: WebEventLike) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (busy || closed || activeHoldTimer !== null) return;
+        deleteBtn.setAttribute("data-cindy-holding", "1");
+        activeHoldTimer = setTimeout(() => {
+          activeHoldTimer = null;
+          executeDelete();
+        }, 680);
+      };
+
+      const cancelHold = () => {
+        clearActiveHoldTimer();
+        deleteBtn.removeAttribute("data-cindy-holding");
+      };
+
+      deleteBtn.addEventListener("pointerdown", startHold);
+      deleteBtn.addEventListener("pointerup", cancelHold);
+      deleteBtn.addEventListener("pointerleave", cancelHold);
+      deleteBtn.addEventListener("pointercancel", cancelHold);
+      deleteBtn.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          startHold(ev);
+        }
+      });
+      deleteBtn.addEventListener("keyup", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          cancelHold();
+        }
+      });
+      deleteBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
       });
 
       actions.appendChild(cancelBtn);
@@ -1069,6 +1368,7 @@ function openCindyFloatingMenuAt(
   });
 
   body.appendChild(menu);
+  openEscapeShield();
   render();
 
   const onDocMouseDown = (ev: WebEventLike) => {
@@ -1282,6 +1582,8 @@ export function expandCindyModelPopoverShell(
   const restores: Array<() => void> = [];
   let rafId: number | null = null;
   let cancelled = false;
+  let shellTagged = false;
+  let widthExpanded = false;
 
   const restoreProp = (el: WebElementLike, prop: string, value: string, priority: string) => {
     if (value) el.style.setProperty(prop, value, priority);
@@ -1296,6 +1598,20 @@ export function expandCindyModelPopoverShell(
         ? doc.getElementById(fallbackId)
         : null;
     if (!root || root.isConnected === false) return;
+
+    if (!shellTagged) {
+      const shell =
+        root.closest?.(
+          '[data-menu-surface="true"], [data-popover="true"], [data-ts-part="plugin-popover"]',
+        ) ?? null;
+      if (shell) {
+        shellTagged = true;
+        shell.setAttribute(POPOVER_SHELL_ATTR, "desktop");
+        restores.push(() => {
+          shell.removeAttribute(POPOVER_SHELL_ATTR);
+        });
+      }
+    }
 
     const vw = win.innerWidth && win.innerWidth > 0 ? win.innerWidth : 1280;
     const desiredMax = Math.min(targetWidthPx, Math.max(320, vw - 24));
@@ -1324,6 +1640,7 @@ export function expandCindyModelPopoverShell(
 
       const el = cur;
       if (isNarrowClamped) {
+        widthExpanded = true;
         const prevWidth = el.style.getPropertyValue("width");
         const prevWidthPrio = el.style.getPropertyPriority?.("width") ?? "";
         const prevMaxWidth = el.style.getPropertyValue("max-width");
@@ -1364,7 +1681,7 @@ export function expandCindyModelPopoverShell(
   if (win.requestAnimationFrame) {
     rafId = win.requestAnimationFrame(() => {
       rafId = null;
-      if (restores.length === 0) runOnce();
+      if (!widthExpanded || !shellTagged) runOnce();
     });
   }
 
@@ -1531,6 +1848,7 @@ function attachScopedInputAttr(
   attrName: string,
   refCounts: Map<WebElementLike, number>,
   options?: {
+    onAnchor?: (anchorEl: WebElementLike) => (() => void) | void;
     onTagged?: (el: WebElementLike, doc: WebDocumentLike) => void;
     onUntagged?: (el: WebElementLike, doc: WebDocumentLike) => void;
     registerPendingRetry?: boolean;
@@ -1541,12 +1859,29 @@ function attachScopedInputAttr(
   if (!win || !doc) return () => {};
 
   let taggedEl: WebElementLike | null = null;
+  let anchorCleanup: (() => void) | null = null;
+  let anchorHandled = false;
   let rafId: number | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
   const tagOnce = () => {
-    if (disposed || taggedEl) return;
+    if (disposed) return;
+    if (!anchorHandled && options?.onAnchor) {
+      const anchorEl: WebElementLike | null = isWebElement(markerOrNull)
+        ? markerOrNull
+        : fallbackId
+          ? doc.getElementById(fallbackId)
+          : null;
+      if (anchorEl && anchorEl.isConnected !== false) {
+        anchorHandled = true;
+        const cleanup = options.onAnchor(anchorEl);
+        if (typeof cleanup === "function") {
+          anchorCleanup = cleanup;
+        }
+      }
+    }
+    if (taggedEl) return;
     const found = findScopedComposerInput(markerOrNull, fallbackId, doc);
     if (!found) return;
     taggedEl = found;
@@ -1592,6 +1927,11 @@ function attachScopedInputAttr(
       clearTimeout(retryTimer);
       retryTimer = null;
     }
+    if (anchorCleanup) {
+      const fn = anchorCleanup;
+      anchorCleanup = null;
+      fn();
+    }
     if (taggedEl) {
       const target = taggedEl;
       taggedEl = null;
@@ -1618,6 +1958,22 @@ export function attachCindyAgentComposerScope(
   fallbackId: string,
 ): () => void {
   return attachScopedInputAttr(markerOrNull, fallbackId, AGENT_INPUT_ATTR, agentInputRefCounts, {
+    onAnchor: (anchorEl) => {
+      const parent = anchorEl.parentElement;
+      if (
+        parent &&
+        (parent.tagName ?? "").toUpperCase() === "DIV" &&
+        (parent.children?.length ?? 0) === 1 &&
+        parent.getAttribute("data-testid") !== "message-input-root" &&
+        parent.getAttribute("data-testid") !== "composer-track-scroll"
+      ) {
+        parent.setAttribute(HIDDEN_SLOT_ATTR, "composer");
+        return () => {
+          parent.removeAttribute(HIDDEN_SLOT_ATTR);
+        };
+      }
+      return undefined;
+    },
     onTagged: (el, doc) => {
       flushPendingPillPresentRetries();
       if ((pillPresentRefCounts.get(el) ?? 0) === 0 && hasCindyModelPillInScope(el, doc)) {
@@ -1643,6 +1999,14 @@ export function attachCindyPillPresentScope(
 ): () => void {
   return attachScopedInputAttr(markerOrNull, fallbackId, PILL_PRESENT_ATTR, pillPresentRefCounts, {
     registerPendingRetry: true,
+    onAnchor: (anchorEl) => {
+      const pillBtn = anchorEl.closest?.('button, [role="button"]') ?? null;
+      if (!pillBtn) return undefined;
+      pillBtn.setAttribute(PILL_BTN_ATTR, "1");
+      return () => {
+        pillBtn.removeAttribute(PILL_BTN_ATTR);
+      };
+    },
     onTagged: (el) => {
       scopeDetectedPillInputs.delete(el);
     },
@@ -1653,6 +2017,39 @@ export function attachCindyPillPresentScope(
       }
     },
   });
+}
+
+export function syncCindySidebarRowHoverBg(hoverBg: string): void {
+  if (Platform.OS !== "web") return;
+  const doc = getWebDocument();
+  doc?.documentElement?.style?.setProperty("--cindy-row-hover-bg", hoverBg);
+}
+
+let cindySidebarRootFlagCount = 0;
+
+/**
+ * Syncs `data-ts-cindy-sidebar="1"` on `document.documentElement` while CindySidebarView is
+ * mounted so Theme Studio can hide native Archived with an O(1) root attribute selector instead
+ * of `:root:has([data-cindy-sidebar="1"])`.
+ */
+export function attachCindySidebarRootFlag(): () => void {
+  if (Platform.OS !== "web") return () => {};
+  const doc = getWebDocument();
+  if (!doc?.documentElement) return () => {};
+  cindySidebarRootFlagCount += 1;
+  doc.documentElement.setAttribute(TS_CINDY_SIDEBAR_ROOT_ATTR, "1");
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    cindySidebarRootFlagCount = Math.max(0, cindySidebarRootFlagCount - 1);
+    if (cindySidebarRootFlagCount === 0) {
+      const currentDoc = getWebDocument();
+      if (currentDoc?.documentElement && !currentDoc.querySelector('[data-cindy-sidebar="1"]')) {
+        currentDoc.documentElement.removeAttribute(TS_CINDY_SIDEBAR_ROOT_ATTR);
+      }
+    }
+  };
 }
 
 function disposeNativeModelPickerReveal(): void {
@@ -2014,7 +2411,351 @@ export function openNativeModelPickerForActiveComposer(
   return true;
 }
 
+export type CindyCenterToastVariant = "default" | "info" | "success" | "warning" | "error";
+
+export interface CindyCenterToastOptions {
+  readonly variant?: CindyCenterToastVariant;
+  readonly durationMs?: number;
+  readonly theme?: PluginTheme | null;
+}
+
+const CINDY_TOAST_ID = "pcu-center-toast";
+const CINDY_TOAST_STYLE_ID = "pcu-center-toast-styles";
+const CINDY_CENTER_TOAST_ATTR = "data-paseo-center-toast";
+
+const CINDY_TOAST_ICON_SVGS: Record<"info" | "success" | "warning" | "error", string> = {
+  success:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+  info:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+  warning:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  error:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+};
+
+const CINDY_TOAST_CSS = `
+#${CINDY_TOAST_ID} {
+  position: fixed;
+  z-index: 2147483645;
+  left: 50%;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 11px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--pcu-toast-border, rgba(15, 23, 42, 0.1));
+  background-color: var(--pcu-toast-bg, #ffffff);
+  color: var(--pcu-toast-fg, #111827);
+  box-shadow: var(--pcu-toast-shadow, 0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08));
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  box-sizing: border-box;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  transform: translate3d(-50%, -50%, 0) scale(0.95);
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#${CINDY_TOAST_ID}[data-visible="1"] {
+  opacity: 1;
+  transform: translate3d(-50%, -50%, 0) scale(1);
+}
+#${CINDY_TOAST_ID} .pcu-toast-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--pcu-toast-accent, #16a34a);
+}
+#${CINDY_TOAST_ID} .pcu-toast-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+#${CINDY_TOAST_ID} .pcu-toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+@media (prefers-reduced-motion: reduce) {
+  #${CINDY_TOAST_ID} {
+    transition: none;
+    transform: translate3d(-50%, -50%, 0);
+  }
+}
+`;
+
+let cindyToastRaf1: number | null = null;
+let cindyToastRaf2: number | null = null;
+let cindyToastHideTimer: ReturnType<typeof setTimeout> | null = null;
+let cindyToastRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearCindyToastTimers(win?: WebWindowLike | null): void {
+  if (cindyToastRaf1 !== null) {
+    win?.cancelAnimationFrame?.(cindyToastRaf1);
+    cindyToastRaf1 = null;
+  }
+  if (cindyToastRaf2 !== null) {
+    win?.cancelAnimationFrame?.(cindyToastRaf2);
+    cindyToastRaf2 = null;
+  }
+  if (cindyToastHideTimer !== null) {
+    clearTimeout(cindyToastHideTimer);
+    cindyToastHideTimer = null;
+  }
+  if (cindyToastRemoveTimer !== null) {
+    clearTimeout(cindyToastRemoveTimer);
+    cindyToastRemoveTimer = null;
+  }
+}
+
+function parseCindyColorLum(color: string | undefined): number | null {
+  if (!color) return null;
+  const s = color.trim().toLowerCase();
+  let r: number | null = null;
+  let g: number | null = null;
+  let b: number | null = null;
+  if (s.startsWith("#")) {
+    const h = s.slice(1);
+    if (h.length === 3 || h.length === 4) {
+      r = parseInt(h[0]! + h[0]!, 16);
+      g = parseInt(h[1]! + h[1]!, 16);
+      b = parseInt(h[2]! + h[2]!, 16);
+    } else if (h.length >= 6) {
+      r = parseInt(h.slice(0, 2), 16);
+      g = parseInt(h.slice(2, 4), 16);
+      b = parseInt(h.slice(4, 6), 16);
+    }
+  } else {
+    const m = s.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+    if (m) {
+      r = Number(m[1]);
+      g = Number(m[2]);
+      b = Number(m[3]);
+    }
+  }
+  if (r === null || g === null || b === null || Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return null;
+  }
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function isCindyDeckHidden(el: WebElementLike, win: WebWindowLike | null): boolean {
+  if (el.isConnected === false) return true;
+  if (el.getAttribute("hidden") !== null || el.getAttribute("aria-hidden") === "true") return true;
+  const raw = el.getAttribute("style");
+  if (
+    raw &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(raw) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(raw) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(raw))
+  ) {
+    return true;
+  }
+  const cs = win?.getComputedStyle?.(el);
+  return Boolean(cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0"));
+}
+
+function resolveCindyCenterCoords(doc: WebDocumentLike, win: WebWindowLike | null): { left: string; top: string } {
+  const vw = typeof win?.innerWidth === "number" && win.innerWidth > 0 ? win.innerWidth : 0;
+  const vh = typeof win?.innerHeight === "number" && win.innerHeight > 0 ? win.innerHeight : 0;
+  const decks = doc.querySelectorAll ? Array.from(doc.querySelectorAll('[data-testid^="workspace-deck-entry-"]')) : [];
+  for (let i = 0; i < decks.length; i += 1) {
+    const deck = decks[i];
+    if (!deck || isCindyDeckHidden(deck, win)) continue;
+    const rect = deck.getBoundingClientRect();
+    if (rect.width < 240 || rect.height < 200) continue;
+    if (vw > 0 && (rect.right <= 0 || rect.left >= vw)) continue;
+    if (vh > 0 && (rect.bottom <= 0 || rect.top >= vh)) continue;
+
+    let leftEdge = rect.left;
+    let rightEdge = rect.right;
+    const explorer = deck.querySelector?.('[data-testid="workspace-explorer-sidebar"]') ?? null;
+    if (explorer && !isCindyDeckHidden(explorer, win)) {
+      const exRect = explorer.getBoundingClientRect();
+      if (
+        exRect.width >= 160 &&
+        exRect.left >= leftEdge + 260 &&
+        Math.abs(exRect.right - rightEdge) <= 24
+      ) {
+        rightEdge = exRect.left;
+      }
+    }
+    if (vw > 0) {
+      leftEdge = Math.max(0, leftEdge);
+      rightEdge = Math.min(vw, rightEdge);
+    }
+    const topEdge = vh > 0 ? Math.max(0, rect.top) : rect.top;
+    const bottomEdge = vh > 0 ? Math.min(vh, rect.bottom) : rect.bottom;
+    if (rightEdge - leftEdge < 200 || bottomEdge - topEdge < 160) continue;
+    let cx = Math.round((leftEdge + rightEdge) / 2);
+    let cy = Math.round((topEdge + bottomEdge) / 2);
+    if (vw > 0) cx = Math.max(32, Math.min(vw - 32, cx));
+    if (vh > 0) cy = Math.max(88, Math.min(vh - 48, cy));
+    return { left: `${cx}px`, top: `${cy}px` };
+  }
+  return { left: "50%", top: "50%" };
+}
+
+export function showCindyCenterWebToast(
+  message: string,
+  options?: CindyCenterToastOptions,
+): boolean {
+  if (Platform.OS !== "web") return false;
+  const doc = getWebDocument();
+  const win = getWebWindow();
+  const body = doc?.body;
+  if (!doc || !body) return false;
+
+  const rawVariant = options?.variant ?? "info";
+  const variant: "info" | "success" | "warning" | "error" =
+    rawVariant === "default" ? "info" : rawVariant;
+  const theme = options?.theme ?? null;
+  const durationMs =
+    options?.durationMs ?? (variant === "error" ? 3200 : message.length > 28 ? 2600 : 2000);
+
+  if (!doc.getElementById(CINDY_TOAST_STYLE_ID)) {
+    const host = doc.head ?? body;
+    const styleEl = doc.createElement("style");
+    styleEl.id = CINDY_TOAST_STYLE_ID;
+    styleEl.setAttribute("data-ts-ignore", "1");
+    styleEl.setAttribute("data-pfd-ignore", "1");
+    styleEl.setAttribute("data-pcn-ignore", "1");
+    styleEl.textContent = CINDY_TOAST_CSS;
+    host.appendChild(styleEl);
+  }
+
+  clearCindyToastTimers(win);
+
+  const others = doc.querySelectorAll?.(`[${CINDY_CENTER_TOAST_ATTR}="1"]`);
+  if (others) {
+    for (let i = 0; i < others.length; i += 1) {
+      const other = others[i];
+      if (other && other.id !== CINDY_TOAST_ID) {
+        other.remove();
+      }
+    }
+  }
+
+  let el = doc.getElementById(CINDY_TOAST_ID);
+  const wasCreated = !el;
+  if (!el) {
+    el = doc.createElement("div");
+    el.id = CINDY_TOAST_ID;
+    el.setAttribute(CINDY_CENTER_TOAST_ATTR, "1");
+    el.setAttribute("data-ts-ignore", "1");
+    el.setAttribute("data-pfd-ignore", "1");
+    el.setAttribute("data-pcn-ignore", "1");
+    el.setAttribute("data-visible", "0");
+    const iconSpan = doc.createElement("span");
+    iconSpan.setAttribute("class", "pcu-toast-icon");
+    iconSpan.setAttribute("aria-hidden", "true");
+    const textSpan = doc.createElement("span");
+    textSpan.setAttribute("class", "pcu-toast-text");
+    el.appendChild(iconSpan);
+    el.appendChild(textSpan);
+    body.appendChild(el);
+  }
+
+  el.setAttribute("role", variant === "error" ? "alert" : "status");
+  el.setAttribute("aria-live", variant === "error" ? "assertive" : "polite");
+  el.setAttribute("data-variant", variant);
+
+  const iconEl = el.querySelector?.(".pcu-toast-icon");
+  const textEl = el.querySelector?.(".pcu-toast-text");
+  if (iconEl) iconEl.innerHTML = CINDY_TOAST_ICON_SVGS[variant];
+  if (textEl) textEl.textContent = message;
+
+  const s0Lum = parseCindyColorLum(theme?.colors.surface0);
+  const isDark = s0Lum !== null ? s0Lum < 0.48 : false;
+  const bg = theme
+    ? isDark
+      ? theme.colors.surface1
+      : theme.colors.surface0
+    : "var(--ts-raised, var(--colors-surface1, #ffffff))";
+  const fg = theme?.colors.foreground || "var(--ts-fg, var(--colors-foreground, #111827))";
+  const border = theme
+    ? isDark
+      ? "rgba(255, 255, 255, 0.13)"
+      : theme.colors.border || "rgba(15, 23, 42, 0.1)"
+    : "var(--colors-border, rgba(128, 128, 128, 0.28))";
+  const shadow = isDark
+    ? "0 16px 40px -8px rgba(0, 0, 0, 0.56), 0 4px 12px -2px rgba(0, 0, 0, 0.34)"
+    : "0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)";
+  const accent =
+    variant === "success"
+      ? theme?.colors.statusSuccess || "var(--colors-status-success, #16a34a)"
+      : variant === "warning"
+        ? theme?.colors.statusWarning || "var(--colors-status-warning, #f59e0b)"
+        : variant === "error"
+          ? theme?.colors.statusDanger || "var(--colors-status-danger, #ef4444)"
+          : theme?.colors.accent || "var(--colors-accent, #3b82f6)";
+
+  el.style.setProperty("--pcu-toast-bg", bg);
+  el.style.setProperty("--pcu-toast-fg", fg);
+  el.style.setProperty("--pcu-toast-border", border);
+  el.style.setProperty("--pcu-toast-shadow", shadow);
+  el.style.setProperty("--pcu-toast-accent", accent);
+
+  const coords = resolveCindyCenterCoords(doc, win);
+  el.style.setProperty("left", coords.left);
+  el.style.setProperty("top", coords.top);
+
+  const reveal = () => {
+    doc.getElementById(CINDY_TOAST_ID)?.setAttribute("data-visible", "1");
+  };
+
+  if (wasCreated || el.getAttribute("data-visible") !== "1") {
+    if (win?.requestAnimationFrame) {
+      cindyToastRaf1 = win.requestAnimationFrame(() => {
+        cindyToastRaf1 = null;
+        if (win.requestAnimationFrame) {
+          cindyToastRaf2 = win.requestAnimationFrame(() => {
+            cindyToastRaf2 = null;
+            reveal();
+          });
+        } else {
+          reveal();
+        }
+      });
+    } else {
+      reveal();
+    }
+  }
+
+  cindyToastHideTimer = setTimeout(() => {
+    cindyToastHideTimer = null;
+    const current = doc.getElementById(CINDY_TOAST_ID);
+    if (!current) return;
+    current.setAttribute("data-visible", "0");
+    cindyToastRemoveTimer = setTimeout(() => {
+      cindyToastRemoveTimer = null;
+      const stale = doc.getElementById(CINDY_TOAST_ID);
+      if (stale && stale.getAttribute("data-visible") === "0") {
+        stale.remove();
+      }
+    }, 200);
+  }, durationMs);
+  return true;
+}
+
+export function disposeCindyCenterWebToast(): void {
+  if (Platform.OS !== "web") return;
+  clearCindyToastTimers(getWebWindow());
+  const doc = getWebDocument();
+  doc?.getElementById(CINDY_TOAST_ID)?.remove();
+  doc?.getElementById(CINDY_TOAST_STYLE_ID)?.remove();
+}
+
 export function disposeAllCindyWebResources(): void {
+  disposeCindyCenterWebToast();
   disposeCindyContextMenu();
   disposeNativeModelPickerReveal();
   pendingPillPresentRetries.clear();
@@ -2030,15 +2771,22 @@ export function disposeAllCindyWebResources(): void {
     el.removeAttribute(PILL_PRESENT_ATTR);
   }
   scopeDetectedPillInputs.clear();
+  cindySidebarRootFlagCount = 0;
   const doc = getWebDocument();
   if (doc) {
     doc.getElementById(STYLE_ELEMENT_ID)?.remove();
+    doc.getElementById(DELETED_WS_STYLE_ELEMENT_ID)?.remove();
     doc.documentElement?.removeAttribute(HIDE_NATIVE_ATTR);
     doc.documentElement?.removeAttribute(HIDDEN_DOC_ATTR);
+    doc.documentElement?.removeAttribute(TS_CINDY_SIDEBAR_ROOT_ATTR);
+    doc.documentElement?.style?.removeProperty("--cindy-row-hover-bg");
     for (const attr of [
       AGENT_INPUT_ATTR,
       PILL_PRESENT_ATTR,
       NATIVE_REVEAL_ATTR,
+      HIDDEN_SLOT_ATTR,
+      PILL_BTN_ATTR,
+      POPOVER_SHELL_ATTR,
     ]) {
       const taggedNodes = doc.querySelectorAll?.(`[${attr}]`);
       if (taggedNodes) {

@@ -277,12 +277,15 @@ export function TactileButton({
       style={({ pressed }) => [
         webStyle({
           cursor: disabled ? "not-allowed" : "pointer",
-          transition: "transform 120ms ease, opacity 140ms ease, box-shadow 160ms ease",
+          transition: "transform 120ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease, box-shadow 140ms ease",
         }),
         style,
         {
-          opacity: disabled ? 0.5 : pressed ? 0.78 : 1,
-          transform: [{ scale: pressed && !disabled ? 0.975 : 1 }],
+          opacity: disabled ? 0.5 : pressed ? 0.84 : 1,
+          transform: [
+            { translateY: pressed && !disabled ? 1 : 0 },
+            { scale: pressed && !disabled ? 0.978 : 1 },
+          ],
         },
       ]}
     >
@@ -543,7 +546,7 @@ export function HairlineMetricCell({
 
 /**
  * V5 Precision Recessed Segmented Step Bar — micro-well track with rounded specular segments
- * and subtle luminous active indicator aligned with paseo-context-dashboard QuotaMeter20.
+ * and subtle luminous active indicator.
  */
 export function SegmentedStepBar({
   statuses,

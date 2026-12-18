@@ -1,3 +1,4 @@
+import type { PluginTheme } from "@getpaseo/plugin";
 import { Platform } from "react-native";
 import {
   isValidHex,
@@ -20,6 +21,7 @@ import {
   QUIET_HEADER_CSS,
   SLASH_GLIDE_MS,
   SURFACE_SELECTOR,
+  TS_CINDY_SIDEBAR_ATTR,
   TS_EXPANDED_ATTR,
   TS_FOOTER_EXTRA_ATTR,
   TS_HEADER_GIT_WRAP_ATTR,
@@ -144,6 +146,9 @@ interface WebComputedStyle {
   pointerEvents: string;
   overflow: string;
   display: string;
+  visibility?: string;
+  opacity?: string;
+  flexDirection?: string;
   backgroundColor: string;
   borderColor: string;
   borderTopWidth: string;
@@ -266,6 +271,45 @@ const CHROME_WINDOW_STYLE_ID = "paseo-theme-studio-window";
 const CHROME_QUIET_HEADER_STYLE_ID = "paseo-theme-studio-quiet-header";
 const CHROME_FLAGS_STYLE_ID = "paseo-theme-studio-flags";
 const FONT_CENTER_STYLE_ID = "paseo-theme-studio-font-center";
+const STUDIO_MOTION_STYLE_ID = "paseo-theme-studio-motion";
+
+const STUDIO_MOTION_CSS = `
+@keyframes ts-seg-stretch-a {
+  0% { transform: scale3d(1, 1, 1); }
+  38% { transform: scale3d(1.075, 0.955, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+@keyframes ts-seg-stretch-b {
+  0% { transform: scale3d(1, 1, 1); }
+  38% { transform: scale3d(1.075, 0.955, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+[data-ts-seg-pulse="a"], [data-tssegpulse="a"] {
+  animation: ts-seg-stretch-a 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-ts-seg-pulse="b"], [data-tssegpulse="b"] {
+  animation: ts-seg-stretch-b 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-ts-tactile="1"]:active:not([aria-disabled="true"]),
+[data-tstactile="1"]:active:not([aria-disabled="true"]) {
+  transform: translate3d(0, 1px, 0) scale(0.978) !important;
+  box-shadow: 0 0 0 0.5px rgba(15, 23, 42, 0.10), inset 0 1px 1px rgba(0, 0, 0, 0.08) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-ts-seg-thumb="1"], [data-tssegthumb="1"] {
+    transition: none !important;
+  }
+  [data-ts-seg-pulse], [data-tssegpulse] {
+    animation: none !important;
+  }
+}
+`;
+
+export function ensureStudioMotionStyles(): void {
+  if (!isWebReady() || !document) return;
+  if (document.getElementById(STUDIO_MOTION_STYLE_ID)) return;
+  upsertStyleElement(STUDIO_MOTION_STYLE_ID, STUDIO_MOTION_CSS, false);
+}
 const POLISH_SLICE_SPECS: ReadonlyArray<{
   key: keyof StudioPolishCssSlices;
   id: string;
@@ -1138,6 +1182,7 @@ export interface ChromeEngineConfig {
   centerControlFont: boolean;
   pointerFocusRing: boolean;
   zhUiPatch: boolean;
+  tableAutoBalance?: boolean;
   locale: ResolvedLocale;
 }
 
@@ -1226,6 +1271,8 @@ function isPluginPopoverShell(el: WebElement): boolean {
   return (
     el.matches('[data-testid^="plugin-composer-pill-"]') ||
     el.getAttribute("data-ts-part") === "plugin-popover" ||
+    el.hasAttribute("data-cindy-popover-shell") ||
+    el.hasAttribute("data-ts-plugin-surface") ||
     Boolean(el.querySelector(PLUGIN_POPOVER_INNER_SEL))
   );
 }
@@ -1274,6 +1321,7 @@ const SURFACE_TS_ATTRS = [
   "data-ts-set-nav",
   "data-ts-set-nav-active",
   "data-ts-setting-menu",
+  "data-ts-plugin-surface",
   "data-ts-host-item",
   "data-ts-host-sub",
   "data-ts-host-meta",
@@ -1315,14 +1363,21 @@ const IGNORED_STYLE_IDS = new Set([
   CHROME_QUIET_HEADER_STYLE_ID,
   CHROME_FLAGS_STYLE_ID,
   FONT_CENTER_STYLE_ID,
+  STUDIO_MOTION_STYLE_ID,
   ...POLISH_SLICE_SPECS.map((s) => s.id),
   "pfd-file-dock-styles",
+  "pfd-motion-styles",
   "pcn-chat-navigator-styles",
+  "pcn-motion-styles",
   "ptb-board-styles",
+  "ptb-motion-styles",
   "pwp-spinner-styles",
+  "pwp-motion-styles",
   "paseo-cindy-ui-web-style",
-  "paseo-cindy-ui-deleted-history-style",
+  "paseo-cindy-ui-deleted-ws-style",
   "psi-turn-actions-styles",
+  "psi-motion-styles",
+  "paseo-ctx-motion-styles",
 ]);
 const DISCLOSURE_SEL =
   '[data-testid="tool-call-group"], [data-testid="tool-call-badge"], [data-testid="turn-summary"]';
@@ -1474,6 +1529,176 @@ const ZH_SKIP_SEL = [
   '[data-cindy-breathing="1"]',
   '[data-psi-turn-actions="1"]',
 ].join(", ");
+
+const ZH_SKIP_TAGS = new Set(["CODE", "PRE", "SVG", "STYLE", "SCRIPT"]);
+const ZH_SKIP_IDS = new Set([
+  "ptb-context-menu",
+  "ptb-quick-toast",
+  "pcn-sticky-prompt-bar",
+  "paseo-cindy-ui-context-menu",
+]);
+const ZH_SKIP_PARTS = new Set(["permission", "bg-title", "bg-cmd", "bg-error", "plugin-popover"]);
+const ZH_SKIP_TESTIDS = new Set([
+  "tool-call-group",
+  "tool-call-badge",
+  "question-form-card",
+  "permission-plan-card",
+  "timeline-plan-card",
+  "permission-request-question",
+  "composer-autocomplete-popover",
+  "new-workspace-project-picker-trigger",
+  "new-workspace-ref-picker-trigger",
+  "host-picker-trigger",
+  "user-message",
+  "assistant-message",
+  "terminal-surface",
+  "sidebar-workspace-timestamp",
+  "workspace-header-title",
+  "workspace-header-subtitle",
+  "changes-repository-header",
+  "file-explorer-tree-scroll",
+  "changes-file-tree",
+  "model-picker",
+  "combined-model-selector",
+  "theme-studio-preserve",
+  "pfd-preview-body",
+  "composer-track-scroll",
+]);
+const ZH_SKIP_TESTID_PREFIXES = [
+  "sidebar-workspace-title-",
+  "sidebar-project-row-",
+  "diff-tree-file-",
+  "diff-folder-",
+  "model-row-",
+  "model-profile-row-",
+] as const;
+const SETTINGS_SKIP_SUBTREE_TAGS = new Set([
+  "SVG",
+  "STYLE",
+  "SCRIPT",
+  "IFRAME",
+  "CANVAS",
+  "VIDEO",
+  "AUDIO",
+  "NOSCRIPT",
+]);
+const SETTINGS_SKIP_SELF_TAGS = new Set([
+  "IMG",
+  "BR",
+  "HR",
+  "PATH",
+  "CIRCLE",
+  "RECT",
+  "LINE",
+  "POLYLINE",
+  "POLYGON",
+  "ELLIPSE",
+  "G",
+  "DEFS",
+  "CLIPPATH",
+  "USE",
+  "STOP",
+  "OPTION",
+  "SOURCE",
+  "TRACK",
+]);
+const TEXT_INPUT_TYPES = new Set(["", "text", "search", "url", "email", "password", "number"]);
+
+function isTextInputEl(el: WebElement): boolean {
+  const tag = el.tagName?.toUpperCase() ?? "";
+  if (tag === "TEXTAREA") return true;
+  if (tag !== "INPUT") return false;
+  return TEXT_INPUT_TYPES.has((el.getAttribute("type") ?? "").toLowerCase());
+}
+
+interface ZhWalkContext {
+  readonly inCommandCenter: boolean;
+  readonly inRefsPicker: boolean;
+  readonly inSubagentsPanel: boolean;
+  readonly inWorkspaceTabsRow: boolean;
+}
+
+function shouldSkipZhElementFast(el: WebElement, ctx: ZhWalkContext): boolean {
+  const tag = el.tagName?.toUpperCase() ?? "";
+  if (ZH_SKIP_TAGS.has(tag)) return true;
+
+  if (el.id && ZH_SKIP_IDS.has(el.id)) return true;
+
+  if (
+    el.hasAttribute("data-bcblock") ||
+    el.hasAttribute("data-ts-ignore") ||
+    el.hasAttribute("data-pfd-chip") ||
+    el.hasAttribute("data-pfd-ignore") ||
+    el.hasAttribute("data-pfd-frame") ||
+    el.hasAttribute("data-ptb-root")
+  ) {
+    return true;
+  }
+
+  if (el.classList ? el.classList.contains("enrm-text") : /(?:^|\s)enrm-text(?:\s|$)/.test(el.getAttribute("class") ?? "")) {
+    return true;
+  }
+
+  if (el.getAttribute("contenteditable") === "true") return true;
+
+  const picker = el.getAttribute(TS_PICKER_ATTR);
+  if (picker === "projects" || picker === "models-native") return true;
+  if (el.getAttribute(ZH_PICKER_ATTR) === "projects") return true;
+
+  const part = el.getAttribute("data-ts-part");
+  if (part && ZH_SKIP_PARTS.has(part)) return true;
+  if (el.getAttribute(TS_WIN_ATTR) === "ws-title") return true;
+
+  if (
+    el.getAttribute("data-cindy-model-popover") === "1" ||
+    el.getAttribute("data-cindy-breathing") === "1" ||
+    el.getAttribute("data-psi-turn-actions") === "1"
+  ) {
+    return true;
+  }
+
+  const tid = el.getAttribute("data-testid");
+  if (tid) {
+    if (ZH_SKIP_TESTIDS.has(tid)) return true;
+    if (tid.includes("attachment")) return true;
+    if (tid.startsWith("workspace-tab-") && (tag === "BUTTON" || ctx.inWorkspaceTabsRow)) {
+      return true;
+    }
+    for (let i = 0; i < ZH_SKIP_TESTID_PREFIXES.length; i += 1) {
+      if (tid.startsWith(ZH_SKIP_TESTID_PREFIXES[i]!)) return true;
+    }
+  }
+
+  const role = el.getAttribute("role");
+  if (ctx.inCommandCenter) {
+    if ((tag === "BUTTON" || role === "button") && (!tid || !tid.startsWith("command-center-tab-"))) {
+      return true;
+    }
+    if (role === "option" || role === "listitem" || el.hasAttribute("data-combobox-option-index")) {
+      return true;
+    }
+  }
+
+  if (ctx.inRefsPicker) {
+    if (el.hasAttribute("data-combobox-option-index") || role === "option" || role === "listbox") {
+      return true;
+    }
+    if (
+      tag === "DIV" &&
+      el.parentElement?.getAttribute(ZH_PICKER_ATTR) === "refs" &&
+      el.previousElementSibling !== null &&
+      el.previousElementSibling.previousElementSibling === null
+    ) {
+      return true;
+    }
+  }
+
+  if (ctx.inSubagentsPanel && role === "menuitem") {
+    return true;
+  }
+
+  return false;
+}
 
 function parseAlphaToken(raw: string | undefined): number {
   if (!raw) return 1;
@@ -1715,6 +1940,39 @@ function isComposerFocusHintEl(el: WebElement): boolean {
   return COMPOSER_FOCUS_HINT_RE.test(text);
 }
 
+const NATIVE_TOAST_FORBIDDEN_DESC_SEL =
+  '[data-testid="agent-chat-scroll"], [data-testid^="workspace-deck-entry-"], [data-testid^="sidebar-"], [role="dialog"]';
+
+function findNativeToastContainer(
+  msgEl: WebElement,
+  kind: "band" | "overlay",
+): WebElement | null {
+  const expectedPart = kind === "band" ? "toast-host" : "toast-overlay";
+  let cur = msgEl.parentElement?.parentElement ?? null;
+  for (let depth = 0; cur && depth < 6; depth += 1, cur = cur.parentElement) {
+    if (cur.tagName === "BODY" || cur.tagName === "HTML") break;
+    if (cur.getAttribute("data-ts-part") === expectedPart) return cur;
+    if (cur.querySelector(NATIVE_TOAST_FORBIDDEN_DESC_SEL)) break;
+    const cs = getComputedStyle(cur);
+    if (cs.position !== "fixed" && cs.position !== "absolute") continue;
+    const rect = cur.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    if (kind === "band") {
+      if (rect.height <= 240 && rect.top >= 0 && rect.top <= 180) {
+        return cur;
+      }
+    } else if (
+      rect.height > 240 &&
+      cs.pointerEvents === "none" &&
+      (cs.display === "flex" || cs.display === "inline-flex") &&
+      cs.flexDirection !== "row"
+    ) {
+      return cur;
+    }
+  }
+  return null;
+}
+
 const SURFACE_PARTS: Array<[string, (el: WebElement) => WebElement | null | undefined, string]> = [
   // Queued message card (English + Chinese aria-labels)
   [
@@ -1763,6 +2021,16 @@ const SURFACE_PARTS: Array<[string, (el: WebElement) => WebElement | null | unde
   ['[data-ts-part="permission"] > div:nth-child(2)', (el) => el, "permission-body"],
   ['[data-testid="permission-plan-card"] > button:first-child', (el) => el, "plan-head"],
   ['[data-testid="app-toast-message"]', (el) => el.parentElement, "toast-shell"],
+  [
+    '[data-testid="app-toast-message"]',
+    (el) => findNativeToastContainer(el, "band"),
+    "toast-host",
+  ],
+  [
+    '[data-testid="app-toast-message"]',
+    (el) => findNativeToastContainer(el, "overlay"),
+    "toast-overlay",
+  ],
   [OUTLINE_PREVIEW_SEL, (el) => el, "outline-preview"],
   // Known direct primary & secondary controls
   [
@@ -1952,6 +2220,7 @@ function isSameChromeConfig(a: ChromeEngineConfig, b: ChromeEngineConfig): boole
     a.centerControlFont === b.centerControlFont &&
     a.pointerFocusRing === b.pointerFocusRing &&
     a.zhUiPatch === b.zhUiPatch &&
+    Boolean(a.tableAutoBalance) === Boolean(b.tableAutoBalance) &&
     a.locale === b.locale
   );
 }
@@ -2673,7 +2942,32 @@ export function installThemeChromeEngine(
         return;
       }
       tagSlashList(card);
-      if (card.hasAttribute("data-ts-glide")) return;
+      // If a new resize arrives mid-glide (e.g. rapid `/` filtering or v0.21.6 #13482 Explorer toggle),
+      // immediately release the locked height so the popover never clips or jumps after 160ms.
+      if (card.hasAttribute("data-ts-glide")) {
+        const currentVisualHeight = card.getBoundingClientRect().height;
+        cancelTrackedTimeout(entry.timer);
+        entry.timer = undefined;
+        card.removeAttribute("data-ts-glide");
+        card.style.removeProperty("height");
+        const naturalHeight = card.getBoundingClientRect().height;
+        shownHeight = naturalHeight;
+        if (Math.abs(naturalHeight - currentVisualHeight) < 1) return;
+        const reduced =
+          typeof matchMedia === "function" &&
+          matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (reduced) return;
+        card.style.setProperty("height", `${currentVisualHeight}px`, "important");
+        card.getBoundingClientRect();
+        card.setAttribute("data-ts-glide", "");
+        card.style.setProperty("height", `${naturalHeight}px`, "important");
+        entry.timer = scheduleTimeout(() => {
+          entry.timer = undefined;
+          card.removeAttribute("data-ts-glide");
+          card.style.removeProperty("height");
+        }, SLASH_GLIDE_MS + 20);
+        return;
+      }
       const from = shownHeight;
       shownHeight = card.getBoundingClientRect().height;
       const reduced =
@@ -2955,9 +3249,14 @@ export function installThemeChromeEngine(
     }
 
     for (const menu of menus) {
-      menu.removeAttribute("data-ts-setting-menu");
-      setAttrIfDiff(menu, "data-ts-part", "host-menu");
-      setAttrIfDiff(menu, TS_SURFACE_ATTR, "");
+      const writes: Array<() => void> = [];
+      const hostItemEls = new Set<WebElement>();
+
+      writes.push(() => {
+        menu.removeAttribute("data-ts-setting-menu");
+        setAttrIfDiff(menu, "data-ts-part", "host-menu");
+        setAttrIfDiff(menu, TS_SURFACE_ATTR, "");
+      });
 
       const items = menu.querySelectorAll(
         '[data-testid^="sidebar-host-row-"], [data-testid="sidebar-host-add"], button, [role="button"], [role="menuitem"]',
@@ -2966,12 +3265,22 @@ export function installThemeChromeEngine(
         const item = items[i];
         if (!item) continue;
         // Skip inner nested buttons only if ancestor is already a host item
-        if (item.parentElement?.closest("[data-ts-host-item]")) continue;
+        let nestedInHostItem = Boolean(item.parentElement?.closest("[data-ts-host-item]"));
+        if (!nestedInHostItem) {
+          for (let anc = item.parentElement; anc && anc !== menu; anc = anc.parentElement) {
+            if (hostItemEls.has(anc)) {
+              nestedInHostItem = true;
+              break;
+            }
+          }
+        }
+        if (nestedInHostItem) continue;
+        hostItemEls.add(item);
         const txt = item.textContent?.trim() ?? "";
         const isAdd =
           item.matches('[data-testid="sidebar-host-add"]') ||
           /^(?:\+\s*)?(?:Add host|添加主机)$/i.test(txt);
-        setAttrIfDiff(item, "data-ts-host-item", isAdd ? "add" : "row");
+        writes.push(() => setAttrIfDiff(item, "data-ts-host-item", isAdd ? "add" : "row"));
 
         if (!isAdd) {
           const texts = Array.from(item.querySelectorAll("[dir]"));
@@ -2981,24 +3290,42 @@ export function installThemeChromeEngine(
             if (!t) return;
             // Right-aligned port/latency/status vs secondary local/remote subtitle
             if (/\d/.test(t) && t.length <= 16) {
-              setAttrIfDiff(node, "data-ts-host-meta", "");
+              writes.push(() => setAttrIfDiff(node, "data-ts-host-meta", ""));
             } else {
-              setAttrIfDiff(node, "data-ts-host-sub", "");
+              writes.push(() => setAttrIfDiff(node, "data-ts-host-sub", ""));
             }
           });
         }
       }
 
-      // Soften any full-width horizontal border/divider inside the host menu
+      // Read phase: measure dividers BEFORE flushing any DOM attribute writes (zero Layout Thrashing).
       for (const el of Array.from(menu.querySelectorAll("div"))) {
-        if (el.hasAttribute("data-ts-host-item") || el.closest("[data-ts-host-item]")) continue;
+        if (
+          el.hasAttribute("data-ts-host-item") ||
+          hostItemEls.has(el) ||
+          el.closest("[data-ts-host-item]")
+        ) {
+          continue;
+        }
+        let insideHostItem = false;
+        for (let anc = el.parentElement; anc && anc !== menu; anc = anc.parentElement) {
+          if (hostItemEls.has(anc)) {
+            insideHostItem = true;
+            break;
+          }
+        }
+        if (insideHostItem) continue;
         const cs = getComputedStyle(el);
         const hasLine =
           Number.parseFloat(cs.borderTopWidth) > 0 ||
           Number.parseFloat(cs.borderBottomWidth) > 0 ||
           (!el.firstElementChild && !el.textContent?.trim() && el.getBoundingClientRect().height <= 2);
-        if (hasLine) setAttrIfDiff(el, "data-ts-host-divider", "");
+        if (hasLine) {
+          writes.push(() => setAttrIfDiff(el, "data-ts-host-divider", ""));
+        }
       }
+
+      for (const write of writes) write();
     }
   };
 
@@ -3010,10 +3337,13 @@ export function installThemeChromeEngine(
       if (inside) menus.add(inside);
       else for (const m of withinRoots([root], '[data-menu-surface="true"]')) menus.add(m);
     }
+    const writes: Array<() => void> = [];
     for (const menu of menus) {
       if (isPluginPopoverShell(menu)) {
-        if (menu.hasAttribute(TS_SURFACE_ATTR)) menu.removeAttribute(TS_SURFACE_ATTR);
-        if (menu.getAttribute("data-ts-part") === "menu") menu.removeAttribute("data-ts-part");
+        writes.push(() => {
+          if (menu.hasAttribute(TS_SURFACE_ATTR)) menu.removeAttribute(TS_SURFACE_ATTR);
+          if (menu.getAttribute("data-ts-part") === "menu") menu.removeAttribute("data-ts-part");
+        });
         continue;
       }
       if (menu.getAttribute("data-ts-part") === "host-menu") continue;
@@ -3029,7 +3359,9 @@ export function installThemeChromeEngine(
           const valNodes = last.querySelectorAll("[dir]");
           for (let j = 0; j < valNodes.length; j += 1) {
             const v = valNodes[j];
-            if (v && v.textContent?.trim()) setAttrIfDiff(v, "data-ts-menu-val", "");
+            if (v && v.textContent?.trim()) {
+              writes.push(() => setAttrIfDiff(v, "data-ts-menu-val", ""));
+            }
           }
         }
         // Optional description text sits as the 2nd child [dir] inside itemContent (no SVG inside).
@@ -3039,13 +3371,13 @@ export function installThemeChromeEngine(
           if (kid.children.length >= 2) {
             const desc = kid.children[1];
             if (desc && desc.hasAttribute("dir") && desc.textContent?.trim()) {
-              setAttrIfDiff(desc, "data-ts-menu-desc", "");
+              writes.push(() => setAttrIfDiff(desc, "data-ts-menu-desc", ""));
             }
           }
         }
       }
 
-      // Soften full-bleed MenuSeparator 1px dividers (outside menu items).
+      // Read phase: soften full-bleed MenuSeparator 1px dividers before flushing writes.
       const divs = menu.querySelectorAll("div");
       for (let i = 0; i < divs.length; i += 1) {
         const el = divs[i];
@@ -3053,10 +3385,11 @@ export function installThemeChromeEngine(
         if (el.closest('[data-menu-item="true"]')) continue;
         const rect = el.getBoundingClientRect();
         if (rect.height > 0 && rect.height <= 2 && rect.width >= 40) {
-          setAttrIfDiff(el, "data-ts-menu-sep", "");
+          writes.push(() => setAttrIfDiff(el, "data-ts-menu-sep", ""));
         }
       }
     }
+    for (const write of writes) write();
   };
 
   /** Refine Settings left navigation sidebar (`nav[data-testid="settings-sidebar"]`). */
@@ -3067,21 +3400,44 @@ export function installThemeChromeEngine(
       if (inside) sidebars.add(inside);
       else for (const nav of withinRoots([root], SETTINGS_SIDEBAR_SEL)) sidebars.add(nav);
     }
+    if (sidebars.size === 0) return;
+
+    // Strict batch read-then-write pass so sidebar navigation tagging never interleaves
+    // `getComputedStyle()` with `setAttribute()` inside a loop.
+    const writes: Array<() => void> = [];
     for (const nav of sidebars) {
+      const headerEls = new Set<WebElement>();
+      const isInsideHeader = (el: WebElement): boolean => {
+        if (el.closest('[data-ts-set-nav="header"]')) return true;
+        for (let anc: WebElement | null = el; anc && anc !== nav; anc = anc.parentElement) {
+          if (headerEls.has(anc)) return true;
+        }
+        return false;
+      };
+
       // Paseo 0.21+ wraps the back button inside TitlebarDragSurface > SidebarHeaderRow > PressRow,
       // where `settings-back-to-workspace` is an `absoluteFill` PressHighlight overlay. Never stamp
       // `data-ts-set-nav="item"` onto it (which would override `position: absolute` to `relative` and
       // collapse the clickable overlay to 0px while its text sibling has `pointer-events: none`).
       const backBtn = nav.querySelector('[data-testid="settings-back-to-workspace"]');
       if (backBtn) {
-        if (backBtn.hasAttribute("data-ts-set-nav")) backBtn.removeAttribute("data-ts-set-nav");
-        if (backBtn.hasAttribute("data-ts-set-nav-active")) {
-          backBtn.removeAttribute("data-ts-set-nav-active");
+        if (backBtn.hasAttribute("data-ts-set-nav") || backBtn.hasAttribute("data-ts-set-nav-active")) {
+          writes.push(() => {
+            if (backBtn.hasAttribute("data-ts-set-nav")) backBtn.removeAttribute("data-ts-set-nav");
+            if (backBtn.hasAttribute("data-ts-set-nav-active")) {
+              backBtn.removeAttribute("data-ts-set-nav-active");
+            }
+          });
         }
         let headerEl: WebElement | null = backBtn.parentElement;
         while (headerEl && headerEl !== nav) {
-          if (Number.parseFloat(getComputedStyle(headerEl).borderBottomWidth) > 0) {
-            setAttrIfDiff(headerEl, "data-ts-set-nav", "header");
+          if (
+            headerEl.getAttribute("data-ts-set-nav") === "header" ||
+            Number.parseFloat(getComputedStyle(headerEl).borderBottomWidth) > 0
+          ) {
+            const targetHeader = headerEl;
+            headerEls.add(targetHeader);
+            writes.push(() => setAttrIfDiff(targetHeader, "data-ts-set-nav", "header"));
             break;
           }
           headerEl = headerEl.parentElement;
@@ -3090,14 +3446,21 @@ export function installThemeChromeEngine(
         // Legacy fallback when no `settings-back-to-workspace` testID is present
         const firstChild = nav.firstElementChild;
         if (firstChild) {
-          const cs = getComputedStyle(firstChild);
-          if (Number.parseFloat(cs.borderBottomWidth) > 0) {
-            setAttrIfDiff(firstChild, "data-ts-set-nav", "header");
-          } else if (
-            firstChild.firstElementChild &&
-            Number.parseFloat(getComputedStyle(firstChild.firstElementChild).borderBottomWidth) > 0
+          if (
+            firstChild.getAttribute("data-ts-set-nav") === "header" ||
+            Number.parseFloat(getComputedStyle(firstChild).borderBottomWidth) > 0
           ) {
-            setAttrIfDiff(firstChild.firstElementChild, "data-ts-set-nav", "header");
+            headerEls.add(firstChild);
+            writes.push(() => setAttrIfDiff(firstChild, "data-ts-set-nav", "header"));
+          } else if (firstChild.firstElementChild) {
+            const nested = firstChild.firstElementChild;
+            if (
+              nested.getAttribute("data-ts-set-nav") === "header" ||
+              Number.parseFloat(getComputedStyle(nested).borderBottomWidth) > 0
+            ) {
+              headerEls.add(nested);
+              writes.push(() => setAttrIfDiff(nested, "data-ts-set-nav", "header"));
+            }
           }
         }
       }
@@ -3106,41 +3469,48 @@ export function installThemeChromeEngine(
       // TitlebarDragSurface / back-to-workspace header row is never mutated.
       const navBody = nav.querySelector('[data-testid="settings-sidebar-scroll-body"]') ?? nav;
 
-      // Navigation buttons & host dropdown trigger
+      // Navigation buttons & host dropdown trigger (read phase)
       const btns = navBody.querySelectorAll('button, [role="button"]');
       for (let i = 0; i < btns.length; i += 1) {
         const btn = btns[i];
         if (!btn) continue;
-        if (
-          btn.getAttribute("data-testid") === "settings-back-to-workspace" ||
-          btn.closest('[data-ts-set-nav="header"]')
-        ) {
+        if (btn.getAttribute("data-testid") === "settings-back-to-workspace" || isInsideHeader(btn)) {
           continue;
         }
-        // Never override `StyleSheet.absoluteFill` PressHighlight overlays (PressRow) with flow layout.
-        if (getComputedStyle(btn).position === "absolute") continue;
-        const hasChevron = Boolean(btn.querySelector('svg path[d="m6 9 6 6 6-6"]'));
+        const existingNavKind = btn.getAttribute("data-ts-set-nav");
+        // Skip getComputedStyle for buttons already confirmed as flow-layout nav items.
+        if (existingNavKind !== "item" && existingNavKind !== "host-trigger") {
+          // Never override `StyleSheet.absoluteFill` PressHighlight overlays (PressRow) with flow layout.
+          if (getComputedStyle(btn).position === "absolute") continue;
+        }
+        const hasChevron =
+          existingNavKind === "host-trigger" ||
+          Boolean(btn.querySelector('svg path[d="m6 9 6 6 6-6"]'));
         if (hasChevron) {
-          setAttrIfDiff(btn, "data-ts-set-nav", "host-trigger");
+          writes.push(() => setAttrIfDiff(btn, "data-ts-set-nav", "host-trigger"));
           continue;
         }
-        setAttrIfDiff(btn, "data-ts-set-nav", "item");
         const isActive =
           btn.getAttribute("aria-current") === "page" ||
           btn.getAttribute("aria-selected") === "true" ||
           btn.getAttribute("data-active") === "true";
-        toggleBoolAttr(btn, "data-ts-set-nav-active", isActive);
+        writes.push(() => {
+          setAttrIfDiff(btn, "data-ts-set-nav", "item");
+          toggleBoolAttr(btn, "data-ts-set-nav-active", isActive);
+        });
       }
 
       // Section labels ("此设备", "主机", "This device", "Host", etc.)
       for (const el of Array.from(navBody.querySelectorAll("[dir]"))) {
-        if (el.closest('button, [role="button"], [data-ts-set-nav="header"]')) continue;
+        if (el.closest('button, [role="button"]') || isInsideHeader(el)) continue;
         const txt = el.textContent?.trim() ?? "";
         if (txt.length > 0 && txt.length <= 28) {
-          setAttrIfDiff(el, "data-ts-set-nav", "section");
+          writes.push(() => setAttrIfDiff(el, "data-ts-set-nav", "section"));
         }
       }
     }
+
+    for (const write of writes) write();
   };
 
   /** Classify a button inside Settings or Dialogs without clobbering accent, danger, or color swatches. */
@@ -3200,133 +3570,218 @@ export function installThemeChromeEngine(
       }
     }
 
+    const pendingTags: Array<[WebElement, string, string]> = [];
+    const inputFieldBoxes = new Map<WebElement, "field" | "area">();
+    const inputElTargets: WebElement[] = [];
+    const dividerCandidates: Array<[WebElement, WebElement]> = [];
+    const sectionHeadingTargets: WebElement[] = [];
+    const preserveUpdates: Array<[WebElement, boolean]> = [];
+    const portalMenusToTag: WebElement[] = [];
+
     if (scopes.size > 0) {
-      for (const root of roots) checkedSettings.delete(root);
+      for (const root of roots) {
+        if (!root.hasAttribute("data-ts-set") && !root.hasAttribute("data-ts-set-input")) {
+          checkedSettings.delete(root);
+        }
+      }
       const accentRgb = parseRgbChannels(
         getComputedStyle(doc.documentElement).getPropertyValue("--colors-accent"),
       );
 
-      const pendingTags: Array<[WebElement, string, string]> = [];
       const cardsToScan = new Set<WebElement>();
+      const pendingCardSet = new Set<WebElement>();
+      const visitedScopes = new Set<WebElement>();
+      const inspectedDividerDivs = new Set<WebElement>();
 
-      for (const scope of scopes) {
-        const inSettingsPane = Boolean(scope.closest(SETTINGS_PANE_SEL));
-        const parentCard = scope.closest('[data-ts-set="card"]');
-        if (parentCard) cardsToScan.add(parentCard);
-        const allNodes = [scope, ...Array.from(scope.querySelectorAll("*"))];
-        for (const el of allNodes) {
-          if (el.closest(PRESERVE_SEL)) continue;
-          if (checkedSettings.has(el)) continue;
-
-          if (el.matches(TEXT_INPUT_SEL)) {
-            const inputCs = getComputedStyle(el);
-            if (inputCs.display === "none") continue;
-            if (el.getBoundingClientRect().height === 0) continue;
-            checkedSettings.add(el);
-            let box: WebElement | null = el;
-            let matchedBox: WebElement | null = null;
-            for (
-              let depth = 0;
-              depth <= 3 && box && !box.matches(`${SETTINGS_PANE_SEL}, ${DIALOG_SEL}`);
-              depth += 1, box = box.parentElement
-            ) {
-              const bcs = box === el ? inputCs : getComputedStyle(box);
-              if (Number.parseFloat(bcs.borderTopWidth) > 0 || bcs.backgroundColor !== CLEAR_BG) {
-                matchedBox = box;
-                break;
-              }
-            }
-            if (
-              matchedBox &&
-              !matchedBox.matches(`${SETTINGS_PANE_SEL}, ${DIALOG_SEL}`) &&
-              !matchedBox.hasAttribute("data-ts-part") &&
-              !matchedBox.closest(PRESERVE_SEL)
-            ) {
-              pendingTags.push([matchedBox, "data-ts-set", el.matches("textarea") ? "area" : "field"]);
-            }
-            pendingTags.push([el, "data-ts-set-input", ""]);
-            continue;
-          }
-
-          // Inside modals/dialogs, only style text inputs/textareas above; leave modal cards & CTAs natural.
-          if (!inSettingsPane) {
-            checkedSettings.add(el);
-            continue;
-          }
-
-          const cs = getComputedStyle(el);
-          if (cs.display === "none") continue;
-
-          if (isActionButtonEl(el)) {
-            const rect = el.getBoundingClientRect();
-            if (rect.height === 0) continue;
-            checkedSettings.add(el);
-            const kind = classifySettingsButton(el, cs, rect, accentRgb);
-            if (kind) pendingTags.push([el, "data-ts-set", kind]);
-            continue;
-          }
-
-          if (
-            el.hasAttribute("dir") &&
-            !el.closest('button, [role="button"], [data-ts-set="card"]')
-          ) {
-            checkedSettings.add(el);
-            const fs = Number.parseFloat(cs.fontSize);
-            const txt = el.textContent?.trim() ?? "";
-            if (fs >= 20 && txt.length > 0 && txt.length <= 48) {
-              pendingTags.push([el, "data-ts-set", "page-title"]);
-              continue;
-            }
-          }
-
-          const radius = Number.parseFloat(cs.borderRadius);
-          const hasBorder = Number.parseFloat(cs.borderTopWidth) > 0;
-          if (!radius || (!hasBorder && cs.backgroundColor === CLEAR_BG)) {
-            checkedSettings.add(el);
-            continue;
-          }
-          const height = el.getBoundingClientRect().height;
-          if (height === 0) continue;
-          checkedSettings.add(el);
-          const isPill = radius >= 999;
-          if (
-            !isPill &&
-            !el.matches('[role="dialog"], [role="tablist"], [role="switch"]') &&
-            !el.hasAttribute("data-ts-part") &&
-            (el.getAttribute("role") === "alert" || (hasBorder && radius >= 6 && height >= 40))
-          ) {
-            pendingTags.push([el, "data-ts-set", "card"]);
-            cardsToScan.add(el);
+      const inspectTextInput = (el: WebElement) => {
+        if (checkedSettings.has(el) || el.closest(PRESERVE_SEL)) return;
+        const inputCs = getComputedStyle(el);
+        if (inputCs.display === "none") return;
+        if (el.getBoundingClientRect().height === 0) return;
+        checkedSettings.add(el);
+        let box: WebElement | null = el;
+        let matchedBox: WebElement | null = null;
+        for (
+          let depth = 0;
+          depth <= 3 && box && !box.matches(`${SETTINGS_PANE_SEL}, ${DIALOG_SEL}`);
+          depth += 1, box = box.parentElement
+        ) {
+          const bcs = box === el ? inputCs : getComputedStyle(box);
+          if (Number.parseFloat(bcs.borderTopWidth) > 0 || bcs.backgroundColor !== CLEAR_BG) {
+            matchedBox = box;
+            break;
           }
         }
-      }
+        if (
+          matchedBox &&
+          !matchedBox.matches(`${SETTINGS_PANE_SEL}, ${DIALOG_SEL}`) &&
+          !matchedBox.hasAttribute("data-ts-part") &&
+          !matchedBox.closest(PRESERVE_SEL)
+        ) {
+          inputFieldBoxes.set(
+            matchedBox,
+            el.tagName?.toUpperCase() === "TEXTAREA" ? "area" : "field",
+          );
+        }
+        inputElTargets.push(el);
+      };
 
-      for (const [el, attr, val] of pendingTags) {
-        if (!el.hasAttribute(attr)) el.setAttribute(attr, val);
-      }
+      // Single-pass top-down walk inside Settings pane: prunes preserve & SVG subtrees at O(1)
+      // and evaluates inputs, buttons, page titles, cards, and card dividers in ONE read phase
+      // before any DOM attribute write occurs.
+      const walkSettingsElement = (
+        el: WebElement,
+        inButton: boolean,
+        currentCard: WebElement | null,
+      ) => {
+        if (visitedScopes.has(el)) return;
+        visitedScopes.add(el);
 
-      // Batch read phase before writes to eliminate Layout Thrashing inside Settings cards.
-      const dividerTargets: WebElement[] = [];
-      const sectionHeadingTargets: WebElement[] = [];
-      for (const card of cardsToScan) {
-        for (const child of Array.from(card.querySelectorAll("div"))) {
-          if (
-            child.hasAttribute("data-ts-set-divider") ||
-            child.closest(PRESERVE_SEL) ||
-            child.closest('button, [role="button"]')
-          ) {
-            continue;
+        const tag = el.tagName?.toUpperCase() ?? "";
+        if (SETTINGS_SKIP_SUBTREE_TAGS.has(tag)) return;
+        if (el.getAttribute("data-testid") === "theme-studio-preserve") return;
+
+        const isBtn = isActionButtonEl(el);
+        const nextInButton = inButton || isBtn;
+        let nextCard: WebElement | null =
+          el.getAttribute("data-ts-set") === "card" ? el : currentCard;
+
+        if (isTextInputEl(el)) {
+          if (!checkedSettings.has(el)) {
+            inspectTextInput(el);
           }
-          const cs = getComputedStyle(child);
-          if (
-            Number.parseFloat(cs.borderBottomWidth) > 0 ||
-            Number.parseFloat(cs.borderTopWidth) > 0
-          ) {
-            dividerTargets.push(child);
+          return;
+        }
+
+        if (!SETTINGS_SKIP_SELF_TAGS.has(tag) && !checkedSettings.has(el)) {
+          const cs = getComputedStyle(el);
+          if (cs.display === "none") {
+            return;
+          }
+
+          if (isBtn) {
+            const rect = el.getBoundingClientRect();
+            if (rect.height > 0) {
+              checkedSettings.add(el);
+              const kind = classifySettingsButton(el, cs, rect, accentRgb);
+              if (kind) pendingTags.push([el, "data-ts-set", kind]);
+            }
+          } else {
+            let classifiedAsTitle = false;
+            if (el.hasAttribute("dir") && !nextInButton && !nextCard) {
+              checkedSettings.add(el);
+              const fs = Number.parseFloat(cs.fontSize);
+              const txt = el.textContent?.trim() ?? "";
+              if (fs >= 20 && txt.length > 0 && txt.length <= 48) {
+                pendingTags.push([el, "data-ts-set", "page-title"]);
+                classifiedAsTitle = true;
+              }
+            }
+
+            if (!classifiedAsTitle) {
+              const borderTop = Number.parseFloat(cs.borderTopWidth);
+              const borderBottom = Number.parseFloat(cs.borderBottomWidth);
+
+              // Reuse the already-computed `cs` for card interior dividers in the same read phase!
+              if (currentCard && !nextInButton && tag === "DIV") {
+                inspectedDividerDivs.add(el);
+                if (!el.hasAttribute("data-ts-set-divider") && (borderBottom > 0 || borderTop > 0)) {
+                  dividerCandidates.push([el, currentCard]);
+                }
+              }
+
+              const radius = Number.parseFloat(cs.borderRadius);
+              const hasBorder = borderTop > 0;
+              if (!radius || (!hasBorder && cs.backgroundColor === CLEAR_BG)) {
+                checkedSettings.add(el);
+              } else {
+                const height = el.getBoundingClientRect().height;
+                if (height > 0) {
+                  checkedSettings.add(el);
+                  const isPill = radius >= 999;
+                  const role = el.getAttribute("role");
+                  if (
+                    !isPill &&
+                    role !== "dialog" &&
+                    role !== "tablist" &&
+                    role !== "switch" &&
+                    !el.hasAttribute("data-ts-part") &&
+                    (role === "alert" || (hasBorder && radius >= 6 && height >= 40))
+                  ) {
+                    pendingTags.push([el, "data-ts-set", "card"]);
+                    pendingCardSet.add(el);
+                    cardsToScan.add(el);
+                    nextCard = el;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        const kids = el.children;
+        for (let i = 0; i < kids.length; i += 1) {
+          const child = kids[i];
+          if (child) walkSettingsElement(child, nextInButton, nextCard);
+        }
+      };
+
+      for (const scope of scopes) {
+        if (scope.closest(PRESERVE_SEL)) continue;
+        const inSettingsPane = Boolean(scope.closest(SETTINGS_PANE_SEL));
+        if (!inSettingsPane) {
+          // Inside modals/dialogs, only style text inputs/textareas; leave modal cards & CTAs natural.
+          if (isTextInputEl(scope)) {
+            inspectTextInput(scope);
+          } else if (scope.firstElementChild) {
+            const inputs = scope.querySelectorAll(TEXT_INPUT_SEL);
+            for (let i = 0; i < inputs.length; i += 1) {
+              const inp = inputs[i];
+              if (inp) inspectTextInput(inp);
+            }
+          }
+          continue;
+        }
+
+        const parentCard = scope.parentElement?.closest('[data-ts-set="card"]') ?? null;
+        if (parentCard) cardsToScan.add(parentCard);
+        else if (scope.getAttribute("data-ts-set") === "card") cardsToScan.add(scope);
+        const startInButton = Boolean(scope.parentElement?.closest('button, [role="button"]'));
+        walkSettingsElement(scope, startInButton, parentCard);
+      }
+
+      // Still inside the pure read phase (zero DOM writes so far): inspect section headings above cards
+      // and any previously-checked divs inside newly-promoted cards that still need divider tagging.
+      for (const card of cardsToScan) {
+        if (inputFieldBoxes.has(card)) continue;
+        if (pendingCardSet.has(card)) {
+          const cardDivs = card.querySelectorAll("div");
+          for (let i = 0; i < cardDivs.length; i += 1) {
+            const child = cardDivs[i];
+            if (
+              !child ||
+              inspectedDividerDivs.has(child) ||
+              child.hasAttribute("data-ts-set-divider") ||
+              child.closest(PRESERVE_SEL) ||
+              child.closest('button, [role="button"]')
+            ) {
+              continue;
+            }
+            const cs = getComputedStyle(child);
+            if (
+              Number.parseFloat(cs.borderBottomWidth) > 0 ||
+              Number.parseFloat(cs.borderTopWidth) > 0
+            ) {
+              dividerCandidates.push([child, card]);
+            }
           }
         }
         const prev = card.previousElementSibling ?? card.parentElement?.previousElementSibling ?? null;
-        if (prev && !prev.matches('button, [role="button"], [data-ts-set="card"]')) {
+        if (
+          prev &&
+          !prev.matches('button, [role="button"], [data-ts-set="card"]') &&
+          !(pendingCardSet.has(prev) && !inputFieldBoxes.has(prev))
+        ) {
           const candidates = prev.hasAttribute("dir")
             ? [prev]
             : Array.from(prev.querySelectorAll("[dir]"));
@@ -3342,27 +3797,17 @@ export function installThemeChromeEngine(
           }
         }
       }
-      for (const child of dividerTargets) {
-        setAttrIfDiff(child, "data-ts-set-divider", "");
-      }
-      for (const heading of sectionHeadingTargets) {
-        setAttrIfDiff(heading, "data-ts-set", "section-title");
-      }
 
-      // Mark settings panes/dialogs containing theme-studio-preserve via a cheap attribute
-      // so CSS rules never need expensive relational selector scans.
+      const checkedContainers = new Set<WebElement>();
       for (const scope of scopes) {
         const container = scope.closest(`${SETTINGS_PANE_SEL}, [data-ts-part="dialog"]`);
-        if (!container) continue;
-        if (container.querySelector(PRESERVE_SEL)) {
-          setAttrIfDiff(container, "data-ts-has-preserve", "1");
-        } else if (container.hasAttribute("data-ts-has-preserve")) {
-          container.removeAttribute("data-ts-has-preserve");
-        }
+        if (!container || checkedContainers.has(container)) continue;
+        checkedContainers.add(container);
+        preserveUpdates.push([container, Boolean(container.querySelector(PRESERVE_SEL))]);
       }
     }
 
-    // Tag portaled dropdown overlays opened from Settings or Dialogs only when an overlay/portal root mutated.
+    // Tag portaled dropdown overlays opened from Settings or Dialogs (read phase BEFORE any writes).
     const portalRoots = roots.filter(isFloatingOverlayOrPortalRoot);
     if (portalRoots.length > 0 && doc.querySelector(`${SETTINGS_PANE_SEL}, ${DIALOG_SEL}`)) {
       const appShellAncestors = new Set<WebElement>();
@@ -3452,10 +3897,40 @@ export function installThemeChromeEngine(
         ) {
           continue;
         }
-        if (!el.hasAttribute("data-ts-part")) el.setAttribute("data-ts-part", "menu");
-        el.setAttribute("data-ts-setting-menu", "");
-        el.setAttribute(TS_SURFACE_ATTR, "");
+        portalMenusToTag.push(el);
       }
+    }
+
+    // Single batched write phase: apply input field/area tags FIRST so tall input/textarea wrappers
+    // always win over card classification, with zero read-after-write forced reflows.
+    for (const [box, fieldKind] of inputFieldBoxes) {
+      if (!box.hasAttribute("data-ts-set")) box.setAttribute("data-ts-set", fieldKind);
+    }
+    for (const inputEl of inputElTargets) {
+      if (!inputEl.hasAttribute("data-ts-set-input")) inputEl.setAttribute("data-ts-set-input", "");
+    }
+    for (const [el, attr, val] of pendingTags) {
+      if (!el.hasAttribute(attr)) el.setAttribute(attr, val);
+    }
+    for (const [child, ownerCard] of dividerCandidates) {
+      if (!inputFieldBoxes.has(ownerCard)) {
+        setAttrIfDiff(child, "data-ts-set-divider", "");
+      }
+    }
+    for (const heading of sectionHeadingTargets) {
+      setAttrIfDiff(heading, "data-ts-set", "section-title");
+    }
+    for (const [container, hasPreserve] of preserveUpdates) {
+      if (hasPreserve) {
+        setAttrIfDiff(container, "data-ts-has-preserve", "1");
+      } else if (container.hasAttribute("data-ts-has-preserve")) {
+        container.removeAttribute("data-ts-has-preserve");
+      }
+    }
+    for (const el of portalMenusToTag) {
+      if (!el.hasAttribute("data-ts-part")) el.setAttribute("data-ts-part", "menu");
+      el.setAttribute("data-ts-setting-menu", "");
+      el.setAttribute(TS_SURFACE_ATTR, "");
     }
   };
 
@@ -3580,6 +4055,9 @@ export function installThemeChromeEngine(
       }
     }
 
+    const pillsToTag: WebElement[] = [];
+    const chevronsToTag: WebElement[] = [];
+
     for (const btn of candidates) {
       if (checkedNonPillButtons.has(btn)) continue;
       if (btn.closest(PILL_EXCLUDE_ANCESTOR_SEL) || btn.matches(PILL_BUILTIN_SEL)) continue;
@@ -3592,7 +4070,7 @@ export function installThemeChromeEngine(
             : null;
       if (alreadyPill) {
         if (!alreadyPill.querySelector("[data-ts-pill-chev]")) {
-          tagPillChevron(alreadyPill);
+          chevronsToTag.push(alreadyPill);
         }
         continue;
       }
@@ -3625,8 +4103,16 @@ export function installThemeChromeEngine(
         if (rect.height > 0) checkedNonPillButtons.add(btn);
         continue;
       }
+      pillsToTag.push(styledBox);
+    }
+
+    // Write phase: batch attribute mutations after all pill layout reads complete.
+    for (const styledBox of pillsToTag) {
       setAttrIfDiff(styledBox, "data-ts-part", "composer-pill");
       tagPillChevron(styledBox);
+    }
+    for (const alreadyPill of chevronsToTag) {
+      tagPillChevron(alreadyPill);
     }
   };
 
@@ -3938,6 +4424,11 @@ export function installThemeChromeEngine(
 
     if (config.minimalSidebarFooter) {
       const hasCindySidebar = Boolean(doc.querySelector('[data-cindy-sidebar="1"]'));
+      if (hasCindySidebar) {
+        setAttrIfDiff(doc.documentElement, TS_CINDY_SIDEBAR_ATTR, "1");
+      } else if (doc.documentElement.hasAttribute(TS_CINDY_SIDEBAR_ATTR)) {
+        doc.documentElement.removeAttribute(TS_CINDY_SIDEBAR_ATTR);
+      }
       const cindyChanged = lastCindySidebarForFooter !== hasCindySidebar;
       lastCindySidebarForFooter = hasCindySidebar;
 
@@ -3957,10 +4448,10 @@ export function installThemeChromeEngine(
         }
       }
       for (const line of lines) {
-        // Paseo v0.21.2/0.21.3 unified archived workspaces & agents into Command Center via
-        // `sidebar-archived`. Always keep `sidebar-archived` accessible (even alongside Cindy UI,
-        // whose inline drawer only covers archived agents, not archived workspaces), and hide the
-        // `...` overflow trigger only when every unhidden action is already shown inline.
+        // When Cindy sidebar is active, its inline Archived section replaces the bottom-left
+        // `sidebar-archived` shortcut (matching the polishMinimalFooterHint copy; Command Center
+        // remains accessible via Cmd/Ctrl+K). When Cindy is off, keep `sidebar-archived` visible.
+        // Hide the `...` overflow trigger only when every kept action is already shown inline.
         const hasInlineAddProject = Boolean(line.querySelector('[data-testid="sidebar-add-project"]'));
         const hasInlineSettings = Boolean(line.querySelector('[data-testid="sidebar-settings"]'));
         const hasInlineSchedules = Boolean(line.querySelector('[data-testid="sidebar-schedules"]'));
@@ -3969,7 +4460,7 @@ export function installThemeChromeEngine(
           hasInlineAddProject &&
           hasInlineSettings &&
           (config.hideSchedulesNav || hasInlineSchedules) &&
-          hasInlineArchived;
+          (hasCindySidebar || hasInlineArchived);
 
         for (let i = 0; i < line.children.length; i += 1) {
           const child = line.children[i];
@@ -3983,16 +4474,23 @@ export function installThemeChromeEngine(
           const hasHidden =
             child.matches(SIDEBAR_FOOTER_HIDDEN_SEL) ||
             Boolean(child.querySelector(SIDEBAR_FOOTER_HIDDEN_SEL)) ||
+            (hasCindySidebar && isArchivedBtn) ||
             (allNeededInline && isOverflowBtn);
           const hasKept =
             child.matches(SIDEBAR_FOOTER_KEPT_SEL) ||
             Boolean(child.querySelector(SIDEBAR_FOOTER_KEPT_SEL)) ||
-            isArchivedBtn;
+            (!hasCindySidebar && isArchivedBtn);
           toggleBoolAttr(child, TS_FOOTER_EXTRA_ATTR, hasHidden && !hasKept);
         }
       }
     } else {
       lastCindySidebarForFooter = null;
+      if (
+        doc.documentElement.hasAttribute(TS_CINDY_SIDEBAR_ATTR) &&
+        !doc.querySelector('[data-cindy-sidebar="1"]')
+      ) {
+        doc.documentElement.removeAttribute(TS_CINDY_SIDEBAR_ATTR);
+      }
     }
   };
 
@@ -4024,38 +4522,72 @@ export function installThemeChromeEngine(
     }
   };
 
+  const isStrictlyInsideSettings = (roots: WebElement[]): boolean => {
+    if (roots.length === 0) return false;
+    for (let i = 0; i < roots.length; i += 1) {
+      const r = roots[i];
+      if (!r || r === doc.body || !r.closest(`${SETTINGS_PANE_SEL}, ${SETTINGS_SIDEBAR_SEL}`)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const tagSurfaceParts = (roots: WebElement[]) => {
     if (!config.uiSurfaceSkin) return;
-    for (const [selector, parentOf, part] of SURFACE_PARTS) {
-      for (const el of withinRoots(roots, selector)) {
-        const target = parentOf(el);
-        if (
-          target &&
-          !target.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL) &&
-          !(part === "menu" && isPluginPopoverShell(target))
-        ) {
-          setAttrIfDiff(target, "data-ts-part", part);
+    const settingsOnly = isStrictlyInsideSettings(roots);
+    if (!settingsOnly) {
+      for (const [selector, parentOf, part] of SURFACE_PARTS) {
+        for (const el of withinRoots(roots, selector)) {
+          const target = parentOf(el);
+          if (
+            target &&
+            !target.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL) &&
+            !(part === "menu" && isPluginPopoverShell(target))
+          ) {
+            setAttrIfDiff(target, "data-ts-part", part);
+          }
+        }
+      }
+      for (const el of withinRoots(roots, '[data-ts-part="input-extra"]')) {
+        if (!isComposerFocusHintEl(el) || el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) {
+          el.removeAttribute("data-ts-part");
+        }
+      }
+    } else {
+      for (const el of withinRoots(roots, '[data-menu-surface="true"]')) {
+        if (!el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL) && !isPluginPopoverShell(el)) {
+          setAttrIfDiff(el, "data-ts-part", "menu");
+        }
+      }
+      for (const el of withinRoots(roots, DIALOG_SEL)) {
+        if (!el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) {
+          setAttrIfDiff(el, "data-ts-part", "dialog");
         }
       }
     }
-    for (const el of withinRoots(roots, '[data-ts-part="input-extra"]')) {
-      if (!isComposerFocusHintEl(el) || el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL)) {
-        el.removeAttribute("data-ts-part");
-      }
-    }
     tagSettingsSidebar(roots);
-    tagPermissionActions(roots);
-    tagComposerControls(roots);
-    tagComposerPills(roots);
-    const popoverRoots = roots.filter(isFloatingOverlayOrPortalRoot);
-    if (popoverRoots.length > 0) {
-      tagPluginPopovers(popoverRoots);
+    if (!settingsOnly) {
+      tagPermissionActions(roots);
+      tagComposerControls(roots);
+      tagComposerPills(roots);
+      const popoverRoots = roots.filter(isFloatingOverlayOrPortalRoot);
+      if (popoverRoots.length > 0) {
+        tagPluginPopovers(popoverRoots);
+      }
     }
     tagSettingsPane(roots);
     tagHostMenus(roots);
     tagMenuSurfaces(roots);
-    tagRouteGates(roots, true);
-    syncExpandedDisclosures(roots);
+    if (!settingsOnly) {
+      tagRouteGates(roots, true);
+      syncExpandedDisclosures(roots);
+    }
+    for (const el of withinRoots(roots, '[data-menu-surface="true"]')) {
+      if (isPluginPopoverShell(el)) {
+        setAttrIfDiff(el, "data-ts-plugin-surface", "1");
+      }
+    }
     for (const el of withinRoots(roots, SURFACE_SELECTOR)) {
       if (el.closest(EXTERNAL_PLUGIN_EXCLUDE_SEL) || isPluginPopoverShell(el)) continue;
       setAttrIfDiff(el, TS_SURFACE_ATTR, "");
@@ -4063,25 +4595,27 @@ export function installThemeChromeEngine(
         setAttrIfDiff(el, TS_PICKER_ATTR, "models-native");
       }
     }
-    for (const mp of withinRoots(roots, '[data-testid="model-picker"]')) {
-      const pop = mp.closest(POP_SEL);
-      if (pop) setAttrIfDiff(pop, TS_PICKER_ATTR, "models-native");
-    }
-    for (const card of withinRoots(roots, `${SLASH_SEL} > div`)) {
-      watchSlashCard(card);
-    }
-    for (const root of roots) {
-      if (root.parentElement?.matches(`${SLASH_SEL} > div`)) {
-        tagSlashList(root.parentElement);
+    if (!settingsOnly) {
+      for (const mp of withinRoots(roots, '[data-testid="model-picker"]')) {
+        const pop = mp.closest(POP_SEL);
+        if (pop) setAttrIfDiff(pop, TS_PICKER_ATTR, "models-native");
       }
+      for (const card of withinRoots(roots, `${SLASH_SEL} > div`)) {
+        watchSlashCard(card);
+      }
+      for (const root of roots) {
+        if (root.parentElement?.matches(`${SLASH_SEL} > div`)) {
+          tagSlashList(root.parentElement);
+        }
+      }
+      const bgPanels = new Set<WebElement>();
+      for (const panel of withinRoots(roots, BG_PANEL_SEL)) bgPanels.add(panel);
+      for (const root of roots) {
+        const inside = root.closest(BG_PANEL_SEL);
+        if (inside) bgPanels.add(inside);
+      }
+      for (const panel of bgPanels) tagBackgroundWorkPanel(panel);
     }
-    const bgPanels = new Set<WebElement>();
-    for (const panel of withinRoots(roots, BG_PANEL_SEL)) bgPanels.add(panel);
-    for (const root of roots) {
-      const inside = root.closest(BG_PANEL_SEL);
-      if (inside) bgPanels.add(inside);
-    }
-    for (const panel of bgPanels) tagBackgroundWorkPanel(panel);
   };
 
   // 5. Window Chrome Tagger (floating / flat frame, header, sidebar, Explorer indent guides & status letters).
@@ -4477,15 +5011,36 @@ export function installThemeChromeEngine(
     }
   };
 
-  const walkZhElement = (el: WebElement, visited: Set<WebElement>, scope: ZhL10nScope) => {
+  const buildZhWalkContext = (el: WebElement): ZhWalkContext => ({
+    inCommandCenter: Boolean(el.closest('[data-testid="command-center-panel"]')),
+    inRefsPicker: Boolean(el.closest(`[${ZH_PICKER_ATTR}="refs"]`)),
+    inSubagentsPanel: Boolean(el.closest('[data-testid="subagents-track-header-panel"]')),
+    inWorkspaceTabsRow: Boolean(el.closest('[data-testid="workspace-tabs-row"]')),
+  });
+
+  const walkZhElement = (
+    el: WebElement,
+    visited: Set<WebElement>,
+    scope: ZhL10nScope,
+    ctx: ZhWalkContext,
+  ) => {
     if (visited.has(el)) return;
     visited.add(el);
-    if (el.getAttribute("data-testid") === "combobox-desktop-container") {
+    const tid = el.getAttribute("data-testid");
+    if (tid === "combobox-desktop-container") {
       syncZhPickerTag(el);
     }
-    if (el.matches(ZH_SKIP_SEL)) return;
+    if (shouldSkipZhElementFast(el, ctx)) return;
+
+    const role = el.getAttribute("role");
     const nextScope: ZhL10nScope =
-      scope === "settings" || el.matches(ZH_SETTINGS_SCOPE_SEL) ? "settings" : "chrome";
+      scope === "settings" ||
+      tid === "settings-detail-pane" ||
+      tid === "app-toast-message" ||
+      role === "dialog"
+        ? "settings"
+        : "chrome";
+
     const tag = el.tagName?.toUpperCase();
     if (tag === "INPUT" || tag === "TEXTAREA") {
       const current = el.getAttribute("placeholder");
@@ -4504,8 +5059,27 @@ export function installThemeChromeEngine(
       }
       return;
     }
+
+    const nextInCommandCenter = ctx.inCommandCenter || tid === "command-center-panel";
+    const nextInRefsPicker = ctx.inRefsPicker || el.getAttribute(ZH_PICKER_ATTR) === "refs";
+    const nextInSubagentsPanel = ctx.inSubagentsPanel || tid === "subagents-track-header-panel";
+    const nextInWorkspaceTabsRow = ctx.inWorkspaceTabsRow || tid === "workspace-tabs-row";
+    const childCtx: ZhWalkContext =
+      nextInCommandCenter === ctx.inCommandCenter &&
+      nextInRefsPicker === ctx.inRefsPicker &&
+      nextInSubagentsPanel === ctx.inSubagentsPanel &&
+      nextInWorkspaceTabsRow === ctx.inWorkspaceTabsRow
+        ? ctx
+        : {
+            inCommandCenter: nextInCommandCenter,
+            inRefsPicker: nextInRefsPicker,
+            inSubagentsPanel: nextInSubagentsPanel,
+            inWorkspaceTabsRow: nextInWorkspaceTabsRow,
+          };
+
     const children = el.childNodes;
     if (!children) return;
+    let seenRefPickerTabs = false;
     for (let i = 0; i < children.length; i += 1) {
       const node = children[i];
       if (!node) continue;
@@ -4529,7 +5103,15 @@ export function installThemeChromeEngine(
           untranslatedTextNodes.set(node, current);
         }
       } else if (node.nodeType === 1) {
-        walkZhElement(node as unknown as WebElement, visited, nextScope);
+        const childEl = node as unknown as WebElement;
+        if (seenRefPickerTabs) {
+          // Matches `[data-testid="new-workspace-ref-picker-tabs"] ~ *` without CSS selector evaluation.
+          continue;
+        }
+        if (childEl.getAttribute("data-testid") === "new-workspace-ref-picker-tabs") {
+          seenRefPickerTabs = true;
+        }
+        walkZhElement(childEl, visited, nextScope, childCtx);
       }
     }
   };
@@ -4548,7 +5130,7 @@ export function installThemeChromeEngine(
       if (root.closest(ZH_SKIP_SEL)) continue;
       if (root.closest(ZH_CHROME_SCOPE_SEL)) {
         const scope: ZhL10nScope = root.closest(ZH_SETTINGS_SCOPE_SEL) ? "settings" : "chrome";
-        walkZhElement(root, visited, scope);
+        walkZhElement(root, visited, scope, buildZhWalkContext(root));
         continue;
       }
       for (const scopeEl of withinRoots([root], ZH_CHROME_SCOPE_SEL)) {
@@ -4556,7 +5138,7 @@ export function installThemeChromeEngine(
           continue;
         }
         const scope: ZhL10nScope = scopeEl.closest(ZH_SETTINGS_SCOPE_SEL) ? "settings" : "chrome";
-        walkZhElement(scopeEl, visited, scope);
+        walkZhElement(scopeEl, visited, scope, buildZhWalkContext(scopeEl));
       }
     }
   };
@@ -5032,8 +5614,29 @@ export function installThemeChromeEngine(
     }
   };
 
+  const isDomObserverNeeded = () =>
+    Boolean(
+      config.uiSurfaceSkin ||
+        config.enhancedPickers ||
+        config.windowStyle !== "paseo" ||
+        config.minimalSidebarFooter ||
+        config.hideSchedulesNav ||
+        config.hideHeaderGitButton ||
+        (config.zhUiPatch && config.locale === "zh") ||
+        config.tableAutoBalance,
+    );
+
   const syncDomObserver = () => {
-    if (disposed || !domObserver || domObserverAttached) return;
+    if (disposed || !domObserver) return;
+    const needed = isDomObserverNeeded();
+    if (!needed) {
+      if (domObserverAttached) {
+        domObserver.disconnect();
+        domObserverAttached = false;
+      }
+      return;
+    }
+    if (domObserverAttached) return;
     // Keep characterData: false on document.body so Chromium never allocates MutationRecords
     // for every streamed assistant token or terminal character.
     domObserver.observe(doc.body, {
@@ -5100,8 +5703,14 @@ export function installThemeChromeEngine(
       else root.removeAttribute("data-ts-hide-header-git");
     }
     if (minimalFooterChanged) {
-      if (config.minimalSidebarFooter) setAttrIfDiff(root, "data-ts-minimal-footer", "true");
-      else root.removeAttribute("data-ts-minimal-footer");
+      if (config.minimalSidebarFooter) {
+        setAttrIfDiff(root, "data-ts-minimal-footer", "true");
+        if (doc.querySelector('[data-cindy-sidebar="1"]')) {
+          setAttrIfDiff(root, TS_CINDY_SIDEBAR_ATTR, "1");
+        }
+      } else {
+        root.removeAttribute("data-ts-minimal-footer");
+      }
     }
     if (hideSchedulesChanged) {
       if (config.hideSchedulesNav) setAttrIfDiff(root, "data-ts-hide-schedules", "true");
@@ -5232,11 +5841,13 @@ export function installThemeChromeEngine(
             decorateProjectTriggers(roots);
             decoratePopovers(roots);
           }
-          queueMarkdownTablesInRoots(roots, false);
-          const visibleDecks = doc.querySelectorAll(DECK_SEL);
-          for (let i = 0; i < visibleDecks.length; i += 1) {
-            const deck = visibleDecks[i];
-            if (deck && !isHiddenDeck(deck)) balancedTableDecks.add(deck);
+          if (config.tableAutoBalance) {
+            queueMarkdownTablesInRoots(roots, false);
+            const visibleDecks = doc.querySelectorAll(DECK_SEL);
+            for (let i = 0; i < visibleDecks.length; i += 1) {
+              const deck = visibleDecks[i];
+              if (deck && !isHiddenDeck(deck)) balancedTableDecks.add(deck);
+            }
           }
         } catch {
           // Never break host UI rendering on transient startup DOM mismatch.
@@ -5539,23 +6150,28 @@ export function installThemeChromeEngine(
 
     if (added.length > 0) {
       try {
+        const settingsOnly = isStrictlyInsideSettings(added);
         tagSurfaceParts(added);
-        decorateProjectTriggers(added);
-        decoratePopovers(added);
-        const windowRoots = added.filter((r) => r === doc.body || !isFloatingOverlayOrPortalRoot(r));
-        if (windowRoots.length > 0) {
-          tagWindowChrome(windowRoots);
-          if (config.minimalSidebarFooter || config.hideSchedulesNav) {
-            tagSidebarUtilityWrappers(windowRoots);
-          }
-          if (config.hideHeaderGitButton) {
-            tagHeaderGitWrappers(windowRoots);
-          }
-          queueMarkdownTablesInRoots(windowRoots, false);
+        if (!settingsOnly) {
+          decorateProjectTriggers(added);
         }
-        markVisibleDecksTagged(added);
+        decoratePopovers(added);
+        if (!settingsOnly) {
+          const windowRoots = added.filter((r) => r === doc.body || !isFloatingOverlayOrPortalRoot(r));
+          if (windowRoots.length > 0) {
+            tagWindowChrome(windowRoots);
+            if (config.minimalSidebarFooter || config.hideSchedulesNav) {
+              tagSidebarUtilityWrappers(windowRoots);
+            }
+            if (config.hideHeaderGitButton) {
+              tagHeaderGitWrappers(windowRoots);
+            }
+            queueMarkdownTablesInRoots(windowRoots, false);
+          }
+          markVisibleDecksTagged(added);
+        }
         if (config.zhUiPatch && config.locale === "zh") {
-          if (!config.uiSurfaceSkin) {
+          if (!config.uiSurfaceSkin && !settingsOnly) {
             tagRouteGates(added, false);
           }
           applyZhUiPatch(added);
@@ -5594,6 +6210,7 @@ export function installThemeChromeEngine(
       ? new MutationObserver((records) => {
           if (disposed) return;
           const trackTableRecord = (rec: WebMutationRecord, targetEl: WebElement): boolean => {
+            if (!config.tableAutoBalance) return false;
             if (rec.type === "attributes") {
               const targetTid = targetEl.getAttribute("data-testid");
               if (targetTid && targetTid.startsWith("workspace-deck-entry-")) {
@@ -5617,29 +6234,30 @@ export function installThemeChromeEngine(
               }
               return false;
             }
-            if (targetEl.closest(STREAM_PROSE_SEL)) {
-              for (let i = 0; i < rec.addedNodes.length; i += 1) {
-                const node = rec.addedNodes[i] as { nodeType?: number } | null;
-                if (node?.nodeType !== 1) continue;
-                const el = node as unknown as WebElement;
-                const elTag = el.tagName?.toUpperCase() ?? "";
-                if (elTag === "TABLE") {
+            // Fast check addedNodes for TABLE / table-containing wrappers without running closest() on plain prose spans.
+            let sawTableCandidate = false;
+            for (let i = 0; i < rec.addedNodes.length; i += 1) {
+              const node = rec.addedNodes[i] as { nodeType?: number } | null;
+              if (node?.nodeType !== 1) continue;
+              const el = node as unknown as WebElement;
+              const elTag = el.tagName?.toUpperCase() ?? "";
+              if (elTag === "TABLE") {
+                sawTableCandidate = true;
+                if (targetEl.closest(MARKDOWN_TABLE_SCOPE_SEL)) {
                   enqueueMarkdownTable(el, true);
-                } else if (
-                  el.firstElementChild !== null &&
-                  (elTag === "DIV" || elTag === "SECTION")
-                ) {
-                  const firstTag = el.firstElementChild.tagName?.toUpperCase() ?? "";
-                  if (firstTag === "TABLE") {
-                    enqueueMarkdownTable(el.firstElementChild, true);
-                  } else if (el.querySelector("table")) {
-                    queueMarkdownTablesInRoots([el], true);
-                  }
+                }
+              } else if (
+                el.firstElementChild !== null &&
+                (elTag === "DIV" || elTag === "SECTION") &&
+                el.firstElementChild.tagName?.toUpperCase() === "TABLE"
+              ) {
+                sawTableCandidate = true;
+                if (targetEl.closest(MARKDOWN_TABLE_SCOPE_SEL)) {
+                  enqueueMarkdownTable(el.firstElementChild, true);
                 }
               }
-              return true;
             }
-            return false;
+            return sawTableCandidate;
           };
 
           const chromeDomActive = Boolean(
@@ -5652,6 +6270,7 @@ export function installThemeChromeEngine(
               (config.zhUiPatch && config.locale === "zh"),
           );
           if (!chromeDomActive) {
+            if (!config.tableAutoBalance) return;
             for (const rec of records) {
               const t = rec.target as { nodeType?: number; parentElement?: WebElement | null } | null;
               const targetEl = t?.nodeType === 1 ? (t as unknown as WebElement) : t?.parentElement ?? null;
@@ -5967,6 +6586,25 @@ export function installThemeChromeEngine(
                 }
                 if (node?.nodeType === 1) {
                   const el = node as unknown as WebElement;
+                  if (
+                    config.minimalSidebarFooter &&
+                    !lastCindySidebarForFooter &&
+                    (el.matches('[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"]') ||
+                      (el.firstElementChild !== null &&
+                        Boolean(
+                          el.querySelector?.(
+                            '[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"]',
+                          ),
+                        )))
+                  ) {
+                    const footerLine = doc.querySelector(
+                      '[data-testid="sidebar-footer-bottom-line"]',
+                    );
+                    if (footerLine) {
+                      pendingRoots.add(footerLine);
+                      queuedAny = true;
+                    }
+                  }
                   if (el.closest(OBSERVER_IGNORE_SEL)) continue;
                   if (isSidebarLeafTick(el)) {
                     if (zhActive && !inSidebarRow && el.tagName?.toUpperCase() !== "SVG") {
@@ -5991,6 +6629,33 @@ export function installThemeChromeEngine(
             }
 
             if (rec.removedNodes.length > 0) {
+              if (config.minimalSidebarFooter && lastCindySidebarForFooter) {
+                for (let i = 0; i < rec.removedNodes.length; i += 1) {
+                  const remNode = rec.removedNodes[i] as { nodeType?: number } | null;
+                  if (remNode?.nodeType !== 1) continue;
+                  const remEl = remNode as unknown as WebElement;
+                  if (
+                    remEl.matches(
+                      '[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"]',
+                    ) ||
+                    (remEl.firstElementChild !== null &&
+                      Boolean(
+                        remEl.querySelector?.(
+                          '[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"]',
+                        ),
+                      ))
+                  ) {
+                    const footerLine = doc.querySelector(
+                      '[data-testid="sidebar-footer-bottom-line"]',
+                    );
+                    if (footerLine) {
+                      pendingRoots.add(footerLine);
+                      queuedAny = true;
+                    }
+                    break;
+                  }
+                }
+              }
               scheduleZhDisconnectedPrune();
             }
 
@@ -6071,6 +6736,25 @@ export function installThemeChromeEngine(
               }
               if (node?.nodeType === 1) {
                 const el = node as unknown as WebElement;
+                if (
+                  config.minimalSidebarFooter &&
+                  !lastCindySidebarForFooter &&
+                  (el.matches('[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"]') ||
+                    (el.firstElementChild !== null &&
+                      Boolean(
+                        el.querySelector?.(
+                          '[data-cindy-sidebar="1"], [data-testid="plugin-sidebar-view"]',
+                        ),
+                      )))
+                ) {
+                  const footerLine = doc.querySelector(
+                    '[data-testid="sidebar-footer-bottom-line"]',
+                  );
+                  if (footerLine) {
+                    pendingRoots.add(footerLine);
+                    queuedAny = true;
+                  }
+                }
                 if (el.closest(OBSERVER_IGNORE_SEL)) continue;
                 if (!isStreamOrHistoryNoise(el)) {
                   pendingRoots.add(el);
@@ -6344,6 +7028,9 @@ export function installThemeChromeEngine(
       doc.documentElement.removeAttribute("data-ts-quiet-header");
       doc.documentElement.removeAttribute("data-ts-hide-header-git");
       doc.documentElement.removeAttribute("data-ts-minimal-footer");
+      if (!doc.querySelector('[data-cindy-sidebar="1"]')) {
+        doc.documentElement.removeAttribute(TS_CINDY_SIDEBAR_ATTR);
+      }
       doc.documentElement.removeAttribute("data-ts-hide-schedules");
       doc.documentElement.removeAttribute("data-ts-lang");
       doc.documentElement.removeAttribute("data-ts-pointer-focus-ring");
@@ -6409,7 +7096,360 @@ export function installThemeChromeEngine(
   };
 }
 
+export type StudioCenterToastVariant = "default" | "info" | "success" | "warning" | "error";
+
+export interface StudioCenterToastOptions {
+  readonly variant?: StudioCenterToastVariant;
+  readonly durationMs?: number;
+  readonly theme?: PluginTheme | null;
+}
+
+const STUDIO_TOAST_ID = "pts-center-toast";
+const STUDIO_TOAST_STYLE_ID = "pts-center-toast-styles";
+const STUDIO_CENTER_TOAST_ATTR = "data-paseo-center-toast";
+
+const STUDIO_TOAST_ICON_SVGS: Record<"info" | "success" | "warning" | "error", string> = {
+  success:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+  info:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+  warning:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  error:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+};
+
+const STUDIO_TOAST_CSS = `
+#${STUDIO_TOAST_ID} {
+  position: fixed;
+  z-index: 2147483645;
+  left: 50%;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 11px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--pts-toast-border, var(--colors-border, rgba(15, 23, 42, 0.12)));
+  background-color: var(--pts-toast-bg, var(--ts-raised, var(--colors-surface1, #ffffff)));
+  color: var(--pts-toast-fg, var(--ts-fg, var(--colors-foreground, #111827)));
+  box-shadow: var(--pts-toast-shadow, 0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08));
+  font-family: var(--paseo-ui-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  box-sizing: border-box;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  transform: translate3d(-50%, -50%, 0) scale(0.95);
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#${STUDIO_TOAST_ID}[data-visible="1"] {
+  opacity: 1;
+  transform: translate3d(-50%, -50%, 0) scale(1);
+}
+#${STUDIO_TOAST_ID} .pts-toast-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--pts-toast-accent, var(--colors-status-success, #16a34a));
+}
+#${STUDIO_TOAST_ID} .pts-toast-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+#${STUDIO_TOAST_ID} .pts-toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+@media (prefers-reduced-motion: reduce) {
+  #${STUDIO_TOAST_ID} {
+    transition: none;
+    transform: translate3d(-50%, -50%, 0);
+  }
+}
+`;
+
+let studioToastRaf1: number | null = null;
+let studioToastRaf2: number | null = null;
+let studioToastHideTimer: ReturnType<typeof setTimeout> | null = null;
+let studioToastRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearStudioToastTimers(): void {
+  if (studioToastRaf1 !== null) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(studioToastRaf1);
+    studioToastRaf1 = null;
+  }
+  if (studioToastRaf2 !== null) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(studioToastRaf2);
+    studioToastRaf2 = null;
+  }
+  if (studioToastHideTimer !== null) {
+    clearTimeout(studioToastHideTimer);
+    studioToastHideTimer = null;
+  }
+  if (studioToastRemoveTimer !== null) {
+    clearTimeout(studioToastRemoveTimer);
+    studioToastRemoveTimer = null;
+  }
+}
+
+function parseStudioColorLum(color: string | undefined): number | null {
+  if (!color) return null;
+  const s = color.trim().toLowerCase();
+  let r: number | null = null;
+  let g: number | null = null;
+  let b: number | null = null;
+  if (s.startsWith("#")) {
+    const h = s.slice(1);
+    if (h.length === 3 || h.length === 4) {
+      r = parseInt(h[0]! + h[0]!, 16);
+      g = parseInt(h[1]! + h[1]!, 16);
+      b = parseInt(h[2]! + h[2]!, 16);
+    } else if (h.length >= 6) {
+      r = parseInt(h.slice(0, 2), 16);
+      g = parseInt(h.slice(2, 4), 16);
+      b = parseInt(h.slice(4, 6), 16);
+    }
+  } else {
+    const m = s.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+    if (m) {
+      r = Number(m[1]);
+      g = Number(m[2]);
+      b = Number(m[3]);
+    }
+  }
+  if (r === null || g === null || b === null || Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return null;
+  }
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function isStudioDeckHidden(el: WebElement): boolean {
+  if (el.isConnected === false) return true;
+  if (el.getAttribute("hidden") !== null || el.getAttribute("aria-hidden") === "true") return true;
+  const raw = el.getAttribute("style");
+  if (
+    raw &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(raw) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(raw) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(raw))
+  ) {
+    return true;
+  }
+  const cs = getComputedStyle(el);
+  return Boolean(cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0"));
+}
+
+function resolveStudioCenterCoords(doc: WebDocument): { left: string; top: string } {
+  const g = globalThis as unknown as { innerWidth?: number; innerHeight?: number };
+  const vw = typeof g.innerWidth === "number" && g.innerWidth > 0 ? g.innerWidth : 0;
+  const vh = typeof g.innerHeight === "number" && g.innerHeight > 0 ? g.innerHeight : 0;
+  const decks = Array.from(doc.querySelectorAll('[data-testid^="workspace-deck-entry-"]'));
+  for (let i = 0; i < decks.length; i += 1) {
+    const deck = decks[i];
+    if (isStudioDeckHidden(deck)) continue;
+    const rect = deck.getBoundingClientRect();
+    if (rect.width < 240 || rect.height < 200) continue;
+    if (vw > 0 && (rect.right <= 0 || rect.left >= vw)) continue;
+    if (vh > 0 && (rect.bottom <= 0 || rect.top >= vh)) continue;
+
+    let leftEdge = rect.left;
+    let rightEdge = rect.right;
+    const explorer = deck.querySelector('[data-testid="workspace-explorer-sidebar"]');
+    if (explorer && !isStudioDeckHidden(explorer)) {
+      const exRect = explorer.getBoundingClientRect();
+      if (
+        exRect.width >= 160 &&
+        exRect.left >= leftEdge + 260 &&
+        Math.abs(exRect.right - rightEdge) <= 24
+      ) {
+        rightEdge = exRect.left;
+      }
+    }
+    if (vw > 0) {
+      leftEdge = Math.max(0, leftEdge);
+      rightEdge = Math.min(vw, rightEdge);
+    }
+    const topEdge = vh > 0 ? Math.max(0, rect.top) : rect.top;
+    const bottomEdge = vh > 0 ? Math.min(vh, rect.bottom) : rect.bottom;
+    if (rightEdge - leftEdge < 200 || bottomEdge - topEdge < 160) continue;
+    let cx = Math.round((leftEdge + rightEdge) / 2);
+    let cy = Math.round((topEdge + bottomEdge) / 2);
+    if (vw > 0) cx = Math.max(32, Math.min(vw - 32, cx));
+    if (vh > 0) cy = Math.max(88, Math.min(vh - 48, cy));
+    return { left: `${cx}px`, top: `${cy}px` };
+  }
+  return { left: "50%", top: "50%" };
+}
+
+export function showStudioCenterWebToast(
+  message: string,
+  options?: StudioCenterToastOptions,
+): boolean {
+  if (!isWebReady() || !document?.body) return false;
+  const doc = document;
+  const body = doc.body;
+  if (!body) return false;
+
+  const rawVariant = options?.variant ?? "info";
+  const variant: "info" | "success" | "warning" | "error" =
+    rawVariant === "default" ? "info" : rawVariant;
+  const theme = options?.theme ?? null;
+  const durationMs =
+    options?.durationMs ?? (variant === "error" ? 3200 : message.length > 28 ? 2600 : 2100);
+
+  if (!doc.getElementById(STUDIO_TOAST_STYLE_ID)) {
+    const host = doc.head ?? body;
+    const styleEl = doc.createElement("style");
+    styleEl.id = STUDIO_TOAST_STYLE_ID;
+    styleEl.setAttribute("data-ts-ignore", "1");
+    styleEl.setAttribute("data-pfd-ignore", "1");
+    styleEl.setAttribute("data-pcn-ignore", "1");
+    styleEl.textContent = STUDIO_TOAST_CSS;
+    host.appendChild(styleEl);
+  }
+
+  clearStudioToastTimers();
+
+  const others = doc.querySelectorAll(`[${STUDIO_CENTER_TOAST_ATTR}="1"]`);
+  for (let i = 0; i < others.length; i += 1) {
+    const other = others[i];
+    if (other && other.id !== STUDIO_TOAST_ID) {
+      other.remove();
+    }
+  }
+
+  let el = doc.getElementById(STUDIO_TOAST_ID);
+  const wasCreated = !el;
+  if (!el) {
+    el = doc.createElement("div");
+    el.id = STUDIO_TOAST_ID;
+    el.setAttribute(STUDIO_CENTER_TOAST_ATTR, "1");
+    el.setAttribute("data-ts-ignore", "1");
+    el.setAttribute("data-pfd-ignore", "1");
+    el.setAttribute("data-pcn-ignore", "1");
+    el.setAttribute("data-visible", "0");
+    const iconSpan = doc.createElement("span");
+    iconSpan.setAttribute("class", "pts-toast-icon");
+    iconSpan.setAttribute("aria-hidden", "true");
+    const textSpan = doc.createElement("span");
+    textSpan.setAttribute("class", "pts-toast-text");
+    el.appendChild(iconSpan);
+    el.appendChild(textSpan);
+    body.appendChild(el);
+  }
+
+  el.setAttribute("role", variant === "error" ? "alert" : "status");
+  el.setAttribute("aria-live", variant === "error" ? "assertive" : "polite");
+  el.setAttribute("data-variant", variant);
+
+  const iconEl = el.querySelector(".pts-toast-icon");
+  const textEl = el.querySelector(".pts-toast-text");
+  if (iconEl) iconEl.innerHTML = STUDIO_TOAST_ICON_SVGS[variant];
+  if (textEl) textEl.textContent = message;
+
+  const s0Lum = parseStudioColorLum(theme?.colors.surface0);
+  const rootCls = doc.documentElement?.getAttribute("class") ?? "";
+  const isDark =
+    s0Lum !== null
+      ? s0Lum < 0.48
+      : /\b(?:dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkPureBlack|darkNikus|pluginDark)\b/i.test(
+          rootCls,
+        );
+  const bg = theme
+    ? isDark
+      ? theme.colors.surface1
+      : theme.colors.surface0
+    : isDark
+      ? "var(--ts-control, var(--colors-surface2, #222328))"
+      : "var(--ts-raised, var(--colors-surface0, #ffffff))";
+  const fg = theme?.colors.foreground || "var(--ts-fg, var(--colors-foreground, #111827))";
+  const border = theme
+    ? isDark
+      ? "rgba(255, 255, 255, 0.13)"
+      : theme.colors.border || "rgba(15, 23, 42, 0.1)"
+    : "var(--colors-border, rgba(128, 128, 128, 0.28))";
+  const shadow = isDark
+    ? "0 16px 40px -8px rgba(0, 0, 0, 0.56), 0 4px 12px -2px rgba(0, 0, 0, 0.34)"
+    : "0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)";
+  const accent =
+    variant === "success"
+      ? theme?.colors.statusSuccess || "var(--colors-status-success, #16a34a)"
+      : variant === "warning"
+        ? theme?.colors.statusWarning || "var(--colors-status-warning, #f59e0b)"
+        : variant === "error"
+          ? theme?.colors.statusDanger || "var(--colors-status-danger, #ef4444)"
+          : theme?.colors.accent || "var(--colors-accent, #3b82f6)";
+
+  el.style.setProperty("--pts-toast-bg", bg);
+  el.style.setProperty("--pts-toast-fg", fg);
+  el.style.setProperty("--pts-toast-border", border);
+  el.style.setProperty("--pts-toast-shadow", shadow);
+  el.style.setProperty("--pts-toast-accent", accent);
+
+  const coords = resolveStudioCenterCoords(doc);
+  el.style.setProperty("left", coords.left);
+  el.style.setProperty("top", coords.top);
+
+  const reveal = () => {
+    doc.getElementById(STUDIO_TOAST_ID)?.setAttribute("data-visible", "1");
+  };
+
+  if (wasCreated || el.getAttribute("data-visible") !== "1") {
+    if (typeof requestAnimationFrame === "function") {
+      studioToastRaf1 = requestAnimationFrame(() => {
+        studioToastRaf1 = null;
+        if (typeof requestAnimationFrame === "function") {
+          studioToastRaf2 = requestAnimationFrame(() => {
+            studioToastRaf2 = null;
+            reveal();
+          });
+        } else {
+          reveal();
+        }
+      });
+    } else {
+      reveal();
+    }
+  }
+
+  studioToastHideTimer = setTimeout(() => {
+    studioToastHideTimer = null;
+    const current = doc.getElementById(STUDIO_TOAST_ID);
+    if (!current) return;
+    current.setAttribute("data-visible", "0");
+    studioToastRemoveTimer = setTimeout(() => {
+      studioToastRemoveTimer = null;
+      const stale = doc.getElementById(STUDIO_TOAST_ID);
+      if (stale && stale.getAttribute("data-visible") === "0") {
+        stale.remove();
+      }
+    }, 200);
+  }, durationMs);
+  return true;
+}
+
+export function disposeStudioCenterWebToast(): void {
+  clearStudioToastTimers();
+  if (isWebReady() && document) {
+    document.getElementById(STUDIO_TOAST_ID)?.remove();
+    document.getElementById(STUDIO_TOAST_STYLE_ID)?.remove();
+  }
+}
+
 export function disposeWebResources(): void {
+  disposeStudioCenterWebToast();
   closeNativeColorPicker();
   removeStudioCss();
+  if (isWebReady() && document) {
+    document.getElementById(STUDIO_MOTION_STYLE_ID)?.remove();
+  }
 }

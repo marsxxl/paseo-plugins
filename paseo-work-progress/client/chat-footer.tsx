@@ -1,25 +1,60 @@
-import type { PluginChatFooterItemProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
-import { type ComponentType, useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useAgent, type PluginChatFooterItemProps } from "@getpaseo/plugin/client";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import {
+  type ComponentType,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Pressable, Text, View } from "react-native";
 import { getCopy } from "./i18n";
 import { computeStepStats } from "./progress-parser";
 import type { WorkProgressStore } from "./progress-store";
+import { useHydrateWorkProgressSettings } from "./settings-screen";
 import { SpinnerRing } from "./spinner";
 import { getProgressPalette } from "./theme-utils";
+import { isWebDocumentHidden, subscribeWebVisibilityChange } from "./web";
 
 const NOOP_UNSUBSCRIBE = () => {};
+/**
+ * Short sustained-running delay before revealing the chat footer card so rapid
+ * step handoffs or agent switches never flash a transient banner.
+ */
+const FOOTER_SHOW_DELAY_MS = 200;
+
+function selectAgentNeedsInput(agent: {
+  attentionReason?: string | null;
+  pendingPermissionCount?: number;
+}): boolean {
+  return (
+    agent.attentionReason === "permission" ||
+    (typeof agent.pendingPermissionCount === "number" && agent.pendingPermissionCount > 0)
+  );
+}
 
 /**
  * Lightweight Paseo v0.21+ `addChatFooterItem` live progress card at the bottom of
  * scrolling interactive chats (opt-in via Settings > showChatFooter).
- * Returns `null` immediately when disabled, idle, or when no steps exist.
+ * Returns `null` immediately when disabled, idle, waiting for user input, or when no steps exist.
  */
 export function createWorkProgressChatFooter(
   store: WorkProgressStore,
 ): ComponentType<PluginChatFooterItemProps> {
   return function WorkProgressChatFooter({ agentId, theme }: PluginChatFooterItemProps) {
+    useHydrateWorkProgressSettings(store);
+
     const [expanded, setExpanded] = useState(false);
+    const [docHidden, setDocHidden] = useState(() => isWebDocumentHidden());
+    const [delaySatisfied, setDelaySatisfied] = useState(false);
+
+    useEffect(() => subscribeWebVisibilityChange(setDocHidden), []);
+
+    useEffect(() => {
+      setExpanded(false);
+      setDelaySatisfied(false);
+    }, [agentId]);
 
     const subscribeSettings = useCallback(
       (onChange: () => void) => store.subscribeSettings(onChange),
@@ -27,17 +62,18 @@ export function createWorkProgressChatFooter(
     );
     const getSettings = useCallback(() => store.getSettings(), []);
     const settings = useSyncExternalStore(subscribeSettings, getSettings);
+    const needsInput = Boolean(useAgent(agentId, selectAgentNeedsInput));
+
+    const active = settings.showChatFooter && !docHidden && !needsInput && Boolean(agentId);
 
     const subscribeAgent = useCallback(
       (onChange: () => void) =>
-        settings.showChatFooter && agentId
-          ? store.subscribeAgent(agentId, onChange)
-          : NOOP_UNSUBSCRIBE,
-      [settings.showChatFooter, agentId],
+        active && agentId ? store.subscribeAgent(agentId, onChange) : NOOP_UNSUBSCRIBE,
+      [active, agentId],
     );
     const getSnapshot = useCallback(
-      () => (settings.showChatFooter && agentId ? store.getAgentSnapshot(agentId) : null),
-      [settings.showChatFooter, agentId],
+      () => (active && agentId ? store.getAgentSnapshot(agentId) : null),
+      [active, agentId],
     );
     const snapshot = useSyncExternalStore(subscribeAgent, getSnapshot);
 
@@ -45,14 +81,26 @@ export function createWorkProgressChatFooter(
     const copy = useMemo(() => getCopy(locale), [locale, settings.language]);
     const palette = useMemo(() => getProgressPalette(theme), [theme]);
 
-    if (!settings.showChatFooter || !snapshot || !snapshot.isRunning) {
+    const shouldShow = active && Boolean(snapshot?.isRunning) && (snapshot?.steps.length ?? 0) > 0;
+
+    useEffect(() => {
+      if (!shouldShow) {
+        setDelaySatisfied(false);
+        return;
+      }
+      const timer = setTimeout(() => {
+        setDelaySatisfied(true);
+      }, FOOTER_SHOW_DELAY_MS);
+      return () => {
+        clearTimeout(timer);
+      };
+    }, [shouldShow, agentId]);
+
+    if (!shouldShow || !delaySatisfied || !snapshot) {
       return null;
     }
 
     const steps = snapshot.steps;
-    if (steps.length === 0) {
-      return null;
-    }
 
     const stats = computeStepStats(steps);
     const activeStep =
@@ -130,13 +178,16 @@ export function createWorkProgressChatFooter(
         </View>
 
         {expanded ? (
-          <View
+          <ScrollView
             style={{
+              maxHeight: 200,
+              borderTopWidth: 1,
+              borderTopColor: theme.colors.border,
+            }}
+            contentContainerStyle={{
               paddingHorizontal: 11,
               paddingVertical: 8,
               gap: 5,
-              borderTopWidth: 1,
-              borderTopColor: theme.colors.border,
             }}
           >
             {steps.map((step, idx) => {
@@ -171,6 +222,7 @@ export function createWorkProgressChatFooter(
                     numberOfLines={1}
                     style={{
                       flex: 1,
+                      minWidth: 0,
                       fontSize: 12,
                       color: isDone
                         ? theme.colors.foregroundMuted
@@ -183,7 +235,7 @@ export function createWorkProgressChatFooter(
                 </View>
               );
             })}
-          </View>
+          </ScrollView>
         ) : null}
       </View>
     );

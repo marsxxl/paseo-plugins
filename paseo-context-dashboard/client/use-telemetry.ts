@@ -413,7 +413,10 @@ const controllerWatchedAgents = new Set<string>();
 const inFlightAgentTelemetry = new Map<string, Promise<SessionTelemetry>>();
 const lastOnDemandFetchAt = new Map<string, number>();
 const lastUnwatchedSnapshotSig = new Map<string, string>();
+const lastTotalsFetchAgentUpdatedAt = new Map<string, string>();
+let lastTotalsFetchAt = 0;
 const ON_DEMAND_FETCH_COOLDOWN_MS = 15_000;
+const TOTALS_SUMMARY_COOLDOWN_MS = 5_000;
 
 function setClientBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
   if (map.has(key)) {
@@ -466,6 +469,7 @@ export function clearAgentTelemetry(agentId: string): void {
   telemetryStore.delete(agentId);
   lastOnDemandFetchAt.delete(agentId);
   lastUnwatchedSnapshotSig.delete(agentId);
+  lastTotalsFetchAgentUpdatedAt.delete(agentId);
   inspectorClientCache.delete(agentId);
 }
 
@@ -487,6 +491,8 @@ export function resetClientTelemetryState(): void {
   inFlightAgentTelemetry.clear();
   lastOnDemandFetchAt.clear();
   lastUnwatchedSnapshotSig.clear();
+  lastTotalsFetchAgentUpdatedAt.clear();
+  lastTotalsFetchAt = 0;
   globalInsightsCache.clear();
   inspectorClientCache.clear();
   clearIconSvgCaches();
@@ -516,13 +522,6 @@ function subscribeCachedAgentTelemetry(
 
 export interface UseAgentTelemetryOptions {
   /**
-   * Explicit user intent to sync provider quota from Paseo's host usage cache on mount/open
-   * (e.g., manually opening Quota popover or Session panel). Never enabled on background timers;
-   * `paseo.providers.listUsage()` never sends `forceRefresh`, so manual sources like Antigravity
-   * remain strictly read-only cache mirrors.
-   */
-  allowInitialQuotaFetch?: boolean;
-  /**
    * Load today/month aggregated token & cost totals on mount (used by Token/Unified popovers).
    * Kept false on passive pills so server `global-analytics.js` stays unloaded until opened.
    */
@@ -530,7 +529,6 @@ export interface UseAgentTelemetryOptions {
 }
 
 export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOptions) {
-  const allowInitialQuotaFetch = options?.allowInitialQuotaFetch === true;
   const includeTotalsSummary = options?.includeTotalsSummary === true;
   const [data, setData] = useState<SessionTelemetry | null>(() => getCachedAgentTelemetry(agentId));
   const [loading, setLoading] = useState<boolean>(() => getCachedAgentTelemetry(agentId) === null);
@@ -586,22 +584,9 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
 
     const fetchCoalesced = (
       force = false,
-      allowQuotaFetch = false,
       wantTotals = includeTotalsSummary,
     ): Promise<SessionTelemetry> => {
-      const curCached = getCachedAgentTelemetry(agentId);
-      const liveAgent = paseo.agents.ref(agentId).current() as unknown as RawClientAgentSnapshot | null;
-      const effectiveProvider =
-        typeof liveAgent?.provider === "string" && liveAgent.provider
-          ? liveAgent.provider
-          : curCached?.provider;
-      // Only sync host usage cache on explicit foreground intent for known providers
-      // (paseo.providers.listUsage() never triggers forceRefresh on manual sources like Antigravity).
-      const safeAllowQuota =
-        allowQuotaFetch === true &&
-        Boolean(effectiveProvider) &&
-        effectiveProvider !== "unknown";
-      if (!force && !safeAllowQuota && !wantTotals) {
+      if (!force && !wantTotals) {
         const existing = inFlightAgentTelemetry.get(agentId);
         if (existing) return existing;
       }
@@ -610,12 +595,21 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
           getTelemetry({
             agentId,
             ...(force ? { forceRefresh: true } : {}),
-            allowQuotaFetch: safeAllowQuota,
             ...(wantTotals ? { includeTotalsSummary: true } : {}),
           }),
         )
         .then((res) => {
-          setClientBoundedCache(lastOnDemandFetchAt, agentId, Date.now(), MAX_CLIENT_CACHE);
+          const now = Date.now();
+          setClientBoundedCache(lastOnDemandFetchAt, agentId, now, MAX_CLIENT_CACHE);
+          if (wantTotals) {
+            lastTotalsFetchAt = now;
+            setClientBoundedCache(
+              lastTotalsFetchAgentUpdatedAt,
+              agentId,
+              res.updatedAt,
+              MAX_CLIENT_CACHE,
+            );
+          }
           publishAgentTelemetry(agentId, res);
           return res;
         })
@@ -643,8 +637,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
           stopRunningPoll();
           return;
         }
-        // Background timer NEVER requests provider quota fetch
-        void fetchCoalesced(false, false)
+        void fetchCoalesced(false)
           .then((res) => {
             latestStatus = res.status;
             if (!cancelled) {
@@ -679,30 +672,27 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         (initialLiveBuilt !== null &&
           lastUnwatchedSnapshotSig.get(agentId) !== undefined &&
           lastUnwatchedSnapshotSig.get(agentId) !== initialLiveBuilt.sig));
-    const isStale = !cached || !Number.isFinite(cachedUpdatedAtMs) || Date.now() - cachedUpdatedAtMs > 20_000;
+    const nowMs = Date.now();
+    const isStale = !cached || !Number.isFinite(cachedUpdatedAtMs) || nowMs - cachedUpdatedAtMs > 20_000;
     const lastMountFetch = lastOnDemandFetchAt.get(agentId) ?? 0;
     const isControllerWatched = controllerWatchedAgents.has(agentId);
-    const initialProvider =
-      typeof initialLiveAgent?.provider === "string" && initialLiveAgent.provider
-        ? initialLiveAgent.provider
-        : cached?.provider;
-    const wantExplicitQuotaFetch =
-      allowInitialQuotaFetch &&
-      Boolean(initialProvider) &&
-      initialProvider !== "unknown";
+    const totalsCooldownExpired = nowMs - lastTotalsFetchAt >= TOTALS_SUMMARY_COOLDOWN_MS;
+    const totalsAgentChanged =
+      cached !== null && lastTotalsFetchAgentUpdatedAt.get(agentId) !== cached.updatedAt;
     const wantInitialTotalsFetch =
       includeTotalsSummary &&
       (cached === null ||
-        (cached.tokens.todayTotalTokens === 0 && cached.tokens.monthTotalTokens === 0));
+        (cached.tokens.todayTotalTokens === 0 && cached.tokens.monthTotalTokens === 0) ||
+        totalsCooldownExpired ||
+        totalsAgentChanged);
     const canOnDemandFetch =
       cached === null ||
-      wantExplicitQuotaFetch ||
       wantInitialTotalsFetch ||
       unwatchedIdentityOrSnapshotDrifted ||
-      (!isControllerWatched && isStale && Date.now() - lastMountFetch >= ON_DEMAND_FETCH_COOLDOWN_MS);
+      (!isControllerWatched && isStale && nowMs - lastMountFetch >= ON_DEMAND_FETCH_COOLDOWN_MS);
 
     if (canOnDemandFetch) {
-      fetchCoalesced(false, wantExplicitQuotaFetch, includeTotalsSummary)
+      fetchCoalesced(false, includeTotalsSummary)
         .then((res) => {
           latestStatus = res.status;
           initialResolved = true;
@@ -724,7 +714,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
 
     // Event-driven wakeup for unwatched idle agents (e.g. composer pills disabled or older idle agent):
     // listen to Paseo agent updates so when the agent later starts running or finishes a turn,
-    // this view refreshes automatically with `allowQuotaFetch: false`.
+    // this view refreshes local session telemetry automatically.
     let lastObservedUsageSig = "";
     let lastObservedSnapshotSig: string | null = initialLiveBuilt?.sig ?? null;
     let lastObservedProvider: string | null =
@@ -749,7 +739,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       agentUpdateDebounceTimer = setTimeout(() => {
         agentUpdateDebounceTimer = null;
         if (cancelled || controllerWatchedAgents.has(agentId)) return;
-        void fetchCoalesced(false, false)
+        void fetchCoalesced(false)
           .then((res) => {
             latestStatus = res.status;
             initialResolved = true;
@@ -856,11 +846,10 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         agentUpdateDebounceTimer = null;
       }
     };
-  }, [agentId, allowInitialQuotaFetch, includeTotalsSummary, getTelemetry, syncSnapshotRpc, paseo]);
+  }, [agentId, includeTotalsSummary, getTelemetry, syncSnapshotRpc, paseo]);
 
-  const refresh = useCallback(async (options?: { forceHostUsageRefresh?: boolean }) => {
+  const refresh = useCallback(async () => {
     const targetId = agentId;
-    const cached = getCachedAgentTelemetry(targetId);
     const liveAgent = paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null;
     if (!controllerWatchedAgents.has(targetId) && liveAgent && liveAgent.id === targetId && !liveAgent.archivedAt) {
       const built = buildClientAgentSnapshotPayload(liveAgent);
@@ -875,22 +864,10 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         }
       }
     }
-    const effectiveProvider =
-      typeof liveAgent?.provider === "string" && liveAgent.provider
-        ? liveAgent.provider
-        : cached?.provider;
-    const forceHostUsage = options?.forceHostUsageRefresh === true;
-    // Standard Refresh stays read-only on Paseo host usage cache; only explicit Quota Refresh
-    // (`forceHostUsageRefresh: true`) bridges to Paseo Daemon's native force-refresh.
-    const allowQuota = Boolean(effectiveProvider) && effectiveProvider !== "unknown";
-    const refreshed = await refreshRpc({
-      agentId: targetId,
-      allowQuotaFetch: allowQuota,
-      ...(forceHostUsage ? { forceHostUsageRefresh: true } : {}),
-    });
+    const refreshed = await refreshRpc({ agentId: targetId });
     const next =
       refreshed.telemetry ??
-      (await getTelemetry({ agentId: targetId, forceRefresh: true, allowQuotaFetch: allowQuota }));
+      (await getTelemetry({ agentId: targetId, forceRefresh: true }));
     setClientBoundedCache(lastOnDemandFetchAt, targetId, Date.now(), MAX_CLIENT_CACHE);
     publishAgentTelemetry(targetId, next);
     if (mountedRef.current && activeAgentIdRef.current === targetId) {
@@ -899,33 +876,11 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     }
   }, [agentId, getTelemetry, paseo, refreshRpc, syncSnapshotRpc]);
 
-  const refreshQuota = useCallback(async () => {
-    const targetId = agentId;
-    const cached = getCachedAgentTelemetry(targetId);
-    const liveAgent = paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null;
-    const liveProvider = typeof liveAgent?.provider === "string" ? liveAgent.provider : "";
-    const cachedProvider = cached?.provider ?? "";
-    const effectiveProvider = liveProvider || cachedProvider;
-    if (!effectiveProvider || effectiveProvider === "unknown") return;
-    const next = await getTelemetry({
-      agentId: targetId,
-      forceRefresh: false,
-      allowQuotaFetch: true,
-    });
-    setClientBoundedCache(lastOnDemandFetchAt, targetId, Date.now(), MAX_CLIENT_CACHE);
-    publishAgentTelemetry(targetId, next);
-    if (mountedRef.current && activeAgentIdRef.current === targetId) {
-      setData(next);
-      setLoading(false);
-    }
-  }, [agentId, getTelemetry, paseo]);
-
   const refreshTotals = useCallback(async () => {
     const targetId = agentId;
     const next = await getTelemetry({
       agentId: targetId,
       forceRefresh: false,
-      allowQuotaFetch: false,
       includeTotalsSummary: true,
     });
     setClientBoundedCache(lastOnDemandFetchAt, targetId, Date.now(), MAX_CLIENT_CACHE);
@@ -936,7 +891,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     }
   }, [agentId, getTelemetry]);
 
-  return { data, loading, refresh, refreshQuota, refreshTotals };
+  return { data, loading, refresh, refreshTotals };
 }
 
 // ---------------------------------------------------------------------------

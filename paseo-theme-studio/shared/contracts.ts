@@ -910,8 +910,6 @@ export function buildStudioPolishCssSlices(
 [data-testid="sidebar-empty-import-session"] [dir],
 [data-testid="sidebar-filter-empty-state"] [dir],
 [data-testid="sidebar-project-empty-state"] [dir],
-[data-cindy-sidebar="1"] [data-cindy-ink="primary"],
-[data-cindy-sidebar="1"] [data-cindy-ink="muted"],
 [data-ts-win="header"] [dir],
 [data-testid="settings-detail-pane"] [data-ts-set="card"] [dir],
 [data-testid="settings-detail-pane"]:not([data-ts-has-preserve]) [dir],
@@ -920,7 +918,7 @@ export function buildStudioPolishCssSlices(
 [data-ts-part="composer-pill"] [dir],
 [role="tooltip"] [dir],
 [data-ts-surface] [dir],
-[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not(:has([data-cindy-model-popover="1"], [data-ts-ignore], [data-pfd-ignore], [data-ptb-root])) [dir],
+[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not([data-cindy-popover-shell]):not([data-ts-plugin-surface]) [dir],
 #pfd-context-menu,
 #pfd-selection-toolbar,
 #pfd-translate-popover,
@@ -964,7 +962,7 @@ export function buildStudioPolishCssSlices(
 [data-ts-win="header"] [dir],
 [role="tooltip"] [dir],
 [data-ts-surface] [dir],
-[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not(:has([data-cindy-model-popover="1"], [data-ts-ignore], [data-pfd-ignore], [data-ptb-root])) [dir] {
+[data-menu-surface="true"]:not([data-testid^="plugin-composer-pill-"]):not([data-ts-part="plugin-popover"]):not([data-cindy-popover-shell]):not([data-ts-plugin-surface]) [dir] {
   opacity: 1 !important;
 }
 [data-testid^="sidebar-project-row-"] [dir],
@@ -1071,8 +1069,9 @@ ${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] :is(th, td) code:not(pre code):not([d
 }
 ${balancedColRules}`;
 
-  let markdown = tableWrapGuard;
+  let markdown = "";
   if (polish.markdownVariant !== "paseo") {
+    markdown = tableWrapGuard;
     const isCalm = polish.markdownVariant === "calm";
     const isCompact = polish.markdownVariant === "compact";
     const isTerminal = polish.markdownVariant === "terminal";

@@ -4,9 +4,9 @@ import {
   useWorkspace,
   type PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
-import { copyText, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Text, View } from "react-native";
+import { copyText, Icon, ScrollView, useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Platform, Text, View, type ViewProps } from "react-native";
 import type { StepStatus } from "../shared/contracts";
 import {
   formatClockDuration,
@@ -33,6 +33,7 @@ import {
   type WorkProgressStore,
 } from "./progress-store";
 import { SpinnerRing } from "./spinner";
+import { showCenterWebToast } from "./web";
 import {
   ACCENT,
   getOpticalCardStyle,
@@ -46,7 +47,12 @@ import {
   webStyle,
   withAlpha,
 } from "./theme-utils";
-import { isWebDocumentHidden, subscribeWebVisibilityChange } from "./web";
+import {
+  copyWorkProgressText,
+  ensureWorkProgressMotionStyles,
+  isWebDocumentHidden,
+  subscribeWebVisibilityChange,
+} from "./web";
 
 export interface ProgressPopoverDeps {
   store: WorkProgressStore;
@@ -362,7 +368,32 @@ export function createProgressPopover({
 }: ProgressPopoverDeps) {
   return function ProgressPopover(props: PluginComposerPillPopoverProps) {
     const { theme, host, layout, close, agentId, workspaceId } = props;
-    const toast = useToast();
+    const nativeToast = useToast();
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+    const toast = useMemo<ToastApi>(
+      () => ({
+        show(message, options) {
+          if (
+            showCenterWebToast(message, {
+              variant: options?.variant ?? "info",
+              durationMs: options?.durationMs,
+              theme: themeRef.current,
+            })
+          ) {
+            return;
+          }
+          nativeToast.show(message, options);
+        },
+        error(message) {
+          if (showCenterWebToast(message, { variant: "error", theme: themeRef.current })) {
+            return;
+          }
+          nativeToast.error(message);
+        },
+      }),
+      [nativeToast],
+    );
 
     useEffect(() => {
       if (host?.id) {
@@ -606,16 +637,88 @@ export function createProgressPopover({
       return activeRow?.startedAtMs ?? null;
     }, [snapshot, isRunning, rows]);
 
+    const prevStatusesRef = useRef<Map<string, StepStatus> | null>(null);
+    const [freshDoneIds, setFreshDoneIds] = useState<ReadonlySet<string>>(() => new Set());
+    const freshDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [copiedJustNow, setCopiedJustNow] = useState(false);
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+      if (Platform.OS === "web") ensureWorkProgressMotionStyles();
+    }, []);
+
+    useEffect(() => {
+      prevStatusesRef.current = null;
+      setFreshDoneIds(new Set());
+      if (freshDoneTimerRef.current !== null) {
+        clearTimeout(freshDoneTimerRef.current);
+        freshDoneTimerRef.current = null;
+      }
+    }, [agentId]);
+
+    useEffect(() => {
+      const nextMap = new Map<string, StepStatus>();
+      const newlyCompleted: string[] = [];
+      for (const r of rows) {
+        nextMap.set(r.id, r.status);
+        const prev = prevStatusesRef.current?.get(r.id);
+        if (prev && prev !== "done" && r.status === "done") {
+          newlyCompleted.push(r.id);
+        }
+      }
+      prevStatusesRef.current = nextMap;
+      if (newlyCompleted.length > 0) {
+        setFreshDoneIds((prev) => {
+          const merged = new Set(prev);
+          for (const id of newlyCompleted) merged.add(id);
+          return merged;
+        });
+        if (freshDoneTimerRef.current !== null) {
+          clearTimeout(freshDoneTimerRef.current);
+        }
+        freshDoneTimerRef.current = setTimeout(() => {
+          freshDoneTimerRef.current = null;
+          setFreshDoneIds(new Set());
+        }, 680);
+      }
+    }, [rows]);
+
+    useEffect(() => {
+      return () => {
+        if (freshDoneTimerRef.current !== null) {
+          clearTimeout(freshDoneTimerRef.current);
+          freshDoneTimerRef.current = null;
+        }
+        if (copyTimerRef.current !== null) {
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = null;
+        }
+      };
+    }, []);
+
     const handleCopy = async () => {
       if (rows.length === 0) return;
+      const md = formatStepsAsMarkdown(
+        rows.map((r) => ({ id: r.id, title: r.title, status: r.status })),
+      );
+      let ok = false;
       try {
-        await copyText(
-          formatStepsAsMarkdown(
-            rows.map((r) => ({ id: r.id, title: r.title, status: r.status })),
-          ),
-        );
-        toast.show(copy.copiedToast, { variant: "success", durationMs: 1800 });
+        await copyText(md);
+        ok = true;
       } catch {
+        ok = await copyWorkProgressText(md);
+      }
+      if (ok) {
+        setCopiedJustNow(true);
+        if (copyTimerRef.current !== null) {
+          clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedJustNow(false);
+        }, 1450);
+        toast.show(copy.copiedToast, { variant: "success", durationMs: 1800 });
+      } else {
         toast.error(copy.copyFailedToast);
       }
     };
@@ -906,6 +1009,7 @@ export function createProgressPopover({
               rows.map((row, index) => {
                 const isCurrent = row.status === "in_progress";
                 const isDone = row.status === "done";
+                const isFreshDone = isDone && freshDoneIds.has(row.id);
                 const isFailed = row.status === "failed";
                 const isSkipped = row.status === "skipped";
                 const indexStr = String(index + 1).padStart(2, "0");
@@ -970,6 +1074,9 @@ export function createProgressPopover({
                         >
                           {isDone ? (
                             <View
+                              {...(Platform.OS === "web" && isFreshDone
+                                ? ({ dataSet: { pwpStepDone: "1" } } as Partial<ViewProps>)
+                                : {})}
                               style={{
                                 width: 14,
                                 height: 14,
@@ -1054,23 +1161,42 @@ export function createProgressPopover({
                             >
                               {indexStr}
                             </Text>
-                            <Text
-                              style={{
-                                flex: 1,
-                                fontSize: 12,
-                                lineHeight: 17,
-                                fontWeight: isCurrent || isFailed ? "600" : "400",
-                                color:
-                                  isCurrent || isFailed
-                                    ? theme.colors.foreground
-                                    : isDone
-                                      ? withAlpha(theme.colors.foreground, 0.84)
-                                      : theme.colors.foregroundMuted,
-                                textDecorationLine: isSkipped ? "line-through" : "none",
-                              }}
-                            >
-                              {row.title}
-                            </Text>
+                            <View style={{ flex: 1, position: "relative" }}>
+                              <Text
+                                style={[
+                                  {
+                                    fontSize: 12,
+                                    lineHeight: 17,
+                                    fontWeight: isCurrent || isFailed ? "600" : "400",
+                                    color:
+                                      isCurrent || isFailed
+                                        ? theme.colors.foreground
+                                        : isDone
+                                          ? withAlpha(theme.colors.foreground, 0.84)
+                                          : theme.colors.foregroundMuted,
+                                    textDecorationLine: isSkipped ? "line-through" : "none",
+                                  },
+                                  webStyle({ transition: "color 220ms ease, opacity 220ms ease" }),
+                                ]}
+                              >
+                                {row.title}
+                              </Text>
+                              {Platform.OS === "web" && isFreshDone ? (
+                                <View
+                                  pointerEvents="none"
+                                  {...({ dataSet: { pwpStepSweep: "1" } } as Partial<ViewProps>)}
+                                  style={{
+                                    position: "absolute",
+                                    left: 0,
+                                    right: 0,
+                                    top: 8.5,
+                                    height: 1.25,
+                                    borderRadius: 1,
+                                    backgroundColor: palette.success,
+                                  }}
+                                />
+                              ) : null}
+                            </View>
                           </View>
 
                           {row.subtitle ? (
@@ -1187,18 +1313,51 @@ export function createProgressPopover({
                 accessibilityLabel={copy.copyMarkdown}
                 onPress={() => void handleCopy()}
                 style={{
+                  position: "relative",
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 3.5,
                   paddingHorizontal: 8.5,
                   paddingVertical: 4,
                   borderRadius: 6.5,
-                  backgroundColor: palette.accentSoft,
+                  backgroundColor: copiedJustNow ? palette.successSoft : palette.accentSoft,
                 }}
               >
-                <Icon name="Copy" size={11} color={palette.accent} />
-                <Text style={{ fontSize: 11, fontWeight: "600", color: palette.accent }}>
-                  {copy.copyMarkdown}
+                {Platform.OS === "web" && copiedJustNow ? (
+                  <View
+                    pointerEvents="none"
+                    {...({ dataSet: { pwpCopyRing: "1" } } as Partial<ViewProps>)}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      right: 0,
+                      bottom: 0,
+                      left: 0,
+                      borderRadius: 6.5,
+                      borderWidth: 1.5,
+                      borderColor: palette.success,
+                    }}
+                  />
+                ) : null}
+                <View
+                  {...(Platform.OS === "web" && copiedJustNow
+                    ? ({ dataSet: { pwpCopyCheck: "1" } } as Partial<ViewProps>)
+                    : {})}
+                >
+                  <Icon
+                    name={copiedJustNow ? "Check" : "Copy"}
+                    size={11}
+                    color={copiedJustNow ? palette.success : palette.accent}
+                  />
+                </View>
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: "600",
+                    color: copiedJustNow ? palette.success : palette.accent,
+                  }}
+                >
+                  {copiedJustNow ? copy.copiedToast : copy.copyMarkdown}
                 </Text>
               </TactileButton>
             ) : null}

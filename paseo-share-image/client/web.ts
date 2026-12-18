@@ -1,3 +1,4 @@
+import type { PluginTheme } from "@getpaseo/plugin";
 import { Platform } from "react-native";
 import type { TurnTargetHint } from "./turn-matcher";
 
@@ -99,6 +100,7 @@ interface WebDocument {
 interface WebMutationRecord {
   readonly type: string;
   readonly target: WebNode | null;
+  readonly attributeName?: string | null;
   readonly addedNodes?: ArrayLike<WebNode>;
   readonly removedNodes?: ArrayLike<WebNode>;
 }
@@ -106,7 +108,12 @@ interface WebMutationRecord {
 interface WebMutationObserver {
   observe(
     target: WebElement,
-    options: { childList?: boolean; subtree?: boolean },
+    options: {
+      childList?: boolean;
+      subtree?: boolean;
+      attributes?: boolean;
+      attributeFilter?: string[];
+    },
   ): void;
   disconnect(): void;
 }
@@ -114,12 +121,31 @@ interface WebMutationObserver {
 interface WebComputedStyle {
   readonly display?: string;
   readonly visibility?: string;
+  readonly opacity?: string;
+  readonly pointerEvents?: string;
 }
 
 interface WebWindow {
+  readonly innerWidth?: number;
+  readonly innerHeight?: number;
+  readonly location?: {
+    readonly href?: string;
+    readonly protocol?: string;
+    readonly hostname?: string;
+  };
   requestAnimationFrame?(cb: () => void): number;
   cancelAnimationFrame?(id: number): void;
   getComputedStyle?(el: WebElement): WebComputedStyle | null;
+  addEventListener?(
+    type: string,
+    listener: (event: WebEvent) => void,
+    options?: WebEventListenerOptions,
+  ): void;
+  removeEventListener?(
+    type: string,
+    listener: (event: WebEvent) => void,
+    options?: WebEventListenerOptions,
+  ): void;
 }
 
 declare const Blob: {
@@ -153,6 +179,29 @@ const pendingRevokeTimers = new Map<ReturnType<typeof setTimeout>, string>();
 
 export function isWebPlatform(): boolean {
   return Platform.OS === "web";
+}
+
+/**
+ * Returns true when running in local desktop/loopback web context rather than a remote LAN/HTTPS browser.
+ * Prevents falling back to daemon-side system clipboard writes that would silently populate the remote host's clipboard.
+ */
+export function isLocalLoopbackWebHost(): boolean {
+  if (Platform.OS !== "web") return true;
+  const loc = typeof window !== "undefined" ? window.location : undefined;
+  if (!loc) return true;
+  const proto = (loc.protocol ?? "").toLowerCase();
+  if (proto === "file:" || proto === "app:" || proto === "paseo:" || proto === "electron:") {
+    return true;
+  }
+  const host = (loc.hostname ?? "").toLowerCase();
+  return (
+    host === "" ||
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host.endsWith(".localhost")
+  );
 }
 
 function isElementHiddenOrCollapsed(el: WebElement): boolean {
@@ -508,6 +557,8 @@ const EXCLUDED_SCROLL_ANCESTOR_SELECTOR = [
 const EXCLUDED_NESTED_IN_CHAT_SELECTOR = [
   EXCLUDED_SCROLL_ANCESTOR_SELECTOR,
   '[data-testid*="drawer"]',
+  '[data-testid="question-form-card"]',
+  '[data-testid="plugin-chat-footer-items"]',
 ].join(", ");
 const SELECTED_WORKSPACE_TAB_SELECTOR = [
   '[data-testid^="workspace-tab-"]:not([data-testid^="workspace-tab-modified-"])[aria-selected="true"]',
@@ -559,6 +610,7 @@ export interface TurnFooterWebCallbacks {
 
 export interface TurnFooterWebBridge {
   updateConfig(config: TurnFooterWebConfig): void;
+  syncVisible(): void;
   dispose(): void;
 }
 
@@ -749,7 +801,7 @@ function isIgnoredNode(node: WebNode | null | undefined, body: WebElement | null
 }
 
 const PROSE_NOISE_SELECTOR =
-  '.enrm-text, [data-bcblock], pre, code, [data-testid="terminal-surface"], [data-testid^="sidebar-"], [data-testid="workspace-explorer-sidebar"], [data-testid^="chat-outline-"], [role="dialog"], [aria-modal="true"], [data-testid="app-toast-message"]';
+  '.enrm-text, [data-bcblock], pre, code, [data-testid="terminal-surface"], [data-testid^="sidebar-"], [data-testid="workspace-explorer-sidebar"], [data-testid^="chat-outline-"], [role="dialog"], [aria-modal="true"], [data-testid="app-toast-message"], [data-testid="question-form-card"], [data-testid="composer-autocomplete-popover"], [data-testid="plugin-chat-footer-items"]';
 const RELEVANT_CHAT_NODE_SELECTOR = `${CHAT_SCROLL_SELECTOR}, ${TURN_FOOTER_SELECTOR}, ${WORKING_INDICATOR_SELECTOR}, ${DECK_SELECTOR}`;
 
 function isRelevantElementForFooters(node: WebNode): boolean {
@@ -764,19 +816,70 @@ function isRelevantElementForFooters(node: WebNode): boolean {
   return Boolean(el.querySelector?.(RELEVANT_CHAT_NODE_SELECTOR));
 }
 
+function isDeckHiddenFast(deck: WebElement): boolean {
+  if (deck.isConnected === false) return true;
+  if (deck.getAttribute("hidden") !== null || deck.getAttribute("aria-hidden") === "true") {
+    return true;
+  }
+  const rawStyle = deck.getAttribute("style");
+  if (
+    rawStyle &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(rawStyle) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(rawStyle) ||
+      /(?:^|;)\s*pointer-events\s*:\s*none\b/i.test(rawStyle) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(rawStyle))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isDeckHidden(deck: WebElement, win: WebWindow | undefined): boolean {
+  if (isDeckHiddenFast(deck)) return true;
+  const cs = win?.getComputedStyle?.(deck);
+  if (
+    cs &&
+    (cs.display === "none" ||
+      cs.visibility === "hidden" ||
+      cs.opacity === "0" ||
+      cs.pointerEvents === "none")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function hasRelevantChildListMutation(
   records: readonly WebMutationRecord[],
   body: WebElement | null,
 ): boolean {
   for (let i = 0; i < records.length; i += 1) {
     const rec = records[i];
-    if (rec.type !== "childList") continue;
     const target = rec.target;
     if (!target) continue;
+    const targetEl = target.nodeType === 1 ? (target as unknown as WebElement) : null;
+
+    if (rec.type === "attributes") {
+      if (
+        targetEl &&
+        (rec.attributeName === "aria-hidden" || rec.attributeName === "hidden") &&
+        (targetEl.getAttribute("data-testid") ?? "").startsWith(DECK_PREFIX) &&
+        !isDeckHiddenFast(targetEl)
+      ) {
+        return true;
+      }
+      continue;
+    }
+
+    if (rec.type !== "childList") continue;
     if (target !== body && isIgnoredNode(target, body)) continue;
     if (target !== body && target.closest?.(PROSE_NOISE_SELECTOR)) continue;
 
-    const targetEl = target.nodeType === 1 ? (target as unknown as WebElement) : null;
+    // Skip mutations inside hidden RetainedPanel background decks; deck reveal or tab switch
+    // triggers a targeted visible-only scan once the user opens that workspace.
+    const hiddenDeck = targetEl?.closest?.(DECK_SELECTOR) ?? null;
+    if (hiddenDeck && isDeckHiddenFast(hiddenDeck)) continue;
+
     if (targetEl && (targetEl.closest?.(TURN_FOOTER_SELECTOR) || targetEl.closest?.(WORKING_INDICATOR_SELECTOR))) {
       return true;
     }
@@ -1039,6 +1142,8 @@ function isExcludedNestedElement(el: WebElement, testId: string): boolean {
     if (
       testId === "provider-subagent-panel" ||
       testId === "workspace-explorer-sidebar" ||
+      testId === "question-form-card" ||
+      testId === "plugin-chat-footer-items" ||
       testId.startsWith("sidebar-") ||
       testId.includes("subagent") ||
       testId.includes("popover") ||
@@ -1578,6 +1683,7 @@ export function installTurnFooterActionsBridge(
   if (Platform.OS !== "web" || typeof document === "undefined" || !document) {
     return {
       updateConfig() {},
+      syncVisible() {},
       dispose() {},
     };
   }
@@ -1601,6 +1707,8 @@ export function installTurnFooterActionsBridge(
   let scanTimer: ReturnType<typeof setTimeout> | null = null;
   let rafId: number | null = null;
   let clickAttached = false;
+  let navAttached = false;
+  let lastObservedHref: string | null = win?.location?.href ?? null;
   const copiedTimers = new Map<WebElement, ReturnType<typeof setTimeout>>();
 
   const clearScheduledScan = () => {
@@ -1617,8 +1725,27 @@ export function installTurnFooterActionsBridge(
   const scanAllFooters = () => {
     if (disposed || !config.enabled) return;
     const scrolls = Array.from(doc.querySelectorAll(CHAT_SCROLL_SELECTOR));
+    if (scrolls.length === 0) return;
+
+    // Pure read phase first: filter out hidden RetainedPanel decks so we never walk footers
+    // or call getBoundingClientRect across 20+ background workspaces. Keeps EVERY pane inside
+    // visible decks (including Split Pane / multi-deck views).
+    const deckHiddenCache = new Map<WebElement, boolean>();
+    const visibleScrolls: Array<{ chatScroll: WebElement; deck: WebElement | null }> = [];
     for (const chatScroll of scrolls) {
       const deck = chatScroll.closest(DECK_SELECTOR);
+      if (deck) {
+        let hidden = deckHiddenCache.get(deck);
+        if (hidden === undefined) {
+          hidden = isDeckHidden(deck, win);
+          deckHiddenCache.set(deck, hidden);
+        }
+        if (hidden) continue;
+      }
+      visibleScrolls.push({ chatScroll, deck });
+    }
+
+    for (const { chatScroll, deck } of visibleScrolls) {
       const workspaceId = parseWorkspaceIdFromDeck(deck);
       const hasOwningContext =
         Boolean(workspaceId) ||
@@ -1658,7 +1785,17 @@ export function installTurnFooterActionsBridge(
     if (!rawTarget) return;
     const el: WebNode | null = rawTarget.nodeType === 1 ? rawTarget : (rawTarget.parentElement ?? null);
     const btn = el?.closest?.(`[${TURN_ACTION_BTN_ATTR}]`) ?? null;
-    if (!btn) return;
+    if (!btn) {
+      // Catch RetainedPanel workspace/tab switches that toggle visibility via inline style without mutating aria-hidden.
+      if (
+        el?.closest?.(
+          '[data-testid^="workspace-tab-"], [data-testid^="sidebar-workspace-row-"], [data-testid^="sidebar-agent-row-"]',
+        )
+      ) {
+        scheduleScan();
+      }
+      return;
+    }
 
     const action = btn.getAttribute(TURN_ACTION_BTN_ATTR);
     if (action !== "share-image" && action !== "copy-markdown") return;
@@ -1753,6 +1890,11 @@ export function installTurnFooterActionsBridge(
     }
   };
 
+  const handleRouteNavigate = () => {
+    lastObservedHref = win?.location?.href ?? null;
+    scheduleScan();
+  };
+
   const startActive = () => {
     if (disposed) return;
     ensureTurnStyles(doc, config.themeColors);
@@ -1760,14 +1902,31 @@ export function installTurnFooterActionsBridge(
       doc.addEventListener("click", handleDocumentClick, true);
       clickAttached = true;
     }
+    if (!navAttached && win?.addEventListener) {
+      win.addEventListener("popstate", handleRouteNavigate, false);
+      win.addEventListener("hashchange", handleRouteNavigate, false);
+      win.addEventListener("focus", handleRouteNavigate, false);
+      navAttached = true;
+    }
     if (!observer && typeof MutationObserver !== "undefined" && doc.body) {
       observer = new MutationObserver((records) => {
         if (disposed || !config.enabled) return;
+        const currentHref = win?.location?.href ?? null;
+        if (currentHref !== null && lastObservedHref !== null && currentHref !== lastObservedHref) {
+          lastObservedHref = currentHref;
+          scheduleScan();
+          return;
+        }
         if (hasRelevantChildListMutation(records, doc.body)) {
           scheduleScan();
         }
       });
-      observer.observe(doc.body, { childList: true, subtree: true });
+      observer.observe(doc.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["aria-hidden", "hidden"],
+      });
     }
     scheduleInitialScan();
   };
@@ -1781,6 +1940,12 @@ export function installTurnFooterActionsBridge(
     if (clickAttached) {
       doc.removeEventListener("click", handleDocumentClick, true);
       clickAttached = false;
+    }
+    if (navAttached && win?.removeEventListener) {
+      win.removeEventListener("popstate", handleRouteNavigate, false);
+      win.removeEventListener("hashchange", handleRouteNavigate, false);
+      win.removeEventListener("focus", handleRouteNavigate, false);
+      navAttached = false;
     }
     for (const timer of copiedTimers.values()) {
       clearTimeout(timer);
@@ -1798,6 +1963,7 @@ export function installTurnFooterActionsBridge(
     disposed = true;
     stopActive();
     doc.getElementById(TURN_STYLE_TAG_ID)?.remove();
+    disposeShareMotionStyles();
     if (singletonRegistry[TURN_BRIDGE_SINGLETON_KEY] === dispose) {
       delete singletonRegistry[TURN_BRIDGE_SINGLETON_KEY];
     }
@@ -1823,6 +1989,503 @@ export function installTurnFooterActionsBridge(
         scheduleInitialScan();
       }
     },
+    syncVisible() {
+      scheduleScan();
+    },
     dispose,
   };
+}
+
+const PSI_MOTION_STYLE_ID = "psi-motion-styles";
+
+const PSI_MOTION_CSS = `
+@keyframes psi-seg-stretch-a {
+  0% { transform: scale3d(1, 1, 1); }
+  38% { transform: scale3d(1.075, 0.955, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+@keyframes psi-seg-stretch-b {
+  0% { transform: scale3d(1, 1, 1); }
+  38% { transform: scale3d(1.075, 0.955, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+[data-psi-seg-pulse="a"], [data-psisegpulse="a"] {
+  animation: psi-seg-stretch-a 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-psi-seg-pulse="b"], [data-psisegpulse="b"] {
+  animation: psi-seg-stretch-b 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes psi-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+[data-psi-spin="1"], [data-psispin="1"] {
+  animation: psi-spin 760ms steps(12, end) infinite;
+}
+@keyframes psi-sheen-a {
+  0% { transform: translate3d(-135%, 0, 0) skewX(-20deg); opacity: 0; }
+  20% { opacity: 0.95; }
+  80% { opacity: 0.85; }
+  100% { transform: translate3d(240%, 0, 0) skewX(-20deg); opacity: 0; }
+}
+@keyframes psi-sheen-b {
+  0% { transform: translate3d(-135%, 0, 0) skewX(-20deg); opacity: 0; }
+  20% { opacity: 0.95; }
+  80% { opacity: 0.85; }
+  100% { transform: translate3d(240%, 0, 0) skewX(-20deg); opacity: 0; }
+}
+[data-psi-sheen], [data-psisheen] {
+  position: relative;
+  overflow: hidden;
+}
+[data-psi-sheen="a"]::after, [data-psisheen="a"]::after {
+  content: "";
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  left: 0;
+  width: 46%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.36), transparent);
+  pointer-events: none;
+  animation: psi-sheen-a 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-psi-sheen="b"]::after, [data-psisheen="b"]::after {
+  content: "";
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  left: 0;
+  width: 46%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.36), transparent);
+  pointer-events: none;
+  animation: psi-sheen-b 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-psi-tactile="1"]:active:not([aria-disabled="true"]),
+[data-psitactile="1"]:active:not([aria-disabled="true"]) {
+  transform: translate3d(0, 1px, 0) scale(0.978) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-psi-seg-thumb="1"], [data-psisegthumb="1"] {
+    transition: none !important;
+  }
+  [data-psi-seg-pulse], [data-psisegpulse],
+  [data-psi-spin="1"], [data-psispin="1"],
+  [data-psi-sheen]::after, [data-psisheen]::after {
+    animation: none !important;
+  }
+}
+`;
+
+export function ensureShareMotionStyles(): void {
+  if (Platform.OS !== "web") return;
+  const g = globalThis as unknown as { document?: WebDocument };
+  const doc = g.document;
+  if (!doc || typeof doc.getElementById !== "function" || typeof doc.createElement !== "function") {
+    return;
+  }
+  if (doc.getElementById(PSI_MOTION_STYLE_ID)) return;
+  const host = doc.head ?? doc.body;
+  if (!host) return;
+  const styleEl = doc.createElement("style");
+  styleEl.id = PSI_MOTION_STYLE_ID;
+  styleEl.setAttribute("data-ts-ignore", "1");
+  styleEl.setAttribute("data-pfd-ignore", "1");
+  styleEl.textContent = PSI_MOTION_CSS;
+  host.appendChild(styleEl);
+}
+
+export function disposeShareMotionStyles(): void {
+  if (Platform.OS !== "web") return;
+  const g = globalThis as unknown as { document?: WebDocument };
+  g.document?.getElementById?.(PSI_MOTION_STYLE_ID)?.remove?.();
+}
+
+export type ShareToastVariant = "success" | "info" | "warning" | "error";
+
+export interface ShowCenterToastOptions {
+  readonly variant?: ShareToastVariant;
+  readonly durationMs?: number;
+  readonly theme?: PluginTheme | null;
+}
+
+const PSI_CENTER_TOAST_ID = "psi-center-toast";
+const PSI_CENTER_TOAST_STYLE_ID = "psi-center-toast-styles";
+const PSI_CENTER_TOAST_ATTR = "data-paseo-center-toast";
+const PSI_EXPLORER_SIDEBAR_SELECTOR = '[data-testid="workspace-explorer-sidebar"]';
+
+const TOAST_ICON_SUCCESS_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>';
+
+const TOAST_ICON_INFO_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>';
+
+const TOAST_ICON_WARNING_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
+
+const TOAST_ICON_ERROR_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>';
+
+const PSI_CENTER_TOAST_CSS = `
+#${PSI_CENTER_TOAST_ID} {
+  position: fixed;
+  z-index: 2147483645;
+  left: 50%;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 11px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--psi-toast-border, rgba(15, 23, 42, 0.1));
+  background-color: var(--psi-toast-bg, #ffffff);
+  color: var(--psi-toast-fg, #111827);
+  box-shadow: var(--psi-toast-shadow, 0 12px 32px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08));
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: -0.005em;
+  box-sizing: border-box;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  transform: translate3d(-50%, -50%, 0) scale(0.95);
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#${PSI_CENTER_TOAST_ID}[data-visible="1"] {
+  opacity: 1;
+  transform: translate3d(-50%, -50%, 0) scale(1);
+}
+#${PSI_CENTER_TOAST_ID} .psi-center-toast-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--psi-toast-accent, #16a34a);
+}
+#${PSI_CENTER_TOAST_ID} .psi-center-toast-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+#${PSI_CENTER_TOAST_ID} .psi-center-toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+@media (prefers-reduced-motion: reduce) {
+  #${PSI_CENTER_TOAST_ID} {
+    transition: none;
+    transform: translate3d(-50%, -50%, 0);
+  }
+}
+`;
+
+let centerToastEnterRaf1: number | null = null;
+let centerToastEnterRaf2: number | null = null;
+let centerToastHideTimer: ReturnType<typeof setTimeout> | null = null;
+let centerToastRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function parseColorLuminance(color: string | undefined): number | null {
+  if (!color) return null;
+  const s = color.trim().toLowerCase();
+  let r: number | null = null;
+  let g: number | null = null;
+  let b: number | null = null;
+  if (s.startsWith("#")) {
+    const h = s.slice(1);
+    if (h.length === 3 || h.length === 4) {
+      r = parseInt(h[0]! + h[0]!, 16);
+      g = parseInt(h[1]! + h[1]!, 16);
+      b = parseInt(h[2]! + h[2]!, 16);
+    } else if (h.length >= 6) {
+      r = parseInt(h.slice(0, 2), 16);
+      g = parseInt(h.slice(2, 4), 16);
+      b = parseInt(h.slice(4, 6), 16);
+    }
+  } else {
+    const m = s.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+    if (m) {
+      r = Number(m[1]);
+      g = Number(m[2]);
+      b = Number(m[3]);
+    }
+  }
+  if (r === null || g === null || b === null || Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return null;
+  }
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function isDarkPluginTheme(theme: PluginTheme | null | undefined): boolean | null {
+  if (!theme) return null;
+  const s0 = parseColorLuminance(theme.colors.surface0);
+  if (s0 !== null) return s0 < 0.48;
+  const s1 = parseColorLuminance(theme.colors.surface1);
+  if (s1 !== null) return s1 < 0.48;
+  const fg = parseColorLuminance(theme.colors.foreground);
+  return fg !== null ? fg > 0.52 : null;
+}
+
+function ensureCenterToastStyles(doc: WebDocument): void {
+  if (doc.getElementById(PSI_CENTER_TOAST_STYLE_ID)) return;
+  const host = doc.head ?? doc.body;
+  if (!host) return;
+  const styleEl = doc.createElement("style");
+  styleEl.id = PSI_CENTER_TOAST_STYLE_ID;
+  styleEl.setAttribute("data-ts-ignore", "1");
+  styleEl.setAttribute("data-pfd-ignore", "1");
+  styleEl.setAttribute("data-pcn-ignore", "1");
+  styleEl.textContent = PSI_CENTER_TOAST_CSS;
+  host.appendChild(styleEl);
+}
+
+function resolveCenterToastCoords(
+  doc: WebDocument,
+  win: WebWindow | undefined,
+): { left: string; top: string } {
+  const vw = typeof win?.innerWidth === "number" && win.innerWidth > 0 ? win.innerWidth : 0;
+  const vh = typeof win?.innerHeight === "number" && win.innerHeight > 0 ? win.innerHeight : 0;
+  const decks = Array.from(doc.querySelectorAll(DECK_SELECTOR));
+  for (let i = 0; i < decks.length; i += 1) {
+    const deck = decks[i];
+    if (isDeckHidden(deck, win)) continue;
+    const rect = deck.getBoundingClientRect();
+    if (rect.width < 240 || rect.height < 200) continue;
+    if (vw > 0 && (rect.right <= 0 || rect.left >= vw)) continue;
+    if (vh > 0 && (rect.bottom <= 0 || rect.top >= vh)) continue;
+
+    let leftEdge = rect.left;
+    let rightEdge = rect.right;
+    const topEdge = rect.top;
+    const bottomEdge = rect.bottom;
+
+    // Exclude an open right-hand Explorer/Outline sidebar inside the workspace deck so
+    // the confirmation pill centers cleanly over the active conversation area.
+    const explorer = deck.querySelector(PSI_EXPLORER_SIDEBAR_SELECTOR);
+    if (explorer && !isElementHiddenOrCollapsed(explorer)) {
+      const exRect = explorer.getBoundingClientRect();
+      if (
+        exRect.width >= 160 &&
+        exRect.left >= leftEdge + 260 &&
+        Math.abs(exRect.right - rightEdge) <= 24
+      ) {
+        rightEdge = exRect.left;
+      }
+    }
+
+    if (vw > 0) {
+      leftEdge = Math.max(0, leftEdge);
+      rightEdge = Math.min(vw, rightEdge);
+    }
+    const clampedTop = vh > 0 ? Math.max(0, topEdge) : topEdge;
+    const clampedBottom = vh > 0 ? Math.min(vh, bottomEdge) : bottomEdge;
+    if (rightEdge - leftEdge < 200 || clampedBottom - clampedTop < 160) continue;
+
+    let cx = Math.round((leftEdge + rightEdge) / 2);
+    let cy = Math.round((clampedTop + clampedBottom) / 2);
+    if (vw > 0) {
+      cx = Math.max(32, Math.min(vw - 32, cx));
+    }
+    if (vh > 0) {
+      cy = Math.max(88, Math.min(vh - 48, cy));
+    }
+    return { left: `${cx}px`, top: `${cy}px` };
+  }
+  return { left: "50%", top: "50%" };
+}
+
+function clearCenterToastTimers(win: WebWindow | undefined): void {
+  if (centerToastEnterRaf1 !== null) {
+    win?.cancelAnimationFrame?.(centerToastEnterRaf1);
+    centerToastEnterRaf1 = null;
+  }
+  if (centerToastEnterRaf2 !== null) {
+    win?.cancelAnimationFrame?.(centerToastEnterRaf2);
+    centerToastEnterRaf2 = null;
+  }
+  if (centerToastHideTimer !== null) {
+    clearTimeout(centerToastHideTimer);
+    centerToastHideTimer = null;
+  }
+  if (centerToastRemoveTimer !== null) {
+    clearTimeout(centerToastRemoveTimer);
+    centerToastRemoveTimer = null;
+  }
+}
+
+function getToastIconSvg(variant: ShareToastVariant): string {
+  switch (variant) {
+    case "success":
+      return TOAST_ICON_SUCCESS_SVG;
+    case "warning":
+      return TOAST_ICON_WARNING_SVG;
+    case "error":
+      return TOAST_ICON_ERROR_SVG;
+    default:
+      return TOAST_ICON_INFO_SVG;
+  }
+}
+
+function getToastAccentColor(variant: ShareToastVariant, theme?: PluginTheme | null): string {
+  switch (variant) {
+    case "success":
+      return theme?.colors.statusSuccess || "var(--colors-status-success, #16a34a)";
+    case "warning":
+      return theme?.colors.statusWarning || "var(--colors-status-warning, #f59e0b)";
+    case "error":
+      return theme?.colors.statusDanger || "var(--colors-status-danger, #ef4444)";
+    default:
+      return theme?.colors.accent || "var(--colors-accent, #3b82f6)";
+  }
+}
+
+function getDefaultCenterToastDuration(variant: ShareToastVariant, message: string): number {
+  if (variant === "error") return 3400;
+  if (variant === "warning" || variant === "info") {
+    return message.length > 26 ? 3600 : 2600;
+  }
+  return message.length > 28 ? 2800 : 2200;
+}
+
+/**
+ * Displays a centered confirmation toast over the middle of the active workspace page
+ * on Web, avoiding overlap with top header bars and sticky outline strips.
+ * Returns `false` on non-Web platforms so callers can fall back to Paseo's native `useToast()`.
+ */
+export function showCenterWebToast(
+  message: string,
+  options?: ShowCenterToastOptions,
+): boolean {
+  if (Platform.OS !== "web") return false;
+  const g = globalThis as unknown as { document?: WebDocument; window?: WebWindow };
+  const doc = g.document;
+  const win = g.window;
+  const body = doc?.body;
+  if (!doc || !body) return false;
+
+  const variant: ShareToastVariant = options?.variant ?? "info";
+  const theme = options?.theme ?? null;
+  const durationMs =
+    options?.durationMs ?? getDefaultCenterToastDuration(variant, message);
+
+  ensureCenterToastStyles(doc);
+  clearCenterToastTimers(win);
+
+  // Dismiss any active centered toast from sibling Paseo plugins so they never stack.
+  const otherToasts = doc.querySelectorAll(`[${PSI_CENTER_TOAST_ATTR}="1"]`);
+  for (let i = 0; i < otherToasts.length; i += 1) {
+    const other = otherToasts[i];
+    if (other && other.id !== PSI_CENTER_TOAST_ID) {
+      other.remove();
+    }
+  }
+
+  let el = doc.getElementById(PSI_CENTER_TOAST_ID);
+  const wasCreated = !el;
+  if (!el) {
+    el = doc.createElement("div");
+    el.id = PSI_CENTER_TOAST_ID;
+    el.setAttribute(PSI_CENTER_TOAST_ATTR, "1");
+    el.setAttribute("data-ts-ignore", "1");
+    el.setAttribute("data-pfd-ignore", "1");
+    el.setAttribute("data-pcn-ignore", "1");
+    el.setAttribute("data-visible", "0");
+
+    const iconWrap = doc.createElement("span");
+    iconWrap.setAttribute("class", "psi-center-toast-icon");
+    iconWrap.setAttribute("aria-hidden", "true");
+
+    const textWrap = doc.createElement("span");
+    textWrap.setAttribute("class", "psi-center-toast-text");
+
+    el.appendChild(iconWrap);
+    el.appendChild(textWrap);
+    body.appendChild(el);
+  }
+
+  el.setAttribute("role", variant === "error" ? "alert" : "status");
+  el.setAttribute("aria-live", variant === "error" ? "assertive" : "polite");
+  el.setAttribute("data-variant", variant);
+
+  const iconEl = el.querySelector(".psi-center-toast-icon");
+  const textEl = el.querySelector(".psi-center-toast-text");
+  if (iconEl) iconEl.innerHTML = getToastIconSvg(variant);
+  if (textEl) textEl.textContent = message;
+
+  const isDark = isDarkPluginTheme(theme);
+  const bg = theme
+    ? isDark
+      ? theme.colors.surface1
+      : theme.colors.surface0
+    : "var(--colors-surface1, #ffffff)";
+  const fg = theme?.colors.foreground || "var(--colors-foreground, #111827)";
+  const border = theme
+    ? isDark
+      ? "rgba(255, 255, 255, 0.13)"
+      : theme.colors.border || "rgba(15, 23, 42, 0.1)"
+    : "var(--colors-border, rgba(15, 23, 42, 0.12))";
+  const shadow = isDark
+    ? "0 16px 40px -8px rgba(0, 0, 0, 0.56), 0 4px 12px -2px rgba(0, 0, 0, 0.34)"
+    : "0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)";
+
+  el.style.setProperty("--psi-toast-bg", bg);
+  el.style.setProperty("--psi-toast-fg", fg);
+  el.style.setProperty("--psi-toast-border", border);
+  el.style.setProperty("--psi-toast-shadow", shadow);
+  el.style.setProperty("--psi-toast-accent", getToastAccentColor(variant, theme));
+
+  const coords = resolveCenterToastCoords(doc, win);
+  el.style.setProperty("left", coords.left);
+  el.style.setProperty("top", coords.top);
+
+  const reveal = () => {
+    const current = doc.getElementById(PSI_CENTER_TOAST_ID);
+    current?.setAttribute("data-visible", "1");
+  };
+
+  if (wasCreated || el.getAttribute("data-visible") !== "1") {
+    if (win?.requestAnimationFrame) {
+      centerToastEnterRaf1 = win.requestAnimationFrame(() => {
+        centerToastEnterRaf1 = null;
+        if (win.requestAnimationFrame) {
+          centerToastEnterRaf2 = win.requestAnimationFrame(() => {
+            centerToastEnterRaf2 = null;
+            reveal();
+          });
+        } else {
+          reveal();
+        }
+      });
+    } else {
+      reveal();
+    }
+  }
+
+  centerToastHideTimer = setTimeout(() => {
+    centerToastHideTimer = null;
+    const current = doc.getElementById(PSI_CENTER_TOAST_ID);
+    if (!current) return;
+    current.setAttribute("data-visible", "0");
+    centerToastRemoveTimer = setTimeout(() => {
+      centerToastRemoveTimer = null;
+      const stale = doc.getElementById(PSI_CENTER_TOAST_ID);
+      if (stale && stale.getAttribute("data-visible") === "0") {
+        stale.remove();
+      }
+    }, 200);
+  }, durationMs);
+
+  return true;
+}
+
+export function disposeCenterWebToast(): void {
+  if (Platform.OS !== "web") return;
+  const g = globalThis as unknown as { document?: WebDocument; window?: WebWindow };
+  clearCenterToastTimers(g.window);
+  g.document?.getElementById?.(PSI_CENTER_TOAST_ID)?.remove?.();
+  g.document?.getElementById?.(PSI_CENTER_TOAST_STYLE_ID)?.remove?.();
 }

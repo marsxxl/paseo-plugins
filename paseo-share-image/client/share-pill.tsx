@@ -1,3 +1,4 @@
+import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import {
   type PluginComposerPillItemProps,
   useAgent,
@@ -6,6 +7,49 @@ import { ComposerPill, useToast } from "@getpaseo/plugin/client/ui";
 import { type ComponentType, useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { ShareModalHost } from "./share-modal";
 import type { ShareModalStore } from "./share-store";
+
+interface SharePillAgentSlice {
+  readonly id: string;
+  readonly background: boolean;
+  readonly workspaceId: string | null;
+  readonly title: string | null;
+  readonly provider: string;
+  readonly model: string | null;
+  readonly updatedAtMs: number;
+}
+
+function selectSharePillAgent(agent: PluginAgentSnapshot): SharePillAgentSlice {
+  return {
+    id: agent.id,
+    background: agent.background,
+    workspaceId: agent.workspaceId,
+    title: agent.title,
+    provider: agent.provider,
+    model: agent.model,
+    updatedAtMs: Math.max(
+      Date.parse(agent.lastActivityAt) || 0,
+      Date.parse(agent.updatedAt) || 0,
+    ),
+  };
+}
+
+function selectSharePillAgentEqual(
+  a: SharePillAgentSlice | null,
+  b: SharePillAgentSlice | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  // Omit `updatedAtMs` from equality so streaming heartbeat ticks do not re-render
+  // SharePillItem / ComposerPill / ShareModalHost.
+  return (
+    a.id === b.id &&
+    a.background === b.background &&
+    a.workspaceId === b.workspaceId &&
+    a.title === b.title &&
+    a.provider === b.provider &&
+    a.model === b.model
+  );
+}
 
 /**
  * Creates a declarative Paseo 0.20.3+ `addComposerPillItem` component for `paseo-share-image`.
@@ -21,6 +65,9 @@ import type { ShareModalStore } from "./share-store";
  */
 export function createSharePillItem(
   store: ShareModalStore,
+  options?: {
+    onVisibleAgentMount?: () => void;
+  },
 ): ComponentType<PluginComposerPillItemProps> {
   return function SharePillItem({
     theme,
@@ -40,7 +87,7 @@ export function createSharePillItem(
       () => store.getSettings().showComposerPill,
       () => store.getSettings().showComposerPill,
     );
-    const agent = useAgent(agentId);
+    const agent = useAgent(agentId, selectSharePillAgent, selectSharePillAgentEqual);
 
     useEffect(() => store.registerFallbackToast(toast, toastKey), [toast, toastKey]);
 
@@ -53,6 +100,7 @@ export function createSharePillItem(
     // so background streaming ticks in another split pane never steal active focus).
     useEffect(() => {
       if (!agentId) return;
+      options?.onVisibleAgentMount?.();
       return store.registerVisibleAgent(agentId, workspaceId);
     }, [agentId, workspaceId]);
 
@@ -61,17 +109,13 @@ export function createSharePillItem(
       if (!agent || agent.background) return;
       const effectiveWorkspaceId = agent.workspaceId || workspaceId;
       if (!effectiveWorkspaceId) return;
-      const updatedAtMs = Math.max(
-        Date.parse(agent.lastActivityAt) || 0,
-        Date.parse(agent.updatedAt) || 0,
-      );
       store.upsertKnownAgent({
         id: agent.id,
         workspaceId: effectiveWorkspaceId,
         title: agent.title,
         provider: agent.provider,
         model: agent.model,
-        updatedAtMs,
+        updatedAtMs: agent.updatedAtMs,
       });
     }, [
       workspaceId,
@@ -81,8 +125,7 @@ export function createSharePillItem(
       agent?.title,
       agent?.provider,
       agent?.model,
-      agent?.lastActivityAt,
-      agent?.updatedAt,
+      agent?.updatedAtMs,
     ]);
 
     const handlePress = useCallback(() => {

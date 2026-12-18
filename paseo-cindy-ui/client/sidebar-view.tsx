@@ -28,6 +28,7 @@ import {
   TextInput,
   copyText,
   useToast,
+  type ToastApi,
 } from "@getpaseo/plugin/client/ui";
 import {
   type MutableRefObject,
@@ -73,13 +74,16 @@ import { useQueuedSettingsPatch } from "./use-queued-settings";
 import {
   type CindyFloatingMenuSpec,
   attachCindyDelegatedContextMenu,
+  attachCindySidebarRootFlag,
   copyTextOnWeb,
   disposeCindyContextMenu,
   isDocumentVisible,
   isWebFloatingMenuSupported,
+  showCindyCenterWebToast,
   navigateToNewWorkspaceFallback,
   openCindyFloatingMenuAtElement,
   subscribeVisibilityChange,
+  syncCindySidebarRowHoverBg,
 } from "./web";
 import {
   type CindyWorkspaceActionTarget,
@@ -130,6 +134,7 @@ const PARENT_LABEL_KEYS = ["paseo.parent-agent-id", "parentAgentId", "parent_age
 type HostPaseoApi = ReturnType<typeof getPaseoClient>;
 
 interface ArchivedAgentItem {
+  readonly kind: "agent" | "empty-workspace";
   readonly id: string;
   readonly hostId: string;
   readonly workspaceId: string;
@@ -137,7 +142,7 @@ interface ArchivedAgentItem {
   readonly secondaryTitle: string | null;
   readonly projectName: string;
   readonly directory: string | null;
-  readonly provider: string;
+  readonly provider: string | null;
   readonly model: string | null;
   readonly archivedMs: number;
 }
@@ -170,12 +175,22 @@ const BREATHING_ATTR = (
   Platform.OS === "web" ? { dataSet: { cindyBreathing: "1" } } : {}
 ) as Pick<ViewProps, never>;
 
-function buildRowWebAttrs(rowMenuKey: string): Pick<ViewProps, never> {
+const ROW_ACTIONS_WEB = (
+  Platform.OS === "web" ? { dataSet: { cindyRowActions: "1" } } : {}
+) as Pick<ViewProps, never>;
+
+const ROW_META_WEB = (
+  Platform.OS === "web" ? { dataSet: { cindyRowMeta: "1" } } : {}
+) as Pick<ViewProps, never>;
+
+function buildRowWebAttrs(rowMenuKey: string, isActive = false): Pick<ViewProps, never> {
   if (Platform.OS !== "web") return {};
   return {
     dataSet: {
       cindyHoverRow: "1",
+      cindySidebarRow: "1",
       cindyRowKey: rowMenuKey,
+      cindyRowActive: isActive ? "1" : "0",
     },
   } as Pick<ViewProps, never>;
 }
@@ -841,7 +856,6 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
   onQuickArchive,
   onOpenFallbackModal,
 }: CindyRowInnerProps) {
-  const [hovered, setHovered] = useState(false);
   const iconUid = useId();
   const rowRef = useRef<View | null>(null);
   const archiveBtnRef = useRef<View | null>(null);
@@ -854,7 +868,7 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
   );
   const archiveBtnDomId = `${rowMenuKey}-archive`;
   const moreBtnDomId = `${rowMenuKey}-more`;
-  const rowWebAttrs = useMemo(() => buildRowWebAttrs(rowMenuKey), [rowMenuKey]);
+  const rowWebAttrs = useMemo(() => buildRowWebAttrs(rowMenuKey, isActive), [rowMenuKey, isActive]);
 
   const title = (ws.title || primaryAgent?.title || ws.name || ws.projectDisplayName || ws.id).trim();
   const provider = primaryAgent?.provider ?? null;
@@ -965,7 +979,7 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
         : strings.statusWaiting;
 
   const showRemoteArc = isRemoteHost && displayConfig.sidebarShowRemoteSignal;
-  const showBrandColor = !isRunning && (isActive || hovered);
+  const showBrandColor = !isRunning && isActive;
   const iconColor = isRunning
     ? CINDY_COLORS.thinkingOrange
     : showBrandColor
@@ -1051,40 +1065,64 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
 
   const breathingProps =
     isRunning && displayConfig.sidebarBreathingRunning ? BREATHING_ATTR : {};
-  const showHoverActions = hovered && !compactPlatform;
+  const enableWebHoverActions = Platform.OS === "web" && !compactPlatform;
+
+  const metaNode =
+    isRunning && displayConfig.sidebarShowTimestamps ? (
+      <RunningElapsedLabel startedAtMs={runningStartMs} color={tokens.textTertiary} />
+    ) : isNeedsInput ? (
+      <View
+        accessibilityLabel={strings.statusNeedsInput}
+        style={[styles.statusDot, { backgroundColor: CINDY_COLORS.statusAwaiting }]}
+      />
+    ) : isFailed ? (
+      <View
+        accessibilityLabel={strings.statusFailed}
+        style={[styles.statusDot, { backgroundColor: CINDY_COLORS.statusError }]}
+      />
+    ) : isWaiting ? (
+      <View
+        accessibilityLabel={waitingA11yLabel}
+        style={[
+          styles.waitingBadge,
+          {
+            backgroundColor: withAlpha(waitingColor, tokens.dark ? 0.14 : 0.1),
+            borderColor: withAlpha(waitingColor, tokens.dark ? 0.34 : 0.28),
+          },
+        ]}
+        {...TS_IGNORE}
+      >
+        <View style={[styles.waitingRing, { borderColor: waitingColor }]} />
+        <Text
+          numberOfLines={1}
+          style={[styles.waitingBadgeText, { color: waitingColor }]}
+          {...TS_IGNORE}
+        >
+          {waitingBadgeLabel}
+        </Text>
+      </View>
+    ) : isAttention ? (
+      <View
+        accessibilityLabel={strings.statusAttention}
+        style={[styles.statusDot, { backgroundColor: CINDY_COLORS.statusDone }]}
+      />
+    ) : displayConfig.sidebarShowTimestamps ? (
+      <IdleRelativeLabel
+        timestampMs={lastActivityMs}
+        color={tokens.textTertiary}
+        strings={strings}
+      />
+    ) : null;
 
   return (
-    <Pressable
+    <View
       ref={rowRef}
       nativeID={rowMenuKey}
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      onPressIn={canCommitOnPressIn ? handlePressIn : undefined}
-      onPressOut={() => {
-        // Keep a short window for the matching click, clear stale flag if pointer aborted elsewhere.
-        if (pressInCommittedAtRef.current > 0 && Date.now() - pressInCommittedAtRef.current >= 650) {
-          pressInCommittedAtRef.current = 0;
-        }
-      }}
-      onPress={handleRowPress}
-      onLongPress={() => openMenuAtTrigger(rowRef.current, rowMenuKey, "menu")}
-      onHoverIn={() => setHovered(true)}
-      onHoverOut={() => {
-        setHovered(false);
-        pressInCommittedAtRef.current = 0;
-      }}
-      style={(state) => [
-        styles.row,
-        indented && styles.rowIndented,
-        displayConfig.sidebarCompact && styles.rowCompact,
+      style={[
+        styles.rowOuter,
+        displayConfig.sidebarCompact && styles.rowOuterCompact,
         {
-          backgroundColor: isActive
-            ? tokens.cardBg
-            : state.pressed
-              ? tokens.selectedBg
-              : hovered || isStateHovered(state)
-                ? tokens.hoverBg
-                : "transparent",
+          backgroundColor: isActive ? tokens.cardBg : "transparent",
         },
         isActive && {
           borderColor: tokens.dark ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.05)",
@@ -1093,42 +1131,67 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
       ]}
       {...rowWebAttrs}
     >
-      <View style={styles.iconSlot} {...breathingProps}>
-        {useNativeProviderIcon && provider ? (
-          <ProviderIcon provider={provider} hostId={ws.hostId} size={14} color={iconColor} />
-        ) : engineIcon ? (
-          <Icon icon={engineIcon} size={14} color={iconColor} />
-        ) : null}
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        onPressIn={canCommitOnPressIn ? handlePressIn : undefined}
+        onPressOut={() => {
+          // Keep a short window for the matching click, clear stale flag if pointer aborted elsewhere.
+          if (pressInCommittedAtRef.current > 0 && Date.now() - pressInCommittedAtRef.current >= 650) {
+            pressInCommittedAtRef.current = 0;
+          }
+        }}
+        onPress={handleRowPress}
+        onLongPress={() => openMenuAtTrigger(rowRef.current, rowMenuKey, "menu")}
+        style={(state) => [
+          styles.rowMain,
+          indented && styles.rowIndented,
+          displayConfig.sidebarCompact && styles.rowMainCompact,
+          !enableWebHoverActions && state.pressed && !isActive && { backgroundColor: tokens.selectedBg },
+          enableWebHoverActions && state.pressed && !isActive && { opacity: 0.78 },
+        ]}
+      >
+        <View style={styles.iconSlot} {...breathingProps}>
+          {useNativeProviderIcon && provider ? (
+            <ProviderIcon provider={provider} hostId={ws.hostId} size={14} color={iconColor} />
+          ) : engineIcon ? (
+            <Icon icon={engineIcon} size={14} color={iconColor} />
+          ) : null}
+        </View>
 
-      <View style={styles.rowTextCol}>
-        <Text
-          numberOfLines={1}
-          style={[
-            styles.rowTitle,
-            {
-              color: isActive ? tokens.textEmphasis : tokens.textPrimary,
-              fontWeight: isActive ? "600" : "500",
-            },
-          ]}
-          {...(isActive ? CINDY_INK_PRIMARY_WEB : ROW_TITLE_IDLE_WEB)}
-        >
-          {title}
-        </Text>
-        {subtitle ? (
+        <View style={styles.rowTextCol}>
           <Text
             numberOfLines={1}
-            style={[styles.rowSub, { color: tokens.textTertiary }]}
-            {...CINDY_INK_MUTED_WEB}
+            style={[
+              styles.rowTitle,
+              {
+                color: isActive ? tokens.textEmphasis : tokens.textPrimary,
+                fontWeight: isActive ? "600" : "500",
+              },
+            ]}
+            {...(isActive ? CINDY_INK_PRIMARY_WEB : ROW_TITLE_IDLE_WEB)}
           >
-            {subtitle}
+            {title}
           </Text>
-        ) : null}
-      </View>
+          {subtitle ? (
+            <Text
+              numberOfLines={1}
+              style={[styles.rowSub, { color: tokens.textTertiary }]}
+              {...CINDY_INK_MUTED_WEB}
+            >
+              {subtitle}
+            </Text>
+          ) : null}
+        </View>
 
-      <View style={styles.rowTrailing}>
-        {showHoverActions ? (
-          <View style={styles.hoverActions}>
+        {!enableWebHoverActions && metaNode ? (
+          <View style={styles.rowTrailing}>{metaNode}</View>
+        ) : null}
+      </Pressable>
+
+      {enableWebHoverActions ? (
+        <View style={styles.rowTrailing}>
+          <View style={styles.hoverActions} {...ROW_ACTIONS_WEB}>
             <Pressable
               ref={archiveBtnRef}
               nativeID={archiveBtnDomId}
@@ -1183,53 +1246,14 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
               <Icon name="MoreHorizontal" size={13} color={tokens.textSecondary} />
             </Pressable>
           </View>
-        ) : isRunning && displayConfig.sidebarShowTimestamps ? (
-          <RunningElapsedLabel startedAtMs={runningStartMs} color={tokens.textTertiary} />
-        ) : isNeedsInput ? (
-          <View
-            accessibilityLabel={strings.statusNeedsInput}
-            style={[styles.statusDot, { backgroundColor: CINDY_COLORS.statusAwaiting }]}
-          />
-        ) : isFailed ? (
-          <View
-            accessibilityLabel={strings.statusFailed}
-            style={[styles.statusDot, { backgroundColor: CINDY_COLORS.statusError }]}
-          />
-        ) : isWaiting ? (
-          <View
-            accessibilityLabel={waitingA11yLabel}
-            style={[
-              styles.waitingBadge,
-              {
-                backgroundColor: withAlpha(waitingColor, tokens.dark ? 0.14 : 0.1),
-                borderColor: withAlpha(waitingColor, tokens.dark ? 0.34 : 0.28),
-              },
-            ]}
-            {...TS_IGNORE}
-          >
-            <View style={[styles.waitingRing, { borderColor: waitingColor }]} />
-            <Text
-              numberOfLines={1}
-              style={[styles.waitingBadgeText, { color: waitingColor }]}
-              {...TS_IGNORE}
-            >
-              {waitingBadgeLabel}
-            </Text>
-          </View>
-        ) : isAttention ? (
-          <View
-            accessibilityLabel={strings.statusAttention}
-            style={[styles.statusDot, { backgroundColor: CINDY_COLORS.statusDone }]}
-          />
-        ) : displayConfig.sidebarShowTimestamps ? (
-          <IdleRelativeLabel
-            timestampMs={lastActivityMs}
-            color={tokens.textTertiary}
-            strings={strings}
-          />
-        ) : null}
-      </View>
-    </Pressable>
+          {metaNode ? (
+            <View style={styles.rowMetaWrap} pointerEvents="none" {...ROW_META_WEB}>
+              {metaNode}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
   );
 });
 
@@ -1244,21 +1268,35 @@ const CindyWorkspaceRowWithAgent = memo(function CindyWorkspaceRowWithAgent(
   return <CindyWorkspaceRowView {...props} primaryAgent={primaryAgent} />;
 });
 
+interface ActiveWsKeyChannel {
+  get: () => string | null;
+  subscribe: (listener: () => void) => () => void;
+  set: (next: string | null) => void;
+}
+
 const CindyWorkspaceRow = memo(function CindyWorkspaceRow(
-  props: Omit<CindyRowInnerProps, "ws" | "primaryAgent">,
+  props: Omit<CindyRowInnerProps, "ws" | "primaryAgent" | "isActive"> & {
+    activeWsKeyChannel: ActiveWsKeyChannel;
+  },
 ) {
-  const ws = useWorkspace(props.wsRef, selectWorkspaceRow, selectWorkspaceRowEqual);
+  const { activeWsKeyChannel, ...rest } = props;
+  const ws = useWorkspace(rest.wsRef, selectWorkspaceRow, selectWorkspaceRowEqual);
+  const isActive = useSyncExternalStore(
+    activeWsKeyChannel.subscribe,
+    () => activeWsKeyChannel.get() === rest.wsRef.key,
+  );
   if (!ws || ws.background || ws.archivingAt) return null;
-  if (props.primaryAgentRef) {
+  if (rest.primaryAgentRef) {
     return (
       <CindyWorkspaceRowWithAgent
-        {...props}
+        {...rest}
+        isActive={isActive}
         ws={ws}
-        primaryAgentRef={props.primaryAgentRef}
+        primaryAgentRef={rest.primaryAgentRef}
       />
     );
   }
-  return <CindyWorkspaceRowView {...props} ws={ws} primaryAgent={null} />;
+  return <CindyWorkspaceRowView {...rest} isActive={isActive} ws={ws} primaryAgent={null} />;
 });
 
 // ============================================================================
@@ -1665,6 +1703,8 @@ const CindyStatusGroupedBody = memo(function CindyStatusGroupedBody({
 
 const CindyArchivedRow = memo(function CindyArchivedRow({
   item,
+  activeAgentKeyChannel,
+  activeWsKeyChannel,
   isRemoteHost,
   hostLabel,
   showRemoteSignal,
@@ -1678,9 +1718,13 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
   store,
   menuCallbacks,
   registerRowMenu,
+  onOpenArchivedAgent,
+  onOpenArchivedWorkspace,
   onOpenFallbackModal,
 }: {
   item: ArchivedAgentItem;
+  activeAgentKeyChannel: ActiveWsKeyChannel;
+  activeWsKeyChannel: ActiveWsKeyChannel;
   isRemoteHost: boolean;
   hostLabel: string | null;
   showRemoteSignal: boolean;
@@ -1694,20 +1738,34 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
   store: CindyRuntimeStore;
   menuCallbacks: CindyWorkspaceMenuCallbacks;
   registerRowMenu: RegisterRowMenuFn;
+  onOpenArchivedAgent: (item: ArchivedAgentItem) => boolean;
+  onOpenArchivedWorkspace: (item: ArchivedAgentItem) => boolean;
   onOpenFallbackModal: (target: CindyWorkspaceActionTarget, mode: CindyWorkspaceMenuMode) => void;
 }) {
-  const [hovered, setHovered] = useState(false);
   const rowRef = useRef<View | null>(null);
   const deleteBtnRef = useRef<View | null>(null);
   const moreBtnRef = useRef<View | null>(null);
 
+  const isEmptyWorkspace = item.kind === "empty-workspace";
+  const archivedAgentKey = `${item.hostId}::${item.id}`;
+  const archivedWsKey = JSON.stringify([item.hostId, item.workspaceId]);
+  const isAgentActive = useSyncExternalStore(
+    activeAgentKeyChannel.subscribe,
+    () => !isEmptyWorkspace && activeAgentKeyChannel.get() === archivedAgentKey,
+  );
+  const isWsActive = useSyncExternalStore(
+    activeWsKeyChannel.subscribe,
+    () => isEmptyWorkspace && activeWsKeyChannel.get() === archivedWsKey,
+  );
+  const isActive = isEmptyWorkspace ? isWsActive : isAgentActive;
+
   const rowMenuKey = useMemo(
-    () => `cindy-arch-${sanitizeDomId(`${item.hostId}-${item.id}`)}`,
-    [item.hostId, item.id],
+    () => `cindy-arch-${item.kind === "empty-workspace" ? "ws-" : ""}${sanitizeDomId(`${item.hostId}-${item.id}`)}`,
+    [item.kind, item.hostId, item.id],
   );
   const deleteBtnDomId = `${rowMenuKey}-delete`;
   const moreBtnDomId = `${rowMenuKey}-more`;
-  const rowWebAttrs = useMemo(() => buildRowWebAttrs(rowMenuKey), [rowMenuKey]);
+  const rowWebAttrs = useMemo(() => buildRowWebAttrs(rowMenuKey, isActive), [rowMenuKey, isActive]);
 
   const modelMeta = store.findModelInfo(item.provider, item.model);
   const compactModel = compactModelDisplayName(item.model, modelMeta?.label);
@@ -1716,7 +1774,7 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
     return {
       ref: null,
       workspaceId: item.workspaceId,
-      agentId: item.id,
+      agentId: isEmptyWorkspace ? null : item.id,
       hostId: item.hostId,
       projectKey: "",
       title: item.title,
@@ -1728,10 +1786,12 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
       indicator: "idle",
       pinned: false,
       isArchived: true,
-      modelLabel: compactModel || null,
+      isEmptyWorkspace,
+      modelLabel: isEmptyWorkspace ? strings.archivedEmptyWorkspaceTag : compactModel || null,
+      allowRestore: !isEmptyWorkspace,
       allowDelete: !isRemoteHost,
     };
-  }, [item, compactModel, isRemoteHost]);
+  }, [item, isEmptyWorkspace, compactModel, isRemoteHost, strings.archivedEmptyWorkspaceTag]);
 
   const buildMenuSpec = useCallback(
     (initialMode?: CindyWorkspaceMenuMode): CindyFloatingMenuSpec => ({
@@ -1769,114 +1829,162 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
 
   const showRemoteArc = isRemoteHost && showRemoteSignal;
   const useNativeProviderIcon =
+    !isEmptyWorkspace &&
     Boolean(item.provider) &&
     !showRemoteArc &&
     !hasCustomCindyIcon(item.provider, item.model) &&
     typeof ProviderIcon === "function";
-  const engineIcon = useNativeProviderIcon
-    ? null
-    : getEngineSvgIcon(item.provider, item.model, {
-        color: tokens.textTertiary,
-        remote: showRemoteArc,
-        multicolor: false,
-      });
+  const engineIcon =
+    isEmptyWorkspace || useNativeProviderIcon
+      ? null
+      : getEngineSvgIcon(item.provider, item.model, {
+          color: tokens.textTertiary,
+          remote: showRemoteArc,
+          multicolor: false,
+        });
 
   const subtitleParts: string[] = [];
   if (isRemoteHost && hostLabel) subtitleParts.push(hostLabel);
-  if (item.secondaryTitle) subtitleParts.push(item.secondaryTitle);
   if (item.projectName && item.projectName !== item.title) {
     subtitleParts.push(item.projectName);
   }
+  if (item.secondaryTitle) subtitleParts.push(item.secondaryTitle);
   const subtitle = subtitleParts.join(" · ");
   const timeLabel = showTimestamps
     ? formatCompactRelativeTime(item.archivedMs, loadedAtMs, strings)
     : "";
-  const showHoverActions = hovered && !compactPlatform;
+  const enableWebHoverActions = Platform.OS === "web" && !compactPlatform;
+
+  const handleOpenArchived = () => {
+    const opened = isEmptyWorkspace
+      ? onOpenArchivedWorkspace(item)
+      : onOpenArchivedAgent(item);
+    if (!opened) {
+      openMenuAtTrigger(rowRef.current, rowMenuKey, "menu");
+    }
+  };
 
   return (
-    <Pressable
+    <View
       ref={rowRef}
       nativeID={rowMenuKey}
-      accessibilityRole="button"
-      accessibilityLabel={item.title}
-      onPress={() => openMenuAtTrigger(rowRef.current, rowMenuKey, "menu")}
-      onLongPress={() => openMenuAtTrigger(rowRef.current, rowMenuKey, "menu")}
-      onHoverIn={() => setHovered(true)}
-      onHoverOut={() => setHovered(false)}
-      style={(state) => [
-        styles.row,
-        styles.rowIndented,
-        sidebarCompact && styles.rowCompact,
+      style={[
+        styles.rowOuter,
+        sidebarCompact && styles.rowOuterCompact,
         {
-          backgroundColor: state.pressed
-            ? tokens.selectedBg
-            : hovered || isStateHovered(state)
-              ? tokens.hoverBg
-              : "transparent",
+          backgroundColor: isActive ? tokens.cardBg : "transparent",
+        },
+        isActive && {
+          borderColor: tokens.dark ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.05)",
+          borderWidth: StyleSheet.hairlineWidth,
         },
       ]}
       {...rowWebAttrs}
     >
-      <View style={styles.iconSlot}>
-        {useNativeProviderIcon && item.provider ? (
-          <ProviderIcon
-            provider={item.provider}
-            hostId={item.hostId || undefined}
-            size={13.5}
-            color={tokens.textTertiary}
-          />
-        ) : engineIcon ? (
-          <Icon icon={engineIcon} size={13.5} color={tokens.textTertiary} />
-        ) : null}
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={item.title}
+        onPress={handleOpenArchived}
+        onLongPress={() => openMenuAtTrigger(rowRef.current, rowMenuKey, "menu")}
+        style={(state) => [
+          styles.rowMain,
+          styles.rowIndented,
+          sidebarCompact && styles.rowMainCompact,
+          !enableWebHoverActions && state.pressed && !isActive && { backgroundColor: tokens.selectedBg },
+          enableWebHoverActions && state.pressed && !isActive && { opacity: 0.78 },
+        ]}
+      >
+        <View style={styles.iconSlot}>
+          {isEmptyWorkspace ? (
+            <Icon
+              name="Archive"
+              size={13}
+              color={isActive ? tokens.textPrimary : tokens.textTertiary}
+            />
+          ) : useNativeProviderIcon && item.provider ? (
+            <ProviderIcon
+              provider={item.provider}
+              hostId={item.hostId || undefined}
+              size={13.5}
+              color={isActive ? tokens.textPrimary : tokens.textTertiary}
+            />
+          ) : engineIcon ? (
+            <Icon
+              icon={engineIcon}
+              size={13.5}
+              color={isActive ? tokens.textPrimary : tokens.textTertiary}
+            />
+          ) : null}
+        </View>
 
-      <View style={styles.rowTextCol}>
-        <Text
-          numberOfLines={1}
-          style={[styles.rowTitle, styles.archivedRowTitle, { color: tokens.textSecondary }]}
-          {...CINDY_INK_MUTED_WEB}
-        >
-          {item.title}
-        </Text>
-        {subtitle ? (
+        <View style={styles.rowTextCol}>
           <Text
             numberOfLines={1}
-            style={[styles.rowSub, { color: tokens.textTertiary }]}
-            {...TS_IGNORE}
+            style={[
+              styles.rowTitle,
+              styles.archivedRowTitle,
+              {
+                color: isActive ? tokens.textEmphasis : tokens.textSecondary,
+                fontWeight: isActive ? "600" : "400",
+              },
+            ]}
+            {...(isActive ? CINDY_INK_PRIMARY_WEB : CINDY_INK_MUTED_WEB)}
           >
-            {subtitle}
+            {item.title}
           </Text>
-        ) : null}
-      </View>
-
-      <View style={styles.rowTrailing}>
-        {showHoverActions ? (
-          <View style={styles.hoverActions}>
-            <Pressable
-              ref={deleteBtnRef}
-              nativeID={deleteBtnDomId}
-              accessibilityRole="button"
-              accessibilityLabel={strings.actionDelete}
-              hitSlop={4}
-              onPress={(e) => {
-                e.stopPropagation();
-                openMenuAtTrigger(deleteBtnRef.current, deleteBtnDomId, "confirm-delete");
-              }}
-              style={(state) => [
-                styles.rowActionBtn,
-                {
-                  backgroundColor: state.pressed
-                    ? tokens.selectedBg
-                    : isStateHovered(state)
-                      ? tokens.dark
-                        ? "rgba(217, 31, 55, 0.18)"
-                        : "rgba(217, 31, 55, 0.09)"
-                      : "transparent",
-                },
-              ]}
+          {subtitle ? (
+            <Text
+              numberOfLines={1}
+              style={[styles.rowSub, { color: tokens.textTertiary }]}
+              {...TS_IGNORE}
             >
-              <Icon name="Trash2" size={12.5} color={CINDY_COLORS.statusError} />
-            </Pressable>
+              {subtitle}
+            </Text>
+          ) : null}
+        </View>
+
+        {!enableWebHoverActions && timeLabel ? (
+          <View style={styles.rowTrailing}>
+            <Text style={[styles.rowTime, { color: tokens.textTertiary }]} {...TS_IGNORE}>
+              {timeLabel}
+            </Text>
+          </View>
+        ) : null}
+      </Pressable>
+
+      {enableWebHoverActions ? (
+        <View style={styles.rowTrailing}>
+          <View style={styles.hoverActions} {...ROW_ACTIONS_WEB}>
+            {!isRemoteHost ? (
+              <Pressable
+                ref={deleteBtnRef}
+                nativeID={deleteBtnDomId}
+                accessibilityRole="button"
+                accessibilityLabel={strings.actionDelete}
+                hitSlop={4}
+                onPressIn={(e) => {
+                  e.stopPropagation();
+                }}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  openMenuAtTrigger(deleteBtnRef.current, deleteBtnDomId, "confirm-delete");
+                }}
+                style={(state) => [
+                  styles.rowActionBtn,
+                  {
+                    backgroundColor: state.pressed
+                      ? tokens.selectedBg
+                      : isStateHovered(state)
+                        ? tokens.dark
+                          ? "rgba(217, 31, 55, 0.18)"
+                          : "rgba(217, 31, 55, 0.09)"
+                        : "transparent",
+                  },
+                ]}
+              >
+                <Icon name="Trash2" size={12.5} color={CINDY_COLORS.statusError} />
+              </Pressable>
+            ) : null}
 
             <Pressable
               ref={moreBtnRef}
@@ -1905,13 +2013,16 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
               <Icon name="MoreHorizontal" size={13} color={tokens.textSecondary} />
             </Pressable>
           </View>
-        ) : timeLabel ? (
-          <Text style={[styles.rowTime, { color: tokens.textTertiary }]} {...TS_IGNORE}>
-            {timeLabel}
-          </Text>
-        ) : null}
-      </View>
-    </Pressable>
+          {timeLabel ? (
+            <View style={styles.rowMetaWrap} pointerEvents="none" {...ROW_META_WEB}>
+              <Text style={[styles.rowTime, { color: tokens.textTertiary }]} {...TS_IGNORE}>
+                {timeLabel}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
   );
 });
 
@@ -1936,11 +2047,15 @@ const CindyArchivedSection = memo(function CindyArchivedSection({
   tokens,
   strings,
   store,
+  activeAgentKeyChannel,
+  activeWsKeyChannel,
   menuCallbacks,
   registerRowMenu,
   onToggleExpand,
   onRefresh,
   onShowMore,
+  onOpenArchivedAgent,
+  onOpenArchivedWorkspace,
   onOpenFallbackModal,
 }: {
   expanded: boolean;
@@ -1963,11 +2078,15 @@ const CindyArchivedSection = memo(function CindyArchivedSection({
   tokens: CindySurfaceTokens;
   strings: CindyStrings;
   store: CindyRuntimeStore;
+  activeAgentKeyChannel: ActiveWsKeyChannel;
+  activeWsKeyChannel: ActiveWsKeyChannel;
   menuCallbacks: CindyWorkspaceMenuCallbacks;
   registerRowMenu: RegisterRowMenuFn;
   onToggleExpand: () => void;
   onRefresh: () => void;
   onShowMore: () => void;
+  onOpenArchivedAgent: (item: ArchivedAgentItem) => boolean;
+  onOpenArchivedWorkspace: (item: ArchivedAgentItem) => boolean;
   onOpenFallbackModal: (target: CindyWorkspaceActionTarget, mode: CindyWorkspaceMenuMode) => void;
 }) {
   const filteredItems = useMemo(() => {
@@ -1976,7 +2095,7 @@ const CindyArchivedSection = memo(function CindyArchivedSection({
     return items.filter((item) => {
       const modelMeta = store.findModelInfo(item.provider, item.model);
       const compactModel = compactModelDisplayName(item.model, modelMeta?.label);
-      const hay = `${item.title} ${item.secondaryTitle ?? ""} ${item.projectName} ${item.provider} ${item.model ?? ""} ${compactModel}`.toLowerCase();
+      const hay = `${item.title} ${item.secondaryTitle ?? ""} ${item.projectName} ${item.provider ?? ""} ${item.model ?? ""} ${compactModel}`.toLowerCase();
       return hay.includes(searchLower);
     });
   }, [expanded, items, searchLower, store, providers]);
@@ -2096,11 +2215,13 @@ const CindyArchivedSection = memo(function CindyArchivedSection({
             <>
               {visibleItems.map((item) => {
                 const isRemote =
-                  hasMultipleHosts && primaryHostId !== null && item.hostId !== primaryHostId;
+                  primaryHostId !== null && item.hostId !== primaryHostId;
                 return (
                   <CindyArchivedRow
-                    key={`${item.hostId}::${item.id}`}
+                    key={`${item.kind}::${item.hostId}::${item.id}`}
                     item={item}
+                    activeAgentKeyChannel={activeAgentKeyChannel}
+                    activeWsKeyChannel={activeWsKeyChannel}
                     isRemoteHost={isRemote}
                     hostLabel={hostLabels.get(item.hostId) ?? null}
                     showRemoteSignal={showRemoteSignal}
@@ -2114,6 +2235,8 @@ const CindyArchivedSection = memo(function CindyArchivedSection({
                     store={store}
                     menuCallbacks={menuCallbacks}
                     registerRowMenu={registerRowMenu}
+                    onOpenArchivedAgent={onOpenArchivedAgent}
+                    onOpenArchivedWorkspace={onOpenArchivedWorkspace}
                     onOpenFallbackModal={onOpenFallbackModal}
                   />
                 );
@@ -2172,7 +2295,32 @@ export function createCindySidebarView(options: {
     const paseo = usePaseo();
     const deleteWorkspace = useRpc(deleteWorkspaceRpc);
     const deleteAgent = useRpc(deleteAgentRpc);
-    const toast = useToast();
+    const nativeToast = useToast();
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+    const toast = useMemo<ToastApi>(
+      () => ({
+        show(message, options) {
+          if (
+            showCindyCenterWebToast(message, {
+              variant: options?.variant ?? "info",
+              durationMs: options?.durationMs,
+              theme: themeRef.current,
+            })
+          ) {
+            return;
+          }
+          nativeToast.show(message, options);
+        },
+        error(message) {
+          if (showCindyCenterWebToast(message, { variant: "error", theme: themeRef.current })) {
+            return;
+          }
+          nativeToast.error(message);
+        },
+      }),
+      [nativeToast],
+    );
     const settingsState = useSettings(cindyUiSettings);
     const handleSettingsError = useCallback(
       (err: string) => {
@@ -2223,14 +2371,45 @@ export function createCindySidebarView(options: {
     archivedExpandedRef.current = archivedExpanded;
     const archivedDirtyRef = useRef(false);
     const archivedFetchSeqRef = useRef(0);
+    const [localHostId, setLocalHostId] = useState<string | null>(null);
     const localHostIdRef = useRef<string | null>(null);
+    localHostIdRef.current = localHostId;
     const mountedRef = useRef(true);
     useEffect(() => {
       mountedRef.current = true;
+      void paseo.hosts
+        .list()
+        .then((res) => {
+          const selfId = res.self?.serverId?.trim() || null;
+          if (mountedRef.current && selfId) {
+            localHostIdRef.current = selfId;
+            setLocalHostId(selfId);
+          }
+        })
+        .catch(() => undefined);
       return () => {
         mountedRef.current = false;
       };
-    }, []);
+    }, [paseo]);
+
+    // Keep sidebar's archived empty-workspace rows in sync when purged or deleted from Settings.
+    useEffect(() => {
+      return store.subscribeDeletedWorkspaces(() => {
+        const liveOrphanIds = new Set(
+          store.getOrphanEmptyWorkspaces().map((item) => item.workspaceId),
+        );
+        setArchivedItems((prev) => {
+          let changed = false;
+          const next = prev.filter((item) => {
+            if (item.kind !== "empty-workspace") return true;
+            const keep = liveOrphanIds.has(item.workspaceId);
+            if (!keep) changed = true;
+            return keep;
+          });
+          return changed ? next : prev;
+        });
+      });
+    }, [store]);
 
     useEffect(() => {
       const trimmed = searchText.trim().toLowerCase();
@@ -2279,9 +2458,80 @@ export function createCindySidebarView(options: {
       };
     }, [rootDomId]);
 
+    const useIsoLayoutEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
+    useIsoLayoutEffect(() => attachCindySidebarRootFlag(), []);
+    useIsoLayoutEffect(() => {
+      syncCindySidebarRowHoverBg(tokens.hoverBg);
+    }, [tokens.hoverBg]);
+
+    // Push-based active workspace & archived-agent key channels so switching sessions only
+    // re-renders the previous active row and the new active row (never busting memoized bodies).
+    const activeWsKey = active.workspace?.key ?? null;
+    const activeWsKeyChannelRef = useRef<ActiveWsKeyChannel | null>(null);
+    if (!activeWsKeyChannelRef.current) {
+      let current: string | null = activeWsKey;
+      const listeners = new Set<() => void>();
+      activeWsKeyChannelRef.current = {
+        get: () => current,
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        set: (next) => {
+          if (current === next) return;
+          current = next;
+          for (const listener of listeners) {
+            listener();
+          }
+        },
+      };
+    }
+    const activeWsKeyChannel = activeWsKeyChannelRef.current;
+    useIsoLayoutEffect(() => {
+      activeWsKeyChannel.set(activeWsKey);
+    }, [activeWsKeyChannel, activeWsKey]);
+
+    const activeAgentKey = active.agent ? `${active.agent.hostId}::${active.agent.id}` : null;
+    const activeAgentKeyChannelRef = useRef<ActiveWsKeyChannel | null>(null);
+    if (!activeAgentKeyChannelRef.current) {
+      let current: string | null = activeAgentKey;
+      const listeners = new Set<() => void>();
+      activeAgentKeyChannelRef.current = {
+        get: () => current,
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        set: (next) => {
+          if (current === next) return;
+          current = next;
+          for (const listener of listeners) {
+            listener();
+          }
+        },
+      };
+    }
+    const activeAgentKeyChannel = activeAgentKeyChannelRef.current;
+    useIsoLayoutEffect(() => {
+      activeAgentKeyChannel.set(activeAgentKey);
+    }, [activeAgentKeyChannel, activeAgentKey]);
+
+    const navigationRef = useRef(navigation);
+    navigationRef.current = navigation;
+    const dismissRef = useRef(dismiss);
+    dismissRef.current = dismiss;
+    const compactLayoutRef = useRef(layout.compact);
+    compactLayoutRef.current = layout.compact;
+
     const hostInfo = useMemo(() => {
       const labels = new Map<string, string>();
-      const primaryHostId = hosts[0]?.serverId ?? null;
+      // Prefer daemon `self.serverId` when resolved so single-remote-host clients and
+      // multi-host rosters accurately detect remote vs local hosts.
+      const primaryHostId = localHostId ?? (hosts.length > 1 ? (hosts[0]?.serverId ?? null) : null);
       for (const h of hosts) {
         labels.set(h.serverId, h.label);
       }
@@ -2290,7 +2540,7 @@ export function createCindySidebarView(options: {
         primaryHostId,
         hasMultipleHosts: hosts.length > 1,
       };
-    }, [hosts]);
+    }, [hosts, localHostId]);
 
     // 1. Single top-level project catalog for ProjectRef lookups (`+` button & archive redirect)
     const projectRefs = useProjects();
@@ -2565,6 +2815,7 @@ export function createCindySidebarView(options: {
                 parseMs(agent.createdAt);
 
               hostItems.push({
+                kind: "agent",
                 id: agent.id,
                 hostId: target.hostId,
                 workspaceId: agent.workspaceId ?? "",
@@ -2596,10 +2847,14 @@ export function createCindySidebarView(options: {
           return { items: hostItems, hitCap };
         };
 
-        const settled = await Promise.allSettled(targets.map((t) => fetchHostArchived(t)));
+        const [settled] = await Promise.all([
+          Promise.allSettled(targets.map((t) => fetchHostArchived(t))),
+          store.refreshDeletedWorkspaces({ includeOrphans: true }).catch(() => undefined),
+        ]);
         if (!mountedRef.current || archivedFetchSeqRef.current !== seq) return;
 
         const collected = new Map<string, ArchivedAgentItem>();
+        const wsWithArchivedAgent = new Set<string>();
         let hitCap = false;
         let succeededHosts = 0;
         let firstError: string | null = null;
@@ -2609,9 +2864,10 @@ export function createCindySidebarView(options: {
             succeededHosts += 1;
             if (outcome.value.hitCap) hitCap = true;
             for (const item of outcome.value.items) {
-              const key = `${item.hostId}::${item.id}`;
+              const key = `agent::${item.hostId}::${item.id}`;
               if (!collected.has(key)) {
                 collected.set(key, item);
+                if (item.workspaceId) wsWithArchivedAgent.add(item.workspaceId);
               }
             }
           } else if (!firstError) {
@@ -2622,7 +2878,32 @@ export function createCindySidebarView(options: {
           }
         }
 
-        if (succeededHosts === 0) {
+        const localHostForOrphans =
+          resolvedLocalHostId ?? primaryHostIdRef.current ?? targets[0]?.hostId ?? "";
+        const orphanShells = store.getOrphanEmptyWorkspaces();
+        for (const ws of orphanShells) {
+          if (wsWithArchivedAgent.has(ws.workspaceId)) continue;
+          const folderName = extractFolderName(ws.cwd) || ws.displayName;
+          const title = (ws.title || ws.displayName || folderName || ws.workspaceId).trim();
+          const key = `empty-workspace::${localHostForOrphans}::${ws.workspaceId}`;
+          if (!collected.has(key)) {
+            collected.set(key, {
+              kind: "empty-workspace",
+              id: ws.workspaceId,
+              hostId: localHostForOrphans,
+              workspaceId: ws.workspaceId,
+              title,
+              secondaryTitle: strings.archivedEmptyWorkspaceTag,
+              projectName: folderName,
+              directory: ws.cwd,
+              provider: null,
+              model: null,
+              archivedMs: parseMs(ws.archivedAt),
+            });
+          }
+        }
+
+        if (succeededHosts === 0 && orphanShells.length === 0) {
           setArchivedError(firstError || strings.archivedLoadFailed);
           return;
         }
@@ -2648,7 +2929,7 @@ export function createCindySidebarView(options: {
           setArchivedLoading(false);
         }
       }
-    }, [paseo, strings.archivedLoadFailed]);
+    }, [paseo, store, strings.archivedEmptyWorkspaceTag, strings.archivedLoadFailed]);
 
     const handleToggleArchivedExpanded = useCallback(() => {
       setArchivedExpanded((prev) => {
@@ -2680,17 +2961,17 @@ export function createCindySidebarView(options: {
 
         const fallbackWorkspace = allVisibleRefsRef.current[0];
         if (fallbackWorkspace) {
-          navigation.openWorkspace(fallbackWorkspace);
+          navigationRef.current.openWorkspace(fallbackWorkspace);
           return;
         }
         const firstProject = projectRefsRef.current[0];
         if (firstProject) {
-          navigation.openProject(firstProject);
+          navigationRef.current.openProject(firstProject);
           return;
         }
         navigateToNewWorkspaceFallback();
       },
-      [navigation],
+      [],
     );
 
     const leaveWorkspaceIfActive = useCallback(
@@ -2705,7 +2986,7 @@ export function createCindySidebarView(options: {
         // Match Paseo's native archive redirect so we never land on a dead workspace screen.
         const preferredProject = projectRefByKeyRef.current.get(projectKey);
         if (preferredProject) {
-          navigation.openProject(preferredProject);
+          navigationRef.current.openProject(preferredProject);
           return;
         }
         const fallbackWorkspace = allVisibleRefsRef.current.find(
@@ -2714,17 +2995,17 @@ export function createCindySidebarView(options: {
             !(w.id === removingRef.id && w.hostId === removingRef.hostId),
         );
         if (fallbackWorkspace) {
-          navigation.openWorkspace(fallbackWorkspace);
+          navigationRef.current.openWorkspace(fallbackWorkspace);
           return;
         }
         const firstProject = projectRefsRef.current[0];
         if (firstProject) {
-          navigation.openProject(firstProject);
+          navigationRef.current.openProject(firstProject);
           return;
         }
         navigateToNewWorkspaceFallback();
       },
-      [navigation],
+      [],
     );
 
     // --- Context Menu & Row Action Callbacks ---
@@ -2923,7 +3204,6 @@ export function createCindySidebarView(options: {
     const handleDelete = useCallback(
       async (target: CindyWorkspaceActionTarget): Promise<boolean> => {
         if (target.isArchived) {
-          if (!target.agentId) return false;
           try {
             let resolvedHostId = target.hostId.trim();
             if (!resolvedHostId) {
@@ -2944,6 +3224,33 @@ export function createCindySidebarView(options: {
               toast.error(strings.toastDeleteFailed);
               return false;
             }
+
+            // Deleting an archived empty workspace shell (0 user conversations inside)
+            if (target.isEmptyWorkspace || (!target.agentId && target.workspaceId)) {
+              if (!target.workspaceId) return false;
+              const result = await deleteWorkspace({
+                workspaceId: target.workspaceId,
+                hostId: resolvedHostId,
+              });
+              if (!result.ok) {
+                toast.error(result.error || strings.toastDeleteFailed);
+                return false;
+              }
+              store.recordDeletedWorkspace(target.workspaceId);
+              setArchivedItems((prev) =>
+                prev.filter(
+                  (item) =>
+                    !(
+                      item.kind === "empty-workspace" &&
+                      item.workspaceId === target.workspaceId
+                    ),
+                ),
+              );
+              toast.show(strings.toastDeleted, { variant: "success", durationMs: 1800 });
+              return true;
+            }
+
+            if (!target.agentId) return false;
             const result = await deleteAgent({
               agentId: target.agentId,
               hostId: resolvedHostId,
@@ -2953,10 +3260,17 @@ export function createCindySidebarView(options: {
               toast.error(result.error || strings.toastDeleteFailed);
               return false;
             }
+            if (result.autoTombstonedWorkspaceId) {
+              store.recordDeletedWorkspace(result.autoTombstonedWorkspaceId);
+            }
             setArchivedItems((prev) =>
               prev.filter(
                 (item) =>
-                  !(item.id === target.agentId && (!resolvedHostId || item.hostId === resolvedHostId)),
+                  !(
+                    item.kind === "agent" &&
+                    item.id === target.agentId &&
+                    (!resolvedHostId || item.hostId === resolvedHostId)
+                  ),
               ),
             );
             leaveAgentIfActive(target.agentId, resolvedHostId);
@@ -2996,6 +3310,7 @@ export function createCindySidebarView(options: {
             toast.error(result.error || strings.toastDeleteFailed);
             return false;
           }
+          store.recordDeletedWorkspace(target.ref.id);
           leaveWorkspaceIfActive(target.ref, target.projectKey);
           if (archivedExpandedRef.current) {
             setArchivedItems((prev) =>
@@ -3024,6 +3339,7 @@ export function createCindySidebarView(options: {
         leaveWorkspaceIfActive,
         loadArchived,
         paseo,
+        store,
         toast,
         strings,
       ],
@@ -3085,47 +3401,71 @@ export function createCindySidebarView(options: {
       [],
     );
 
-    const activeWsKey = active.workspace?.key ?? null;
     const compactPlatform = layout.compact || Platform.OS !== "web";
 
-    const handleOpenWorkspace = useCallback(
-      (ref: WorkspaceRef) => {
-        navigation.openWorkspace(ref);
-        if (layout.compact) dismiss();
-      },
-      [navigation, layout.compact, dismiss],
-    );
+    const handleOpenWorkspace = useCallback((ref: WorkspaceRef) => {
+      navigationRef.current.openWorkspace(ref);
+      if (compactLayoutRef.current) dismissRef.current();
+    }, []);
 
-    const handleOpenAgent = useCallback(
-      (ref: AgentRef) => {
-        navigation.openAgent(ref);
-        if (layout.compact) dismiss();
-      },
-      [navigation, layout.compact, dismiss],
-    );
+    const handleOpenAgent = useCallback((ref: AgentRef) => {
+      navigationRef.current.openAgent(ref);
+      if (compactLayoutRef.current) dismissRef.current();
+    }, []);
 
-    const handleOpenProject = useCallback(
-      (ref: ProjectRef) => {
-        navigation.openProject(ref);
-        if (layout.compact) dismiss();
-      },
-      [navigation, layout.compact, dismiss],
-    );
+    const handleOpenProject = useCallback((ref: ProjectRef) => {
+      navigationRef.current.openProject(ref);
+      if (compactLayoutRef.current) dismissRef.current();
+    }, []);
+
+    const handleOpenArchivedAgent = useCallback((item: ArchivedAgentItem): boolean => {
+      const resolvedHostId =
+        item.hostId.trim() ||
+        localHostIdRef.current?.trim() ||
+        primaryHostIdRef.current?.trim() ||
+        "";
+      if (!resolvedHostId || !item.id) return false;
+      const agentRef: AgentRef = Object.freeze({
+        kind: "agent",
+        key: JSON.stringify([resolvedHostId, item.id]),
+        hostId: resolvedHostId,
+        id: item.id,
+      });
+      navigationRef.current.openAgent(agentRef);
+      if (compactLayoutRef.current) dismissRef.current();
+      return true;
+    }, []);
+
+    const handleOpenArchivedWorkspace = useCallback((item: ArchivedAgentItem): boolean => {
+      const resolvedHostId =
+        item.hostId.trim() ||
+        localHostIdRef.current?.trim() ||
+        primaryHostIdRef.current?.trim() ||
+        "";
+      if (!resolvedHostId || !item.workspaceId) return false;
+      const wsRef: WorkspaceRef = Object.freeze({
+        kind: "workspace",
+        key: JSON.stringify([resolvedHostId, item.workspaceId]),
+        hostId: resolvedHostId,
+        id: item.workspaceId,
+      });
+      navigationRef.current.openWorkspace(wsRef);
+      if (compactLayoutRef.current) dismissRef.current();
+      return true;
+    }, []);
 
     const renderRow = useCallback(
       (wsRef: WorkspaceRef, rowSection: string, indented: boolean) => {
         const key = wsRef.key;
         const isRemote =
-          hostInfo.hasMultipleHosts &&
-          hostInfo.primaryHostId !== null &&
-          wsRef.hostId !== hostInfo.primaryHostId;
+          hostInfo.primaryHostId !== null && wsRef.hostId !== hostInfo.primaryHostId;
         return (
           <CindyWorkspaceRow
             key={`${rowSection}:${key}`}
             wsRef={wsRef}
             rowSection={rowSection}
             primaryAgentRef={primaryAgentMap.get(key) ?? null}
-            isActive={activeWsKey === key}
+            activeWsKeyChannel={activeWsKeyChannel}
             isRemoteHost={isRemote}
             hostLabel={hostInfo.labels.get(wsRef.hostId) ?? null}
             compactPlatform={compactPlatform}
@@ -3147,7 +3487,7 @@ export function createCindySidebarView(options: {
       [
         hostInfo,
         primaryAgentMap,
-        activeWsKey,
+        activeWsKeyChannel,
         compactPlatform,
         displayConfig,
         providers,
@@ -3353,11 +3693,15 @@ export function createCindySidebarView(options: {
             tokens={tokens}
             strings={strings}
             store={store}
+            activeAgentKeyChannel={activeAgentKeyChannel}
+            activeWsKeyChannel={activeWsKeyChannel}
             menuCallbacks={menuCallbacks}
             registerRowMenu={registerRowMenu}
             onToggleExpand={handleToggleArchivedExpanded}
             onRefresh={handleRefreshArchived}
             onShowMore={handleShowMoreArchived}
+            onOpenArchivedAgent={handleOpenArchivedAgent}
+            onOpenArchivedWorkspace={handleOpenArchivedWorkspace}
             onOpenFallbackModal={handleOpenFallbackModal}
           />
         </ScrollView>
@@ -3482,20 +3826,35 @@ const styles = StyleSheet.create({
   folderItems: {
     gap: 1.5,
   },
-  row: {
+  rowOuter: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingRight: 9,
+    borderRadius: 10,
+  },
+  rowOuterCompact: {
+    borderRadius: 8,
+  },
+  rowMain: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingHorizontal: 9,
+    paddingLeft: 9,
     paddingVertical: 7,
     borderRadius: 10,
   },
   rowIndented: {
     paddingLeft: 14,
   },
-  rowCompact: {
+  rowMainCompact: {
     paddingVertical: 5,
     borderRadius: 8,
+  },
+  rowMetaWrap: {
+    alignItems: "flex-end",
+    justifyContent: "center",
   },
   iconSlot: {
     width: 18,

@@ -5,7 +5,7 @@ import {
   useComposers,
   usePaseo,
 } from "@getpaseo/plugin/client";
-import { Icon, ProviderIcon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ProviderIcon, ScrollView, TextInput, useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import {
   memo,
   useCallback,
@@ -34,6 +34,7 @@ import {
   deriveCindySurfaceTokens,
   effortTierColor,
   formatShortEffortLabel,
+  getBalancedBrandPillColors,
   getEngineBrandColor,
   withAlpha,
 } from "./palette";
@@ -47,6 +48,7 @@ import {
   isNarrowWebViewport,
   measureCindyElementRect,
   openNativeModelPickerForActiveComposer,
+  showCindyCenterWebToast,
 } from "./web";
 
 const TS_IGNORE = (
@@ -108,10 +110,26 @@ const HOVER_ROW = (
   Platform.OS === "web" ? { dataSet: { cindyHoverRow: "1" } } : {}
 ) as Pick<ViewProps, never>;
 
-function railActiveProps(isActive: boolean, dark: boolean): Pick<ViewProps, never> {
+function railActiveProps(
+  isActive: boolean,
+  dark: boolean,
+  glidingReady = false,
+): Pick<ViewProps, never> {
   if (Platform.OS !== "web" || !isActive) return TS_IGNORE;
+  if (glidingReady) {
+    return {
+      dataSet: { cindyRailActiveGliding: dark ? "dark" : "light", tsIgnore: "1", pfdIgnore: "1" },
+    } as Pick<ViewProps, never>;
+  }
   return {
     dataSet: { cindyRailActive: dark ? "dark" : "light", tsIgnore: "1", pfdIgnore: "1" },
+  } as Pick<ViewProps, never>;
+}
+
+function railPillProps(dark: boolean): Pick<ViewProps, never> {
+  if (Platform.OS !== "web") return {};
+  return {
+    dataSet: { cindyRailPill: dark ? "dark" : "light", tsIgnore: "1", pfdIgnore: "1" },
   } as Pick<ViewProps, never>;
 }
 
@@ -127,6 +145,91 @@ interface FlattenedModelRow {
   readonly providerLabel: string;
   readonly model: ProviderModelInfo;
   readonly isCurrentEngine: boolean;
+}
+
+interface PartitionedProviderSection {
+  readonly subgroups: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string | null;
+    readonly rows: readonly FlattenedModelRow[];
+  }>;
+  readonly fold: {
+    readonly label: string;
+    readonly rows: readonly FlattenedModelRow[];
+  } | null;
+}
+
+function partitionProviderRows(
+  entry: ProviderCatalogEntry,
+  rows: readonly FlattenedModelRow[],
+  strings: CindyStrings,
+): PartitionedProviderSection {
+  if (entry.modelGroups && entry.modelGroups.length > 0) {
+    const byId = new Map(rows.map((r) => [r.model.id, r]));
+    const subgroups: Array<{ key: string; label: string | null; rows: FlattenedModelRow[] }> = [];
+    for (let i = 0; i < entry.modelGroups.length; i += 1) {
+      const grp = entry.modelGroups[i];
+      const picked: FlattenedModelRow[] = [];
+      for (const id of grp.modelIds) {
+        const hit = byId.get(id);
+        if (!hit) continue;
+        picked.push(hit);
+        byId.delete(id);
+      }
+      if (picked.length > 0) {
+        subgroups.push({
+          key: `g-${i}`,
+          label: grp.label === entry.label ? null : grp.label,
+          rows: picked,
+        });
+      }
+    }
+    if (subgroups.length > 0) {
+      const remaining = Array.from(byId.values());
+      return {
+        subgroups,
+        fold:
+          remaining.length > 0
+            ? { label: strings.groupMoreModels, rows: remaining }
+            : null,
+      };
+    }
+  }
+
+  if (entry.shownModels && entry.shownModels.length > 0) {
+    const byId = new Map(rows.map((r) => [r.model.id, r]));
+    const primary: FlattenedModelRow[] = [];
+    for (const id of entry.shownModels) {
+      const hit = byId.get(id);
+      if (!hit) continue;
+      primary.push(hit);
+      byId.delete(id);
+    }
+    if (primary.length > 0) {
+      const remaining = Array.from(byId.values());
+      return {
+        subgroups: [{ key: "primary", label: null, rows: primary }],
+        fold:
+          remaining.length > 0
+            ? { label: strings.groupMoreModels, rows: remaining }
+            : null,
+      };
+    }
+  }
+
+  const current = rows.filter((r) => !r.model.legacy);
+  const legacy = rows.filter((r) => Boolean(r.model.legacy));
+  if (current.length > 0 && legacy.length > 0) {
+    return {
+      subgroups: [{ key: "current", label: null, rows: current }],
+      fold: { label: strings.groupOlderModels, rows: legacy },
+    };
+  }
+
+  return {
+    subgroups: [{ key: "all", label: null, rows }],
+    fold: null,
+  };
 }
 
 interface OptimisticSelection {
@@ -559,7 +662,32 @@ export function createCindyModelPickerPopover(options: {
     const paseo = usePaseo();
     const composers = useComposers(agentId ? { agentId } : { focused: true });
     const composer = composers[0] ?? null;
-    const toast = useToast();
+    const nativeToast = useToast();
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+    const toast = useMemo<ToastApi>(
+      () => ({
+        show(message, options) {
+          if (
+            showCindyCenterWebToast(message, {
+              variant: options?.variant ?? "info",
+              durationMs: options?.durationMs,
+              theme: themeRef.current,
+            })
+          ) {
+            return;
+          }
+          nativeToast.show(message, options);
+        },
+        error(message) {
+          if (showCindyCenterWebToast(message, { variant: "error", theme: themeRef.current })) {
+            return;
+          }
+          nativeToast.error(message);
+        },
+      }),
+      [nativeToast],
+    );
 
     const settings = useSyncExternalStore(store.subscribeSettings, store.getSettings);
     const providers = useSyncExternalStore(store.subscribeProviders, store.getProviders);
@@ -721,6 +849,7 @@ export function createCindyModelPickerPopover(options: {
     // Rail filter: "all" or specific provider id
     const [railFilter, setRailFilter] = useState<string>("all");
     const [searchText, setSearchText] = useState("");
+    const [expandedFolds, setExpandedFolds] = useState<Record<string, boolean>>({});
     const [showFlyout, setShowFlyout] = useState<boolean>(
       !layout.compact && settings.showSideFlyoutByDefault,
     );
@@ -1138,12 +1267,55 @@ export function createCindyModelPickerPopover(options: {
     const handleResetInspected = useCallback(
       (row: FlattenedModelRow, isRowActive: boolean) => {
         if (isRowActive) {
-          if (row.model.defaultThinkingOptionId && activeThinkingId !== row.model.defaultThinkingOptionId) {
-            handleSelectEffort(row, row.model.defaultThinkingOptionId);
-          }
-          if (activeFastMode) {
-            handleToggleFast(row, false);
-          }
+          const needEffortReset = Boolean(
+            row.model.defaultThinkingOptionId &&
+              activeThinkingId !== row.model.defaultThinkingOptionId,
+          );
+          const rowFastSpec = activeFastMode
+            ? resolveFastModeSpec(
+                row.provider,
+                getControlsFor(row.provider, row.model.id),
+                composer,
+              )
+            : null;
+          const needFastReset = Boolean(activeFastMode && rowFastSpec);
+          if (!needEffortReset && !needFastReset) return;
+
+          const nextThinkingId = needEffortReset
+            ? row.model.defaultThinkingOptionId
+            : activeThinkingId;
+          const nextFastMode = needFastReset ? false : activeFastMode;
+          const seq = ++actionSeqRef.current;
+          setOptimistic({
+            provider: activeProvider,
+            modelId: activeModelId,
+            thinkingId: nextThinkingId,
+            fastMode: nextFastMode,
+          });
+
+          void (async () => {
+            try {
+              if (needEffortReset && row.model.defaultThinkingOptionId) {
+                await composer.setThinking(row.model.defaultThinkingOptionId);
+              }
+              if (seq !== actionSeqRef.current) return;
+              if (needFastReset && rowFastSpec) {
+                await composer.setOptions(buildFastModePatch(rowFastSpec, false));
+              }
+              if (seq !== actionSeqRef.current) return;
+              store.updateFavoritePreset(row.provider, row.model.id, {
+                ...(needEffortReset ? { thinkingOptionId: row.model.defaultThinkingOptionId } : {}),
+                ...(needFastReset ? { fastMode: false } : {}),
+              });
+            } catch (err) {
+              if (seq === actionSeqRef.current) {
+                setOptimistic(null);
+                toast.error(
+                  strings.toastSwitchFailed(err instanceof Error ? err.message : String(err)),
+                );
+              }
+            }
+          })();
           return;
         }
         // When inspecting an inactive model, only reset its saved favorite preset in place —
@@ -1155,7 +1327,18 @@ export function createCindyModelPickerPopover(options: {
           });
         }
       },
-      [handleSelectEffort, handleToggleFast, activeThinkingId, activeFastMode, favoriteMap, store],
+      [
+        composer,
+        activeProvider,
+        activeModelId,
+        activeThinkingId,
+        activeFastMode,
+        getControlsFor,
+        favoriteMap,
+        store,
+        strings,
+        toast,
+      ],
     );
 
     const handleToggleStar = useCallback(
@@ -1555,6 +1738,33 @@ export function createCindyModelPickerPopover(options: {
       );
     };
 
+    const railOffsetsRef = useRef<Record<string, { x: number; y: number }>>({});
+    const [railPillPos, setRailPillPos] = useState<{ x: number; y: number } | null>(null);
+
+    const recordRailPos = useCallback(
+      (key: string, x: number, y: number) => {
+        if (Platform.OS !== "web") return;
+        const prev = railOffsetsRef.current[key];
+        if (prev && Math.abs(prev.x - x) <= 0.5 && Math.abs(prev.y - y) <= 0.5) return;
+        const next = { x, y };
+        railOffsetsRef.current[key] = next;
+        if (key === railFilter) {
+          setRailPillPos(next);
+        }
+      },
+      [railFilter],
+    );
+
+    useEffect(() => {
+      if (Platform.OS !== "web") return;
+      const pos = railOffsetsRef.current[railFilter];
+      if (pos) {
+        setRailPillPos(pos);
+      }
+    }, [railFilter]);
+
+    const railGlidingReady = Platform.OS === "web" && railPillPos !== null;
+
     const renderMainPanel = () => (
       <View
         style={[
@@ -1580,25 +1790,43 @@ export function createCindyModelPickerPopover(options: {
         {/* 48px Left Source Rail (scrollable so >9 enabled providers never clip) */}
         <ScrollView
           style={[styles.rail, { borderRightColor: tokens.border }]}
-          contentContainerStyle={styles.railContent}
+          contentContainerStyle={[styles.railContent, { position: "relative" }]}
           showsVerticalScrollIndicator={false}
         >
+          {railGlidingReady && railPillPos ? (
+            <View
+              pointerEvents="none"
+              {...railPillProps(tokens.dark)}
+              style={[
+                styles.railGlidePill,
+                {
+                  left: railPillPos.x,
+                  backgroundColor: tokens.ctaBg,
+                  transform: [{ translateY: railPillPos.y }],
+                },
+              ]}
+            />
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={strings.tabAll}
+            onLayout={(e) => recordRailPos("all", e.nativeEvent.layout.x, e.nativeEvent.layout.y)}
             onPress={() => setRailFilter("all")}
             style={(state) => [
               styles.railBtn,
               {
+                zIndex: 1,
                 backgroundColor:
                   railFilter === "all"
-                    ? tokens.ctaBg
+                    ? railGlidingReady
+                      ? "transparent"
+                      : tokens.ctaBg
                     : isStateHovered(state)
                       ? tokens.hoverBg
                       : "transparent",
               },
             ]}
-            {...railActiveProps(railFilter === "all", tokens.dark)}
+            {...railActiveProps(railFilter === "all", tokens.dark, railGlidingReady)}
           >
             <Icon
               name="LayoutGrid"
@@ -1622,18 +1850,24 @@ export function createCindyModelPickerPopover(options: {
                 key={entry.provider}
                 accessibilityRole="button"
                 accessibilityLabel={entry.label}
+                onLayout={(e) =>
+                  recordRailPos(entry.provider, e.nativeEvent.layout.x, e.nativeEvent.layout.y)
+                }
                 onPress={() => setRailFilter(entry.provider)}
                 style={(state) => [
                   styles.railBtn,
                   {
+                    zIndex: 1,
                     backgroundColor: active
-                      ? tokens.ctaBg
+                      ? railGlidingReady
+                        ? "transparent"
+                        : tokens.ctaBg
                       : isStateHovered(state)
                         ? tokens.hoverBg
                         : "transparent",
                   },
                 ]}
-                {...railActiveProps(active, tokens.dark)}
+                {...railActiveProps(active, tokens.dark, railGlidingReady)}
               >
                 {!hasCustomCindyIcon(entry.provider) && typeof ProviderIcon === "function" ? (
                   <ProviderIcon provider={entry.provider} size={15} color={iconColor} />
@@ -1739,6 +1973,20 @@ export function createCindyModelPickerPopover(options: {
                 const isCurr =
                   activeProvider &&
                   entry.provider.toLowerCase() === activeProvider.toLowerCase();
+                const partitioned = partitionProviderRows(entry, rows, strings);
+                const activeInFold = Boolean(
+                  partitioned.fold &&
+                    isCurr &&
+                    activeModelId &&
+                    partitioned.fold.rows.some((r) => r.model.id === activeModelId),
+                );
+                const foldExpanded =
+                  Boolean(expandedFolds[entry.provider]) ||
+                  queryLower.length > 0 ||
+                  activeInFold;
+                const balancedCurrPill = isCurr
+                  ? getBalancedBrandPillColors(entry.provider, theme)
+                  : null;
                 return (
                   <View key={entry.provider} style={styles.groupBlock}>
                     <View style={styles.groupHead}>
@@ -1748,10 +1996,25 @@ export function createCindyModelPickerPopover(options: {
                       >
                         {entry.label}
                       </Text>
-                      {isCurr ? (
-                        <Text style={[styles.groupMeta, { color: tokens.textTertiary }]}>
-                          {strings.groupCurrentEngine}
-                        </Text>
+                      {isCurr && balancedCurrPill ? (
+                        <View
+                          style={[
+                            styles.currEngineBadge,
+                            {
+                              backgroundColor: balancedCurrPill.bg,
+                              borderColor: balancedCurrPill.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.currEngineBadgeText,
+                              { color: balancedCurrPill.text },
+                            ]}
+                          >
+                            {strings.groupCurrentEngine}
+                          </Text>
+                        </View>
                       ) : isRunningAgentContext ? (
                         <Pressable
                           accessibilityRole="button"
@@ -1768,7 +2031,55 @@ export function createCindyModelPickerPopover(options: {
                         </Text>
                       )}
                     </View>
-                    {rows.map((row) => renderRowItem(row, `prov-${entry.provider}`))}
+                    {partitioned.subgroups.map((sg) => (
+                      <View key={`${entry.provider}:${sg.key}`} style={styles.subgroupBlock}>
+                        {sg.label ? (
+                          <Text
+                            style={[styles.subgroupLabel, { color: tokens.textTertiary }]}
+                            numberOfLines={1}
+                            {...TS_IGNORE}
+                          >
+                            {sg.label}
+                          </Text>
+                        ) : null}
+                        {sg.rows.map((row) => renderRowItem(row, `prov-${entry.provider}`))}
+                      </View>
+                    ))}
+                    {partitioned.fold ? (
+                      <View style={styles.foldBlock}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            setExpandedFolds((prev) => ({
+                              ...prev,
+                              [entry.provider]: !foldExpanded,
+                            }))
+                          }
+                          style={(state) => [
+                            styles.foldToggleBtn,
+                            {
+                              backgroundColor: isStateHovered(state)
+                                ? tokens.hoverBg
+                                : "transparent",
+                            },
+                          ]}
+                        >
+                          <Icon
+                            name={foldExpanded ? "ChevronDown" : "ChevronRight"}
+                            size={11.5}
+                            color={tokens.textTertiary}
+                          />
+                          <Text style={[styles.foldToggleText, { color: tokens.textTertiary }]}>
+                            {partitioned.fold.label} ({partitioned.fold.rows.length})
+                          </Text>
+                        </Pressable>
+                        {foldExpanded
+                          ? partitioned.fold.rows.map((row) =>
+                              renderRowItem(row, `prov-${entry.provider}-fold`),
+                            )
+                          : null}
+                      </View>
+                    ) : null}
                   </View>
                 );
               })
@@ -2011,6 +2322,15 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     position: "relative",
   },
+  railGlidePill: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    width: 34,
+    height: 36,
+    borderRadius: 8,
+    zIndex: 0,
+  },
   railDivider: {
     width: 22,
     height: StyleSheet.hairlineWidth,
@@ -2089,6 +2409,42 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
   },
   groupMetaAction: {
+    fontSize: 10.5,
+    fontWeight: "500",
+  },
+  currEngineBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 9999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  currEngineBadgeText: {
+    fontSize: 10,
+    fontWeight: "600",
+  },
+  subgroupBlock: {
+    gap: 2,
+  },
+  subgroupLabel: {
+    fontSize: 10,
+    fontWeight: "500",
+    paddingHorizontal: 9,
+    paddingTop: 4,
+    paddingBottom: 1,
+  },
+  foldBlock: {
+    gap: 2,
+    marginTop: 2,
+  },
+  foldToggleBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 7,
+  },
+  foldToggleText: {
     fontSize: 10.5,
     fontWeight: "500",
   },

@@ -937,9 +937,17 @@ async function inspectClaudeFile(filePath: string): Promise<ParsedInspectionBund
       }
       const msg = obj.message as Record<string, unknown> | undefined;
       const content = msg?.content;
-      const isHuman = typeof content === "string" || (obj.origin as Record<string, unknown> | undefined)?.kind === "human";
+      const isTaskNotification =
+        typeof content === "string" && content.trimStart().startsWith("<task-notification>");
+      const isHuman =
+        !isTaskNotification &&
+        (typeof content === "string" ||
+          (obj.origin as Record<string, unknown> | undefined)?.kind === "human");
       const nextStep = Math.max(1, msgOrder.length + 1);
-      if (isHuman) {
+      if (isTaskNotification) {
+        const tok = estimateTokensFromText(content);
+        pendingTool += tok;
+      } else if (isHuman) {
         turns += 1;
         const str = typeof content === "string" ? content : JSON.stringify(content ?? "");
         const tok = estimateTokensFromText(str);
@@ -1635,6 +1643,10 @@ async function inspectCodexFile(filePath: string): Promise<ParsedInspectionBundl
       } else if (pType === "reasoning") {
         const str = JSON.stringify(payload.summary ?? payload.content ?? "");
         rawCat.assistant += estimateTokensFromText(str);
+      } else if (pType === "web_search_call") {
+        const tok = estimateTokensFromValue(payload);
+        rawCat.tool_io += tok;
+        recordToolStat(toolMap, "web_search", tok, 0, false);
       } else if (pType === "custom_tool_call" || pType === "function_call") {
         const tok = estimateTokensFromValue(payload);
         rawCat.tool_io += tok;

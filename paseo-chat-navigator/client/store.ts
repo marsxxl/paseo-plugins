@@ -1,6 +1,7 @@
 import { settingsRpc, type PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import type { ToastApi, ToastVariant } from "@getpaseo/plugin/client/ui";
+import { useToast, type ToastApi, type ToastVariant } from "@getpaseo/plugin/client/ui";
+import { useMemo, useRef } from "react";
 import {
   chatNavigatorSettings,
   ChatNavigatorSettingsSchema,
@@ -10,7 +11,41 @@ import {
   type ToolCompactionMode,
 } from "../shared/contracts";
 import { getCopy, resolveLocale, type NavigatorCopy, type ResolvedLocale } from "./i18n";
-import { showFallbackWebToast, type OutlineSnapshotHint, type OutlineTurnMatchHint } from "./web";
+import { showCenterWebToast, type OutlineSnapshotHint, type OutlineTurnMatchHint } from "./web";
+
+export function useCenterToast(theme?: PluginTheme | null): ToastApi {
+  const nativeToast = useToast();
+  const themeRef = useRef<PluginTheme | null>(theme ?? null);
+  themeRef.current = theme ?? null;
+  return useMemo<ToastApi>(
+    () => ({
+      show(message, options) {
+        if (
+          showCenterWebToast(message, {
+            variant: options?.variant ?? "info",
+            durationMs: options?.durationMs,
+            theme: themeRef.current,
+          })
+        ) {
+          return;
+        }
+        nativeToast.show(message, options);
+      },
+      error(message) {
+        if (
+          showCenterWebToast(message, {
+            variant: "error",
+            theme: themeRef.current,
+          })
+        ) {
+          return;
+        }
+        nativeToast.error(message);
+      },
+    }),
+    [nativeToast],
+  );
+}
 
 type StrKey = string;
 
@@ -159,11 +194,11 @@ export class ChatNavigatorStore {
   }
 
   pushToast(message: string, variant: ToastVariant = "info"): void {
-    const toast = this.getActiveToast();
-    if (!toast) {
-      showFallbackWebToast(message, variant);
+    if (showCenterWebToast(message, { variant, durationMs: 2400, theme: this.getTheme() })) {
       return;
     }
+    const toast = this.getActiveToast();
+    if (!toast) return;
     if (variant === "error") {
       toast.error(message);
     } else {

@@ -161,6 +161,21 @@ export interface BoardStrings {
   setResetLabel: string;
   setResetHint: string;
   setResetBtn: string;
+  setSidebarStyleLabel: string;
+  setSidebarStyleHint: string;
+  setStyleClassic: string;
+  setStyleOverview: string;
+  sidebarOverviewTotal: (n: number) => string;
+  sidebarOverviewSubtasksToggle: string;
+  navActionPrevLane: string;
+  navActionNextCard: string;
+  navActionPrevCard: string;
+  navActionNextLane: string;
+  previewChatHint: string;
+  previewBackToOverview: string;
+  foldShowMore: string;
+  foldShowLess: string;
+  markChildRead: string;
 }
 
 const ZH: BoardStrings = {
@@ -332,6 +347,21 @@ const ZH: BoardStrings = {
   setResetLabel: "恢复默认设置",
   setResetHint: "将任务看板的所有布局与显示选项恢复为默认",
   setResetBtn: "恢复默认",
+  setSidebarStyleLabel: "侧边栏入口样式",
+  setSidebarStyleHint: "「分组总览卡」在侧边栏直接展示各泳道独立计数与子任务开关，点击任一格可直达对应泳道；「经典单行」适合搭配极简侧边栏。",
+  setStyleClassic: "经典单行 + 计数徽章",
+  setStyleOverview: "分组总览卡片（Paseo 0.21+）",
+  sidebarOverviewTotal: (n) => `${n} 个任务`,
+  sidebarOverviewSubtasksToggle: "切换子任务显示",
+  navActionPrevLane: "看板：移到上一泳道",
+  navActionNextCard: "看板：移到下一张卡片",
+  navActionPrevCard: "看板：移到上一张卡片",
+  navActionNextLane: "看板：移到下一泳道",
+  previewChatHint: "对话预览 · 不自动标为已读",
+  previewBackToOverview: "← 概览 (Esc)",
+  foldShowMore: "展开全文",
+  foldShowLess: "收起",
+  markChildRead: "标为已读",
 };
 
 const EN: BoardStrings = {
@@ -505,6 +535,21 @@ const EN: BoardStrings = {
   setResetLabel: "Reset Settings",
   setResetHint: "Restore all Tasks Board layout and display defaults.",
   setResetBtn: "Reset",
+  setSidebarStyleLabel: "Sidebar Entry Style",
+  setSidebarStyleHint: "Grouped Overview shows per-lane counters and a quick subtasks switch right in the sidebar; Classic keeps a compact single row.",
+  setStyleClassic: "Classic Single Row",
+  setStyleOverview: "Grouped Overview Card (Paseo 0.21+)",
+  sidebarOverviewTotal: (n) => (n === 1 ? "1 task" : `${n} tasks`),
+  sidebarOverviewSubtasksToggle: "Toggle subtasks visibility",
+  navActionPrevLane: "Tasks Board: Previous lane",
+  navActionNextCard: "Tasks Board: Next card",
+  navActionPrevCard: "Tasks Board: Previous card",
+  navActionNextLane: "Tasks Board: Next lane",
+  previewChatHint: "Preview · Keeps unread status",
+  previewBackToOverview: "← Overview (Esc)",
+  foldShowMore: "Show more",
+  foldShowLess: "Show less",
+  markChildRead: "Mark read",
 };
 
 export function getBoardStrings(locale: ResolvedLocale): BoardStrings {

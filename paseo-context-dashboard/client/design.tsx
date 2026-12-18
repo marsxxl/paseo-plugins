@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
-import type { ReactNode } from "react";
-import { Platform, Pressable, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { Icon, ProviderIcon, useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Platform, Pressable, Text, View, type StyleProp, type TextStyle, type ViewProps, type ViewStyle } from "react-native";
 import {
   isAntigravityProvider,
   isCompactionDrop,
@@ -10,7 +10,36 @@ import {
 } from "../shared/contracts.js";
 import type { FontDensity } from "../shared/settings.js";
 import { makeVendorSvg } from "./icons.js";
-import { isWebDocumentDark } from "./web.js";
+import { ensureDashboardMotionStyles, isWebDocumentDark, showCenterWebToast } from "./web.js";
+
+export function useCenterToast(theme?: PluginTheme | null): ToastApi {
+  const nativeToast = useToast();
+  const themeRef = useRef<PluginTheme | null>(theme ?? null);
+  themeRef.current = theme ?? null;
+  return useMemo<ToastApi>(
+    () => ({
+      show(message, options) {
+        if (
+          showCenterWebToast(message, {
+            variant: options?.variant ?? "info",
+            durationMs: options?.durationMs,
+            theme: themeRef.current,
+          })
+        ) {
+          return;
+        }
+        nativeToast.show(message, options);
+      },
+      error(message) {
+        if (showCenterWebToast(message, { variant: "error", theme: themeRef.current })) {
+          return;
+        }
+        nativeToast.error(message);
+      },
+    }),
+    [nativeToast],
+  );
+}
 
 /**
  * V3 Paper Precision Instrument visual tokens calibrated for both Paseo Light (warm stone)
@@ -459,23 +488,116 @@ export function getOpticalPillShadow(theme: PluginTheme): ViewStyle {
 }
 
 /**
- * Progressive frosted glass veil for sticky dashboard toolbar when scrolled > 6px.
+ * Crisp opaque sticky toolbar veil when scrolled > 6px (zero backdrop-filter GPU cost).
  */
 export function getStickyToolbarStyle(theme: PluginTheme, scrolled: boolean): ViewStyle {
   if (Platform.OS !== "web" || !scrolled) return {};
   const dark = isDarkTheme(theme);
   return webStyle({
-    backgroundColor: dark ? "rgba(18, 19, 23, 0.82)" : "rgba(239, 238, 233, 0.82)",
-    backdropFilter: "blur(18px) saturate(1.4)",
-    WebkitBackdropFilter: "blur(18px) saturate(1.4)",
+    backgroundColor: theme.colors.surface0,
     boxShadow: dark
-      ? "0 8px 22px -12px rgba(0, 0, 0, 0.62), inset 0 -1px 0 rgba(218, 230, 255, 0.085)"
-      : "0 8px 20px -12px rgba(23, 22, 21, 0.18), inset 0 -1px 0 rgba(23, 22, 21, 0.085)",
+      ? "0 8px 20px -12px rgba(0, 0, 0, 0.62), inset 0 -1px 0 rgba(218, 230, 255, 0.085)"
+      : "0 8px 18px -12px rgba(23, 22, 21, 0.16), inset 0 -1px 0 rgba(23, 22, 21, 0.085)",
   });
 }
 
+const WEB_TACTILE_PROPS = (
+  Platform.OS === "web" ? { dataSet: { ctxTactile: "1" } } : {}
+) as Record<string, unknown>;
+
 /**
- * Tactile cross-platform button with subtle press scale and opacity feedback.
+ * Zero-idle-power Odometer numeral readout (inspired by dinggao.design KPI odometer).
+ * Only digits that actually change since the previous render run a single 210ms CSS
+ * compositor vertical roll; initial mount and idle states render static text at 0% CPU.
+ */
+export const OdometerText = memo(function OdometerText({
+  value,
+  style,
+}: {
+  value: string;
+  style?: StyleProp<TextStyle>;
+}) {
+  const isWeb = Platform.OS === "web";
+  const lastCommittedRef = useRef<string>(value);
+  const [anim, setAnim] = useState<{
+    prev: string | null;
+    dir: "up" | "down";
+    slot: "a" | "b";
+    animating: boolean;
+  }>({ prev: null, dir: "up", slot: "a", animating: false });
+
+  useEffect(() => {
+    if (isWeb) ensureDashboardMotionStyles();
+  }, [isWeb]);
+
+  useEffect(() => {
+    const prevValue = lastCommittedRef.current;
+    if (!isWeb || prevValue === value) {
+      lastCommittedRef.current = value;
+      return;
+    }
+    lastCommittedRef.current = value;
+    const prevNum = Number(prevValue.replace(/[^0-9.-]/g, ""));
+    const nextNum = Number(value.replace(/[^0-9.-]/g, ""));
+    const nextDir: "up" | "down" =
+      Number.isFinite(prevNum) && Number.isFinite(nextNum) && prevNum !== nextNum
+        ? nextNum >= prevNum
+          ? "up"
+          : "down"
+        : "up";
+    setAnim((cur) => ({
+      prev: prevValue,
+      dir: nextDir,
+      slot: cur.slot === "a" ? "b" : "a",
+      animating: true,
+    }));
+    const timer = setTimeout(() => {
+      setAnim((cur) => (cur.animating ? { ...cur, animating: false } : cur));
+    }, 240);
+    return () => clearTimeout(timer);
+  }, [isWeb, value]);
+
+  if (!isWeb) {
+    return <Text style={[style, TABULAR_NUMS]}>{value}</Text>;
+  }
+
+  const chars = [...value];
+  const prevChars = anim.prev !== null ? [...anim.prev] : null;
+  const offsetDelta = prevChars ? chars.length - prevChars.length : 0;
+  const animToken = `${anim.dir}-${anim.slot}`;
+
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "baseline",
+        overflow: "hidden",
+      }}
+    >
+      {chars.map((ch, idx) => {
+        const isDigit = ch >= "0" && ch <= "9";
+        const prevIdx = idx - offsetDelta;
+        const prevCh = prevChars && prevIdx >= 0 && prevIdx < prevChars.length ? prevChars[prevIdx] : null;
+        const shouldFlip = anim.animating && isDigit && prevCh !== ch;
+        const flipProps = (
+          shouldFlip ? { dataSet: { ctxOdo: animToken } } : {}
+        ) as Partial<ViewProps>;
+        return (
+          <View
+            key={`${idx}-${isDigit ? "d" : ch}`}
+            {...flipProps}
+            style={{ overflow: "hidden" }}
+          >
+            <Text style={[style, TABULAR_NUMS]}>{ch}</Text>
+          </View>
+        );
+      })}
+    </View>
+  );
+});
+
+/**
+ * Tactile cross-platform button with crisp mechanical press travel and shadow convergence.
  */
 export function TactileButton({
   onPress,
@@ -496,15 +618,19 @@ export function TactileButton({
       accessibilityLabel={accessibilityLabel}
       disabled={disabled}
       onPress={onPress}
+      {...WEB_TACTILE_PROPS}
       style={({ pressed }) => [
         webStyle({
           cursor: disabled ? "not-allowed" : "pointer",
-          transition: "transform 120ms ease, opacity 140ms ease, box-shadow 160ms ease",
+          transition: "transform 120ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease, box-shadow 140ms ease",
         }),
         style,
         {
-          opacity: disabled ? 0.48 : pressed ? 0.78 : 1,
-          transform: [{ scale: pressed && !disabled ? 0.975 : 1 }],
+          opacity: disabled ? 0.48 : pressed ? 0.84 : 1,
+          transform: [
+            { translateY: pressed && !disabled ? 1 : 0 },
+            { scale: pressed && !disabled ? 0.978 : 1 },
+          ],
         },
       ]}
     >

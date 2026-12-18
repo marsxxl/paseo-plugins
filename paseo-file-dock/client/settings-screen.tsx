@@ -6,18 +6,26 @@ import {
   ScrollView,
   SettingsAction,
   SettingsCard,
+  SettingsInput,
+  SettingsRow,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
+  TextInput,
   useToast,
+  type ToastApi,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import {
   DEFAULT_FILE_DOCK_SETTINGS,
+  EDITOR_APP_LABELS,
   fileDockSettings,
+  listInstalledEditorsRpc,
+  translationSecretRpc,
   type ClickAction,
   type DropMode,
+  type EditorAppId,
   type FileChipStyle,
   type FileDockSettingsValues,
   type InlineCopyScope,
@@ -25,9 +33,11 @@ import {
   type PanelLocationPref,
   type PathInsertFormat,
   type QuoteMode,
+  type TranslationMode,
 } from "../shared/contracts";
 import { useDockSnapshot, type DockSettingsTab, type FileDockStore } from "./dock-store";
 import { TitleStyleTab } from "./title-style-tab";
+import { showInlineCopyToast } from "./web";
 
 const FILE_DOCK_SETTINGS_RPC = settingsRpc(fileDockSettings.id);
 
@@ -37,8 +47,33 @@ export function createSettingsScreen(store: FileDockStore) {
     const readSettingsRpc = useRpc(FILE_DOCK_SETTINGS_RPC.read);
     const writeSettingsRpc = useRpc(FILE_DOCK_SETTINGS_RPC.write);
     const resetSettingsRpc = useRpc(FILE_DOCK_SETTINGS_RPC.reset);
+    const listEditors = useRpc(listInstalledEditorsRpc);
+    const manageTranslationSecret = useRpc(translationSecretRpc);
     const snapshot = useDockSnapshot(store);
-    const toast = useToast();
+    const nativeToast = useToast();
+    const toast = useMemo<ToastApi>(
+      () => ({
+        show(message, options) {
+          const variant =
+            !options?.variant || options.variant === "default" ? "info" : options.variant;
+          if (showInlineCopyToast(message, { variant, durationMs: options?.durationMs ?? 2400 })) {
+            return;
+          }
+          nativeToast.show(message, options);
+        },
+        error(message) {
+          if (showInlineCopyToast(message, { variant: "error", durationMs: 3200 })) {
+            return;
+          }
+          nativeToast.error(message);
+        },
+      }),
+      [nativeToast],
+    );
+    const [installedEditors, setInstalledEditors] = useState<readonly EditorAppId[]>(["system"]);
+    const [hasApiKey, setHasApiKey] = useState(false);
+    const [apiKeyDraft, setApiKeyDraft] = useState("");
+    const [savingApiKey, setSavingApiKey] = useState(false);
     const settingsRef = useRef(settings);
     settingsRef.current = settings;
     const rpcRef = useRef({ readSettingsRpc, writeSettingsRpc, resetSettingsRpc });
@@ -48,7 +83,10 @@ export function createSettingsScreen(store: FileDockStore) {
     const inFlightRef = useRef(false);
     const mountedRef = useRef(true);
     const lastSaveErrorRef = useRef<string | null>(null);
+    const textDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingTextDraftRef = useRef<Partial<FileDockSettingsValues> | null>(null);
     const [queueTick, setQueueTick] = useState(0);
+    const [resetCounter, setResetCounter] = useState(0);
 
     const readyRevision = settings.status === "ready" ? settings.revision : null;
     const readyValues = settings.status === "ready" ? settings.values : null;
@@ -96,6 +134,20 @@ export function createSettingsScreen(store: FileDockStore) {
       mountedRef.current = true;
       return () => {
         mountedRef.current = false;
+        if (textDebounceTimerRef.current !== null) {
+          clearTimeout(textDebounceTimerRef.current);
+          textDebounceTimerRef.current = null;
+        }
+        if (pendingTextDraftRef.current) {
+          const draft = pendingTextDraftRef.current;
+          pendingTextDraftRef.current = null;
+          const base =
+            pendingRef.current ??
+            (settingsRef.current.status === "ready"
+              ? settingsRef.current.values
+              : store.getSnapshot().settings);
+          pendingRef.current = { ...base, ...draft };
+        }
         if (inFlightRef.current) {
           // Wait for the active save/reset promise's finally handler to flush with a fresh revision.
           return;
@@ -168,6 +220,7 @@ export function createSettingsScreen(store: FileDockStore) {
           .then((ok) => {
             if (ok && mountedRef.current) {
               store.updateSettings(DEFAULT_FILE_DOCK_SETTINGS);
+              setResetCounter((n) => n + 1);
               toast.show(store.getStrings().settingsSavedToast, { variant: "success" });
             }
           })
@@ -195,7 +248,6 @@ export function createSettingsScreen(store: FileDockStore) {
           if (!ok) {
             failed = true;
             if (mountedRef.current) {
-              pendingRef.current = null;
               await settings.reload();
             }
           }
@@ -210,7 +262,31 @@ export function createSettingsScreen(store: FileDockStore) {
         });
     }, [settings.status, settings.saving, readyRevision, queueTick, toast]);
 
+    useEffect(() => {
+      let alive = true;
+      void listEditors({})
+        .then((res) => {
+          if (alive && Array.isArray(res.editors) && res.editors.length > 0) {
+            setInstalledEditors(res.editors);
+          }
+        })
+        .catch(() => undefined);
+      void manageTranslationSecret({ action: "status" })
+        .then((res) => {
+          if (alive) setHasApiKey(res.hasKey);
+        })
+        .catch(() => undefined);
+      return () => {
+        alive = false;
+      };
+    }, [listEditors, manageTranslationSecret]);
+
     const requestReset = () => {
+      if (textDebounceTimerRef.current !== null) {
+        clearTimeout(textDebounceTimerRef.current);
+        textDebounceTimerRef.current = null;
+      }
+      pendingTextDraftRef.current = null;
       pendingRef.current = null;
       pendingResetRef.current = true;
       setQueueTick((n) => n + 1);
@@ -267,10 +343,37 @@ export function createSettingsScreen(store: FileDockStore) {
     const patchSettings = (patch: Partial<FileDockSettingsValues>) => {
       pendingResetRef.current = false;
       const base = pendingRef.current ?? values;
-      const next: FileDockSettingsValues = { ...base, ...patch };
+      const mergedDraft = pendingTextDraftRef.current
+        ? { ...pendingTextDraftRef.current, ...patch }
+        : patch;
+      pendingTextDraftRef.current = null;
+      if (textDebounceTimerRef.current !== null) {
+        clearTimeout(textDebounceTimerRef.current);
+        textDebounceTimerRef.current = null;
+      }
+      const next: FileDockSettingsValues = { ...base, ...mergedDraft };
       store.updateSettings(next);
       pendingRef.current = next;
       setQueueTick((n) => n + 1);
+    };
+
+    const patchTextDebounced = (patch: Partial<FileDockSettingsValues>) => {
+      pendingResetRef.current = false;
+      pendingTextDraftRef.current = { ...(pendingTextDraftRef.current ?? {}), ...patch };
+      if (textDebounceTimerRef.current !== null) {
+        clearTimeout(textDebounceTimerRef.current);
+      }
+      textDebounceTimerRef.current = setTimeout(() => {
+        textDebounceTimerRef.current = null;
+        const draft = pendingTextDraftRef.current;
+        if (!draft) return;
+        pendingTextDraftRef.current = null;
+        const base = pendingRef.current ?? store.getSnapshot().settings;
+        const next: FileDockSettingsValues = { ...base, ...draft };
+        store.updateSettings(next);
+        pendingRef.current = next;
+        setQueueTick((n) => n + 1);
+      }, 450);
     };
 
     const tabs: readonly { id: DockSettingsTab; label: string; icon: string }[] = [
@@ -414,10 +517,23 @@ export function createSettingsScreen(store: FileDockStore) {
                   value={values.clickAction}
                   options={[
                     { value: "preview", label: strings.settingsClickPreview },
+                    { value: "beside_editor", label: strings.settingsClickBesideEditor },
                     { value: "reveal", label: strings.settingsClickReveal },
                     { value: "external", label: strings.settingsClickExternal },
                   ]}
                   onValueChange={(clickAction) => patchSettings({ clickAction })}
+                />
+                <SettingsSelect<EditorAppId>
+                  label={strings.settingsPreferredEditorLabel}
+                  hint={strings.settingsPreferredEditorHint}
+                  value={values.preferredEditor}
+                  options={Array.from(
+                    new Set<EditorAppId>(["system", ...installedEditors, values.preferredEditor]),
+                  ).map((id) => ({
+                    value: id,
+                    label: id === "system" ? strings.settingsEditorSystem : EDITOR_APP_LABELS[id],
+                  }))}
+                  onValueChange={(preferredEditor) => patchSettings({ preferredEditor })}
                 />
                 <SettingsSelect<PanelLocationPref>
                   label={strings.settingsPanelLocationLabel}
@@ -452,6 +568,13 @@ export function createSettingsScreen(store: FileDockStore) {
                   onValueChange={(fileChipStyle) => patchSettings({ fileChipStyle })}
                 />
                 <SettingsSwitch
+                  label={strings.settingsFileHoverCardLabel}
+                  hint={strings.settingsFileHoverCardHint}
+                  value={values.fileHoverCardEnabled}
+                  disabled={!isWeb}
+                  onValueChange={(fileHoverCardEnabled) => patchSettings({ fileHoverCardEnabled })}
+                />
+                <SettingsSwitch
                   label={strings.settingsInlinePathsLabel}
                   hint={strings.settingsInlinePathsHint}
                   value={values.detectInlineCodePaths}
@@ -465,6 +588,137 @@ export function createSettingsScreen(store: FileDockStore) {
                   value={values.externalFinderDrop}
                   onValueChange={(externalFinderDrop) => patchSettings({ externalFinderDrop })}
                 />
+              </SettingsCard>
+            </SettingsSection>
+
+            <SettingsSection title={strings.settingsSectionTranslation}>
+              <SettingsCard>
+                <SettingsSelect<TranslationMode>
+                  label={strings.settingsTranslationModeLabel}
+                  hint={strings.settingsTranslationModeHint}
+                  value={values.translationMode}
+                  disabled={!values.selectionTranslateEnabled}
+                  options={[
+                    { value: "mymemory", label: strings.settingsTranslationModeMyMemory },
+                    { value: "openai_compatible", label: strings.settingsTranslationModeOpenAi },
+                  ]}
+                  onValueChange={(translationMode) => patchSettings({ translationMode })}
+                />
+                {values.translationMode === "openai_compatible" ? (
+                  <>
+                    <SettingsInput
+                      key={`tr-endpoint-${resetCounter}`}
+                      label={strings.settingsTranslationEndpointLabel}
+                      hint={strings.settingsTranslationEndpointHint}
+                      placeholder="https://api.openai.com/v1"
+                      initialValue={values.translationEndpoint}
+                      onChangeText={(translationEndpoint) =>
+                        patchTextDebounced({ translationEndpoint })
+                      }
+                    />
+                    <SettingsInput
+                      key={`tr-model-${resetCounter}`}
+                      label={strings.settingsTranslationModelLabel}
+                      hint={strings.settingsTranslationModelHint}
+                      placeholder="gpt-4o-mini"
+                      initialValue={values.translationModel}
+                      onChangeText={(translationModel) => patchTextDebounced({ translationModel })}
+                    />
+                    <SettingsRow
+                      label={strings.settingsTranslationApiKeyLabel}
+                      hint={
+                        hasApiKey
+                          ? `${strings.settingsTranslationApiKeySaved} · ${strings.settingsTranslationApiKeyHint}`
+                          : `${strings.settingsTranslationApiKeyMissing} · ${strings.settingsTranslationApiKeyHint}`
+                      }
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 }}>
+                        <TextInput
+                          value={apiKeyDraft}
+                          onChangeText={setApiKeyDraft}
+                          placeholder={hasApiKey ? "••••••••••••" : "sk-..."}
+                          placeholderTextColor={theme.colors.foregroundMuted}
+                          secureTextEntry
+                          style={{
+                            flex: 1,
+                            color: theme.colors.foreground,
+                            backgroundColor: theme.colors.surface1,
+                            borderColor: theme.colors.border,
+                            borderWidth: 1,
+                            borderRadius: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            fontSize: 13,
+                          }}
+                        />
+                        <Pressable
+                          disabled={savingApiKey || !apiKeyDraft.trim()}
+                          onPress={() => {
+                            const keyToSave = apiKeyDraft.trim();
+                            if (!keyToSave) return;
+                            setSavingApiKey(true);
+                            void manageTranslationSecret({ action: "set", apiKey: keyToSave })
+                              .then((res) => {
+                                setHasApiKey(res.hasKey);
+                                setApiKeyDraft("");
+                                toast.show(strings.toastApiKeySaved, { variant: "success" });
+                              })
+                              .catch((err) => {
+                                toast.error(err instanceof Error ? err.message : String(err));
+                              })
+                              .finally(() => setSavingApiKey(false));
+                          }}
+                          style={{
+                            paddingHorizontal: 11,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            backgroundColor: theme.colors.accent,
+                            opacity: savingApiKey || !apiKeyDraft.trim() ? 0.5 : 1,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: theme.colors.accentForeground,
+                              fontSize: 12.5,
+                              fontWeight: "600",
+                            }}
+                          >
+                            {strings.settingsTranslationApiKeySave}
+                          </Text>
+                        </Pressable>
+                        {hasApiKey ? (
+                          <Pressable
+                            disabled={savingApiKey}
+                            onPress={() => {
+                              setSavingApiKey(true);
+                              void manageTranslationSecret({ action: "clear" })
+                                .then((res) => {
+                                  setHasApiKey(res.hasKey);
+                                  toast.show(strings.toastApiKeyCleared, { variant: "info" });
+                                })
+                                .catch((err) => {
+                                  toast.error(err instanceof Error ? err.message : String(err));
+                                })
+                                .finally(() => setSavingApiKey(false));
+                            }}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 7,
+                              borderRadius: 8,
+                              borderWidth: 1,
+                              borderColor: theme.colors.border,
+                              backgroundColor: theme.colors.surface2,
+                            }}
+                          >
+                            <Text style={{ color: theme.colors.foreground, fontSize: 12.5 }}>
+                              {strings.settingsTranslationApiKeyClear}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </SettingsRow>
+                  </>
+                ) : null}
               </SettingsCard>
             </SettingsSection>
 

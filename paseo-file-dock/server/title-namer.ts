@@ -204,6 +204,12 @@ function readWorkspaceTitle(
   return fallback || null;
 }
 
+function isPlaceholderTitle(title: string | null): boolean {
+  if (!title) return true;
+  const normalized = title.trim().toLowerCase();
+  return normalized === "" || normalized === "new workspace" || normalized === "untitled";
+}
+
 function findProviderEntry(
   entries: readonly ProviderSnapshotEntry[],
   provider: string,
@@ -617,17 +623,18 @@ async function generateTitle(
   }
 
   const promptLines = [
-    "根据下面的用户请求，为这个工作区生成一个清晰、易区分的标题。",
+    "Generate a clear, distinct workspace title for the user request below.",
+    "Always obey the exact language, length, and formatting specified in the naming rules below, independent of any host or client UI locale.",
     "",
-    "命名规则：",
+    "Naming rules:",
     instructions,
   ];
   if (extraHint?.trim()) {
-    promptLines.push("", `补充要求：${extraHint.trim()}`);
+    promptLines.push("", `Additional preference: ${extraHint.trim()}`);
   }
   promptLines.push(
     "",
-    "用户请求：",
+    "User request:",
     '"""',
     sourcePrompt.slice(0, PROMPT_SOURCE_MAX_CHARS),
     '"""',
@@ -699,6 +706,17 @@ async function generateTitle(
   return { kind: "done", title: sanitizeTitle(extractTitle(lastMessage) ?? "") };
 }
 
+function isWorkspaceUnavailableForNaming(
+  snapshot: Awaited<ReturnType<ReturnType<PaseoApi["workspaces"]["ref"]>["refresh"]>>,
+): boolean {
+  if (!snapshot) return true;
+  if (snapshot.archivingAt) return true;
+  if ("archivedAt" in snapshot && Boolean((snapshot as { archivedAt?: string | null }).archivedAt)) {
+    return true;
+  }
+  return false;
+}
+
 async function generateTitleWithFallback(
   paseo: PaseoApi,
   workspaceId: string,
@@ -715,6 +733,16 @@ async function generateTitleWithFallback(
     if (namerDisposed || runSeq !== generationSeq) return null;
     // Antigravity Safety Guard (Rule #1): never attempt background naming on Antigravity.
     if (isAntigravityProvider(model.provider, model.model)) continue;
+    // Re-check workspace liveness before spawning each candidate so archiving/deleting a workspace
+    // mid-fallback never creates an orphan background naming agent inside an archived workspace.
+    const liveWs = await paseo.workspaces.ref(workspaceId).refresh().catch(() => null);
+    if (namerDisposed || runSeq !== generationSeq) return null;
+    if (isWorkspaceUnavailableForNaming(liveWs)) {
+      console.log(
+        `[file-dock:title] aborting ${workspaceId}: workspace became archived/unavailable before ${model.provider}/${model.model}`,
+      );
+      return null;
+    }
     console.log(`${logPrefix} model=${model.provider}/${model.model}`);
     const attempt = await generateTitle(
       paseo,
@@ -795,11 +823,17 @@ export async function nameWorkspace(
     const ws = paseo.workspaces.ref(workspaceId);
     const wsSnapshot = await ws.refresh();
     if (isStale()) return;
+    if (isWorkspaceUnavailableForNaming(wsSnapshot)) {
+      markProcessed(workspaceId);
+      console.log(`[file-dock:title] skipping ${workspaceId}: workspace is archived or unavailable`);
+      return;
+    }
 
     const wsCreatedMs = wsSnapshot?.createdAt ? Date.parse(wsSnapshot.createdAt) : Number.NaN;
     const existingExplicitTitle = wsSnapshot?.title?.trim() || null;
     if (
       existingExplicitTitle &&
+      !isPlaceholderTitle(existingExplicitTitle) &&
       Number.isFinite(wsCreatedMs) &&
       createdAt - wsCreatedMs >= BUILTIN_WINDOW_MS
     ) {
@@ -878,6 +912,13 @@ export async function nameWorkspace(
 
     const latestWs = await ws.refresh();
     if (isStale()) return;
+    if (isWorkspaceUnavailableForNaming(latestWs)) {
+      markProcessed(workspaceId);
+      console.log(
+        `[file-dock:title] skipping write for ${workspaceId}: workspace was archived during generation`,
+      );
+      return;
+    }
     const currentExplicitTitle = latestWs?.title?.trim() || null;
     const current = readWorkspaceTitle(latestWs);
     if (current === generated) {
@@ -890,33 +931,17 @@ export async function nameWorkspace(
       current === initialWorkspaceName ||
       current === provisional ||
       current === ourTitles.get(workspaceId);
-    let builtInAutoLanded = false;
-    if (
-      !unchanged &&
-      existingExplicitTitle === null &&
-      Date.now() - createdAt < BUILTIN_WINDOW_MS
-    ) {
-      const normalizedCur = currentExplicitTitle.toLowerCase();
-      if (normalizedCur === "new workspace" || normalizedCur === "untitled") {
-        builtInAutoLanded = true;
-      } else {
-        // Distinguish Paseo's built-in title generator (which updates agent.title to the same
-        // generated title) from a user's manual workspace rename during the first 60s.
-        const latestAgent = await paseo.agents.ref(agent.id).refresh().catch(() => null);
-        if (isStale()) return;
-        const latestAgentTitle = latestAgent?.agent.title?.trim() || null;
-        if (
-          latestAgentTitle &&
-          latestAgentTitle === currentExplicitTitle &&
-          latestAgentTitle !== provisional
-        ) {
-          builtInAutoLanded = true;
-        }
-      }
-    }
+    // Paseo often pre-populates `workspace.title` with a provisional title (e.g. the raw prompt
+    // or default workspace name) before its built-in title generator replaces `workspace.title`
+    // (~1-5s later) without updating `agent.title`. Treat any title transition within
+    // BUILTIN_WINDOW_MS of agent creation as Paseo's built-in naming landing rather than a
+    // manual user rename so our configured Chinese title reliably overrides it.
+    const builtInAutoLanded = Date.now() - createdAt < BUILTIN_WINDOW_MS;
     if (!unchanged && !builtInAutoLanded) {
       markProcessed(workspaceId);
-      console.log(`[file-dock:title] workspace renamed by user ("${current}"), skipping`);
+      console.log(
+        `[file-dock:title] workspace renamed by user (start="${existingExplicitTitle ?? "(null)"}", current="${current}"), skipping`,
+      );
       return;
     }
 
@@ -925,7 +950,9 @@ export async function nameWorkspace(
       rememberOurTitle(workspaceId, generated);
       markProcessed(workspaceId);
     }
-    console.log(`[file-dock:title] "${current ?? "(untitled)"}" -> "${generated}"`);
+    console.log(
+      `[file-dock:title] "${current ?? "(untitled)"}" -> "${generated}" (start="${existingExplicitTitle ?? "(null)"}")`,
+    );
   } catch (error) {
     console.log(
       `[file-dock:title] failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -972,6 +999,9 @@ export async function retitleWorkspace(
     const wsSnapshot = await ws.refresh();
     if (isStale()) {
       throw new Error("插件已重载，本次重命名已取消。");
+    }
+    if (isWorkspaceUnavailableForNaming(wsSnapshot)) {
+      throw new Error("该工作区已归档或不可用，无法重命名。");
     }
     const currentTitle = readWorkspaceTitle(wsSnapshot);
 
@@ -1042,6 +1072,14 @@ export async function retitleWorkspace(
       throw new Error("模型未返回有效标题（或后台命名并发已满），请重试。");
     }
 
+    const latestWs = await ws.refresh();
+    if (isStale()) {
+      throw new Error("插件已重载，本次重命名已取消。");
+    }
+    if (isWorkspaceUnavailableForNaming(latestWs)) {
+      throw new Error("该工作区已归档或不可用，已取消写入标题。");
+    }
+
     await ws.setTitle(generated);
     if (!isStale()) {
       rememberOurTitle(workspaceId, generated);
@@ -1054,4 +1092,167 @@ export async function retitleWorkspace(
       inFlight.delete(workspaceId);
     }
   }
+}
+
+export interface SafeTitleModelGroup {
+  provider: string;
+  providerLabel: string;
+  groupLabel: string;
+  models: Array<{
+    id: string;
+    label: string;
+    value: string;
+  }>;
+}
+
+/**
+ * Lists ready, selectable, non-Antigravity host models honoring Paseo's `modelGroups` when present.
+ */
+export async function listSafeTitleModelGroups(
+  paseo: PaseoApi,
+): Promise<{ groups: SafeTitleModelGroup[] }> {
+  const groups: SafeTitleModelGroup[] = [];
+  try {
+    const snap = await paseo.providers.snapshot();
+    for (const entry of snap.entries ?? []) {
+      if (!entry.enabled || entry.status !== "ready") continue;
+      if (isAntigravitySnapshotEntry(entry)) continue;
+
+      const providerLabel = (entry.label ?? entry.provider).trim() || entry.provider;
+      const rawModels = (entry.models ?? []).filter(
+        (m) =>
+          m.id.trim().length > 0 &&
+          m.isSelectable !== false &&
+          !isAntigravityProvider(entry.provider, m.id, m.label, m.description),
+      );
+      if (rawModels.length === 0) continue;
+
+      const rawEntry = entry as ProviderSnapshotEntry & {
+        shownModels?: readonly string[];
+        modelGroups?: ReadonlyArray<{
+          label?: string;
+          modelIds?: readonly string[];
+          models?: ReadonlyArray<{ id?: string; label?: string }>;
+        }>;
+      };
+      const hostGroups = Array.isArray(rawEntry.modelGroups) ? rawEntry.modelGroups : [];
+      const shownModels = Array.isArray(rawEntry.shownModels)
+        ? rawEntry.shownModels.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        : [];
+      const toModelItem = (m: (typeof rawModels)[number]) => ({
+        id: m.id.trim(),
+        label: (m.label ?? m.id).trim() || m.id.trim(),
+        value: `${entry.provider}/${m.id.trim()}`,
+      });
+
+      if (hostGroups.length > 0) {
+        const modelMap = new Map(rawModels.map((m) => [m.id.trim(), m]));
+        const assigned = new Set<string>();
+        for (const hg of hostGroups) {
+          const groupLabel = (hg.label ?? "").trim() || providerLabel;
+          const ids: string[] = [];
+          if (Array.isArray(hg.modelIds)) {
+            for (const id of hg.modelIds) {
+              if (typeof id === "string" && id.trim()) ids.push(id.trim());
+            }
+          }
+          if (Array.isArray(hg.models)) {
+            for (const item of hg.models) {
+              if (typeof item?.id === "string" && item.id.trim()) ids.push(item.id.trim());
+            }
+          }
+          const items: Array<{ id: string; label: string; value: string }> = [];
+          for (const id of ids) {
+            if (assigned.has(id)) continue;
+            const model = modelMap.get(id);
+            if (!model) continue;
+            assigned.add(id);
+            items.push(toModelItem(model));
+          }
+          if (items.length > 0) {
+            groups.push({
+              provider: entry.provider,
+              providerLabel,
+              groupLabel: groupLabel === providerLabel ? providerLabel : `${providerLabel} · ${groupLabel}`,
+              models: items,
+            });
+          }
+        }
+        const remaining = rawModels
+          .filter((m) => !assigned.has(m.id.trim()))
+          .map(toModelItem);
+        if (remaining.length > 0) {
+          groups.push({
+            provider: entry.provider,
+            providerLabel,
+            groupLabel: `${providerLabel} · More`,
+            models: remaining,
+          });
+        }
+      } else if (shownModels.length > 0) {
+        const modelMap = new Map(rawModels.map((m) => [m.id.trim(), m]));
+        const primary: Array<{ id: string; label: string; value: string }> = [];
+        for (const id of shownModels) {
+          const trimmed = id.trim();
+          const model = modelMap.get(trimmed);
+          if (!model) continue;
+          primary.push(toModelItem(model));
+          modelMap.delete(trimmed);
+        }
+        if (primary.length > 0) {
+          groups.push({
+            provider: entry.provider,
+            providerLabel,
+            groupLabel: providerLabel,
+            models: primary,
+          });
+          const more = Array.from(modelMap.values()).map(toModelItem);
+          if (more.length > 0) {
+            groups.push({
+              provider: entry.provider,
+              providerLabel,
+              groupLabel: `${providerLabel} · More`,
+              models: more,
+            });
+          }
+        } else {
+          groups.push({
+            provider: entry.provider,
+            providerLabel,
+            groupLabel: providerLabel,
+            models: rawModels.map(toModelItem),
+          });
+        }
+      } else {
+        const current = rawModels.filter(
+          (m) => !(m as { legacy?: boolean }).legacy,
+        );
+        const legacy = rawModels.filter((m) => Boolean((m as { legacy?: boolean }).legacy));
+        if (current.length > 0 && legacy.length > 0) {
+          groups.push({
+            provider: entry.provider,
+            providerLabel,
+            groupLabel: providerLabel,
+            models: current.map(toModelItem),
+          });
+          groups.push({
+            provider: entry.provider,
+            providerLabel,
+            groupLabel: `${providerLabel} · Older`,
+            models: legacy.map(toModelItem),
+          });
+        } else {
+          groups.push({
+            provider: entry.provider,
+            providerLabel,
+            groupLabel: providerLabel,
+            models: rawModels.map(toModelItem),
+          });
+        }
+      }
+    }
+  } catch (error) {
+    console.log(`[file-dock:title] failed listing safe title model groups: ${String(error)}`);
+  }
+  return { groups };
 }

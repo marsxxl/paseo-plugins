@@ -2,6 +2,7 @@ import {
   defineAttachmentSource,
   defineRpc,
   defineSettings,
+  defineSubscription,
   PluginAttachmentSearchPayloadSchema,
 } from "@getpaseo/plugin";
 import { z } from "zod";
@@ -29,8 +30,42 @@ export type QuoteMode = z.infer<typeof QuoteModeSchema>;
 export const PathInsertFormatSchema = z.enum(["plain", "backticks", "at"]);
 export type PathInsertFormat = z.infer<typeof PathInsertFormatSchema>;
 
-export const ClickActionSchema = z.enum(["preview", "reveal", "external"]);
+export const ClickActionSchema = z.enum(["preview", "beside_editor", "reveal", "external"]);
 export type ClickAction = z.infer<typeof ClickActionSchema>;
+
+export const EditorAppIdSchema = z.enum([
+  "system",
+  "cursor",
+  "vscode",
+  "zed",
+  "sublime",
+  "xcode",
+  "webstorm",
+  "idea",
+  "pycharm",
+  "goland",
+  "nvim",
+  "vim",
+]);
+export type EditorAppId = z.infer<typeof EditorAppIdSchema>;
+
+export const EDITOR_APP_LABELS: Readonly<Record<EditorAppId, string>> = {
+  system: "System Default",
+  cursor: "Cursor",
+  vscode: "VS Code",
+  zed: "Zed",
+  sublime: "Sublime Text",
+  xcode: "Xcode",
+  webstorm: "WebStorm",
+  idea: "IntelliJ IDEA",
+  pycharm: "PyCharm",
+  goland: "GoLand",
+  nvim: "Neovim",
+  vim: "Vim",
+};
+
+export const TranslationModeSchema = z.enum(["mymemory", "openai_compatible"]);
+export type TranslationMode = z.infer<typeof TranslationModeSchema>;
 
 export const PanelLocationSchema = z.enum(["explorer", "workspace"]);
 export type PanelLocationPref = z.infer<typeof PanelLocationSchema>;
@@ -51,6 +86,11 @@ export const FileDockSettingsSchema = z.object({
   fileChipStyle: FileChipStyleSchema.default("quiet"),
   detectInlineCodePaths: z.boolean().default(true),
   clickAction: ClickActionSchema.default("preview"),
+  preferredEditor: EditorAppIdSchema.default("system"),
+  fileHoverCardEnabled: z.boolean().default(true),
+  translationMode: TranslationModeSchema.default("mymemory"),
+  translationEndpoint: z.string().trim().max(500).default(""),
+  translationModel: z.string().trim().max(200).default(""),
   panelLocation: PanelLocationSchema.default("explorer"),
   externalFinderDrop: z.boolean().default(true),
   selectionQuoteToolbar: z.boolean().default(true),
@@ -78,6 +118,11 @@ export const DEFAULT_FILE_DOCK_SETTINGS: FileDockSettingsValues = {
   fileChipStyle: "quiet",
   detectInlineCodePaths: true,
   clickAction: "preview",
+  preferredEditor: "system",
+  fileHoverCardEnabled: true,
+  translationMode: "mymemory",
+  translationEndpoint: "",
+  translationModel: "",
   panelLocation: "explorer",
   externalFinderDrop: true,
   selectionQuoteToolbar: true,
@@ -176,6 +221,8 @@ export const ResolvePathOutputSchema = z.object({
   fileUrl: z.string(),
   lineStart: z.number().optional(),
   lineEnd: z.number().optional(),
+  inWorkspace: z.boolean().optional(),
+  ambiguous: z.boolean().optional(),
   error: z.string().optional(),
 });
 export type ResolvePathOutput = z.infer<typeof ResolvePathOutputSchema>;
@@ -197,6 +244,8 @@ export const InspectAndReadOutputSchema = z.object({
   entries: z.array(DirectoryEntrySchema).nullable(),
   lineStart: z.number().optional(),
   lineEnd: z.number().optional(),
+  inWorkspace: z.boolean().optional(),
+  ambiguous: z.boolean().optional(),
   error: z.string().optional(),
 });
 export type InspectAndReadOutput = z.infer<typeof InspectAndReadOutputSchema>;
@@ -242,8 +291,79 @@ export const openExternalRpc = defineRpc({
   input: z.object({
     rawPath: z.string(),
     baseDir: z.string().optional(),
+    editorApp: EditorAppIdSchema.optional(),
+    lineStart: z.number().int().positive().optional(),
   }),
   output: ActionResultSchema,
+});
+
+export const listInstalledEditorsRpc = defineRpc({
+  name: "file_dock.list_editors",
+  input: z.object({
+    forceRefresh: z.boolean().optional(),
+  }),
+  output: z.object({
+    editors: z.array(EditorAppIdSchema),
+  }),
+});
+
+export const translationSecretRpc = defineRpc({
+  name: "file_dock.translation_secret",
+  input: z.object({
+    action: z.enum(["status", "set", "clear"]),
+    apiKey: z.string().max(500).optional(),
+  }),
+  output: z.object({
+    hasKey: z.boolean(),
+  }),
+});
+
+export const translateSelectionStreamSub = defineSubscription({
+  name: "file_dock.translate_stream",
+  input: z.object({
+    text: z.string().min(1).max(2000),
+    targetLang: z.enum(["auto", "zh-CN", "en"]).default("auto"),
+  }),
+  event: z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("delta"),
+      translated: z.string(),
+      sourceLang: z.string(),
+      targetLang: z.string(),
+      provider: z.string().optional(),
+    }),
+    z.object({
+      kind: z.literal("done"),
+      ok: z.boolean(),
+      translated: z.string(),
+      sourceLang: z.string(),
+      targetLang: z.string(),
+      provider: z.string().optional(),
+      truncated: z.boolean().optional(),
+      error: z.string().optional(),
+    }),
+  ]),
+});
+
+export const listTitleModelsRpc = defineRpc({
+  name: "file_dock.title_models",
+  input: z.object({}),
+  output: z.object({
+    groups: z.array(
+      z.object({
+        provider: z.string(),
+        providerLabel: z.string(),
+        groupLabel: z.string(),
+        models: z.array(
+          z.object({
+            id: z.string(),
+            label: z.string(),
+            value: z.string(),
+          }),
+        ),
+      }),
+    ),
+  }),
 });
 
 export const translateSelectionRpc = defineRpc({

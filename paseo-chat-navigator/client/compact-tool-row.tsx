@@ -1,10 +1,10 @@
 import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { CompactToolCategory, CompactToolData } from "../shared/contracts";
 import { getCopy } from "./i18n";
-import type { ChatNavigatorStore } from "./store";
+import { useCenterToast, type ChatNavigatorStore } from "./store";
 
 function iconForCategory(category: CompactToolCategory): string {
   switch (category) {
@@ -30,7 +30,7 @@ export function createCompactToolRenderer(store: ChatNavigatorStore) {
     theme,
   }: PluginTimelineItemProps<CompactToolData>) {
     const data = item.data;
-    const toast = useToast();
+    const toast = useCenterToast(theme);
     const [expanded, setExpanded] = useState(false);
 
     const subscribeLocale = useCallback(
@@ -166,6 +166,8 @@ export function createCompactToolRenderer(store: ChatNavigatorStore) {
                 selectable
                 style={{
                   flex: 1,
+                  minWidth: 0,
+                  flexShrink: 1,
                   fontSize: 11,
                   fontWeight: "600",
                   color: theme.colors.foreground,

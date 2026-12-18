@@ -294,3 +294,90 @@ export function createCsvFilePanel(store: FileDockStore) {
     );
   };
 }
+
+const HAS_DOCUMENT_FRAME =
+  typeof DocumentFrame === "function" || (typeof DocumentFrame === "object" && DocumentFrame !== null);
+
+export function createPdfFilePanel(store: FileDockStore) {
+  return function PdfFilePanel({ file, theme, workspaceId }: PluginFilePanelProps) {
+    useDockSnapshot(store);
+    const urlState = useFileUrl(file);
+    const strings = store.getStrings();
+
+    useEffect(
+      () =>
+        store.registerFilePanelSource({
+          path: file.path,
+          extension: file.extension,
+          viewMode: "preview",
+        }),
+      [file.path, file.extension],
+    );
+
+    if (!HAS_DOCUMENT_FRAME) {
+      return (
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+            {strings.binarySubtitle}
+          </Text>
+        </View>
+      );
+    }
+
+    return (
+      <View testID="pfd-preview-body" style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 12,
+            paddingVertical: 7,
+            borderBottomWidth: 1,
+            borderBottomColor: theme.colors.border,
+            backgroundColor: theme.colors.surface1,
+          }}
+        >
+          <Text numberOfLines={1} style={{ flex: 1, color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+            {file.name}
+          </Text>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable
+              onPress={() => void store.addFileToComposer(file.path, { workspaceId })}
+              style={{ padding: 4 }}
+            >
+              <Icon name="Paperclip" size={14} color={theme.colors.accent} />
+            </Pressable>
+            <Pressable
+              onPress={() => void store.revealInFinder(file.path, { workspaceId })}
+              style={{ padding: 4 }}
+            >
+              <Icon name="FolderOpen" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+            <Pressable
+              onPress={() => void store.openExternal(file.path, { workspaceId })}
+              style={{ padding: 4 }}
+            >
+              <Icon name="ExternalLink" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          </View>
+        </View>
+        {urlState.status === "loading" ? (
+          <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+            <Loading />
+          </View>
+        ) : urlState.status === "error" ? (
+          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20 }}>
+            <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>
+              {urlState.error.message}
+            </Text>
+          </View>
+        ) : (
+          <View style={{ flex: 1, minHeight: 0 }}>
+            <DocumentFrame url={urlState.url} testID="pfd-pdf-document-frame" />
+          </View>
+        )}
+      </View>
+    );
+  };
+}

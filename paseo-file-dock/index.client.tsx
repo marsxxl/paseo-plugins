@@ -1,16 +1,13 @@
-import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import {
-  useAgent,
-  useAgents,
   useComposer,
-  useComposers,
   type PluginButtonIconProps,
   type PluginButtonRegistration,
   type PluginClientContext,
   type PluginComposerItemProps,
+  type PluginComposerPillItemProps,
 } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import {
   FILE_DOCK_PANEL_ID,
   FILE_DOCK_SETTINGS_ID,
@@ -20,7 +17,7 @@ import {
 } from "./shared/contracts";
 import { parseRetitleArgs } from "./shared/title-presets";
 import { FileDockStore } from "./client/dock-store";
-import { createCsvFilePanel, createHtmlFilePanel } from "./client/file-panels";
+import { createCsvFilePanel, createHtmlFilePanel, createPdfFilePanel } from "./client/file-panels";
 import { createPreviewPanel } from "./client/preview-panel";
 import { createSettingsScreen } from "./client/settings-screen";
 import { installFileDockWebBridge, type FileDockWebConfig } from "./client/web";
@@ -45,33 +42,32 @@ function sanitizeButtonId(raw: string): string {
   return slug ? `${slug}-${hash}` : hash;
 }
 
-const ACTIVE_AGENTS_QUERY = {
-  where: (a: PluginAgentSnapshot) => !a.background,
-};
-
 export default function contribute(client: PluginClientContext) {
   const store = new FileDockStore(client);
 
-  function ActiveAgentSync({ agentId }: { agentId: string }) {
-    const workspaceId = useAgent(agentId, (a) => a.workspaceId);
+  // Zero-UI composer pill bridge: mounted ONLY for visible agent tabs (never hidden RetainedPanel
+  // sessions) and receives authoritative { workspaceId, agentId } directly as props without
+  // subscribing to global agent lists or composer focus changes.
+  function VisibleAgentBridge({ workspaceId, agentId }: PluginComposerPillItemProps) {
+    const toast = useToast();
+    useEffect(() => store.registerToast(toast), [toast]);
     useEffect(() => {
-      store.markActiveAgent(agentId, workspaceId ?? null);
+      if (agentId) {
+        store.markActiveAgent(agentId, workspaceId || null);
+      } else if (workspaceId) {
+        store.markActiveWorkspace(workspaceId);
+      }
     }, [agentId, workspaceId]);
     return null;
   }
 
-  // Invisible composer item bridge: keeps ToastApi, live composer, and active workspace/agent
-  // synced even when the optional header button is hidden.
+  // Lightweight composer item bridge: keeps live composer ref (for New Workspace / Draft /
+  // embedded composers) and ToastApi synced with ZERO global useAgents / useComposers subscriptions.
   function ComposerBridge(props: PluginComposerItemProps) {
     const composer = useComposer();
-    const focusedComposers = useComposers({ focused: true });
-    const agentRefs = useAgents(ACTIVE_AGENTS_QUERY);
     const toast = useToast();
-    const [matchedAgentId, setMatchedAgentId] = useState<string | null>(null);
-    const matchedAgentIdRef = useRef<string | null>(null);
     const composerRef = useRef(composer);
     composerRef.current = composer;
-    const lastMissedScanKeyRef = useRef<string | null>(null);
 
     const runtimeProps = props as PluginComposerItemProps & {
       workspaceId?: unknown;
@@ -86,10 +82,6 @@ export default function contribute(client: PluginClientContext) {
         ? runtimeProps.agentId
         : null;
 
-    const focusedComposer = focusedComposers[0] ?? null;
-    const composerContext = composer.context;
-    const agentIdsKey = agentRefs.map((ref) => ref.id).join("\0");
-
     const propWorkspaceIdRef = useRef<string | null>(propWorkspaceId);
     propWorkspaceIdRef.current = propWorkspaceId;
     const propAgentIdRef = useRef<string | null>(propAgentId);
@@ -101,7 +93,7 @@ export default function contribute(client: PluginClientContext) {
         store.registerLiveComposer({
           getComposer: () => composerRef.current,
           getWorkspaceId: () => propWorkspaceIdRef.current,
-          getAgentId: () => propAgentIdRef.current ?? matchedAgentIdRef.current,
+          getAgentId: () => propAgentIdRef.current,
         }),
       [],
     );
@@ -111,48 +103,7 @@ export default function contribute(client: PluginClientContext) {
       }
     }, [propWorkspaceId]);
 
-    useEffect(() => {
-      const currentComposer = composerRef.current;
-      const target =
-        focusedComposer ?? (composerContext === "agent" ? currentComposer : null);
-      if (!target || target.context !== "agent") return;
-
-      if (target === currentComposer && propAgentId) {
-        lastMissedScanKeyRef.current = null;
-        if (matchedAgentIdRef.current !== propAgentId) {
-          matchedAgentIdRef.current = propAgentId;
-          setMatchedAgentId(propAgentId);
-        }
-        return;
-      }
-
-      const prevId = matchedAgentIdRef.current;
-      if (prevId) {
-        const resolvedPrev = client.composers({ agentId: prevId });
-        if (resolvedPrev.length > 0 && resolvedPrev[0] === target) {
-          return;
-        }
-        lastMissedScanKeyRef.current = null;
-      } else {
-        const scanKey = `${agentIdsKey}|${composerContext}|${Boolean(focusedComposer)}|${target.agent.provider ?? ""}|${target.agent.model ?? ""}`;
-        if (lastMissedScanKeyRef.current === scanKey) {
-          return;
-        }
-        lastMissedScanKeyRef.current = scanKey;
-      }
-
-      for (const ref of agentRefs) {
-        const resolved = client.composers({ agentId: ref.id });
-        if (resolved.length > 0 && resolved[0] === target) {
-          lastMissedScanKeyRef.current = null;
-          matchedAgentIdRef.current = ref.id;
-          setMatchedAgentId(ref.id);
-          return;
-        }
-      }
-    }, [agentIdsKey, agentRefs, composerContext, focusedComposer, propAgentId]);
-
-    return matchedAgentId ? <ActiveAgentSync agentId={matchedAgentId} /> : null;
+    return null;
   }
 
   function HeaderDockIcon(props: PluginButtonIconProps) {
@@ -175,12 +126,22 @@ export default function contribute(client: PluginClientContext) {
   const PreviewPanel = createPreviewPanel(store);
   const HtmlFilePanel = createHtmlFilePanel(store);
   const CsvFilePanel = createCsvFilePanel(store);
+  const PdfFilePanel = createPdfFilePanel(store);
   const SettingsScreen = createSettingsScreen(store);
 
   const removeBridge = client.addComposerItem({
     id: "file-dock-bridge",
     Component: ComposerBridge,
   });
+
+  const removeAgentPillBridge =
+    typeof client.addComposerPillItem === "function"
+      ? client.addComposerPillItem({
+          id: "file-dock-agent-bridge",
+          title: initialStrings.pluginTitle,
+          Component: VisibleAgentBridge,
+        })
+      : () => {};
 
   const removeAttachmentSource = client.addAttachmentSource(localFileAttachmentSource);
   const removeQuoteAttachmentSource = client.addAttachmentSource({
@@ -213,6 +174,15 @@ export default function contribute(client: PluginClientContext) {
     files: { extensions: ["csv", "tsv"] },
     minWidth: 360,
     Component: CsvFilePanel,
+  });
+
+  const removePdfFilePanel = client.addFilePanel({
+    id: "pdf-preview",
+    title: "PDF Preview",
+    icon: "FileText",
+    files: { extensions: ["pdf"] },
+    minWidth: 360,
+    Component: PdfFilePanel,
   });
 
   const removeOpenDockAction = client.addAction({
@@ -308,7 +278,7 @@ export default function contribute(client: PluginClientContext) {
   });
 
   // Dynamic workspace header buttons (also reliably track the currently visible workspaceId)
-  const headerButtons = new Map<string, PluginButtonRegistration>();
+  const headerButtons = new Map<string, { reg: PluginButtonRegistration; title: string }>();
   let disposed = false;
 
   const syncHeaderButtons = () => {
@@ -318,9 +288,9 @@ export default function contribute(client: PluginClientContext) {
     const workspaces = store.getAllWorkspaces();
     const activeIds = new Set(show ? workspaces.map((w) => w.id) : []);
 
-    for (const [wsId, reg] of headerButtons.entries()) {
+    for (const [wsId, entry] of headerButtons.entries()) {
       if (!activeIds.has(wsId)) {
-        reg.remove();
+        entry.reg.remove();
         headerButtons.delete(wsId);
       }
     }
@@ -330,7 +300,10 @@ export default function contribute(client: PluginClientContext) {
     for (const ws of workspaces) {
       const existing = headerButtons.get(ws.id);
       if (existing) {
-        existing.update({ title: strings.headerButtonTitle });
+        if (existing.title !== strings.headerButtonTitle) {
+          existing.title = strings.headerButtonTitle;
+          existing.reg.update({ title: strings.headerButtonTitle });
+        }
         continue;
       }
       const btnId = `file-dock-${sanitizeButtonId(ws.id) || "ws"}`;
@@ -348,7 +321,7 @@ export default function contribute(client: PluginClientContext) {
           },
         },
       });
-      headerButtons.set(ws.id, reg);
+      headerButtons.set(ws.id, { reg, title: strings.headerButtonTitle });
     }
   };
 
@@ -359,6 +332,8 @@ export default function contribute(client: PluginClientContext) {
       fileChipStyle: s.fileChipStyle,
       detectInlineCodePaths: s.detectInlineCodePaths,
       clickAction: s.clickAction,
+      preferredEditor: s.preferredEditor,
+      fileHoverCardEnabled: s.fileHoverCardEnabled,
       dropMode: s.dropMode,
       externalFinderDrop: s.externalFinderDrop,
       selectionQuoteToolbar: s.selectionQuoteToolbar,
@@ -385,11 +360,25 @@ export default function contribute(client: PluginClientContext) {
           locationHint,
         });
       },
+      onOpenBesideEditor(target, locationHint) {
+        void store.openInBesideEditor(target.rawPath, {
+          lineStart: target.lineStart,
+          lineEnd: target.lineEnd,
+          locationHint,
+          fallbackToPreview: true,
+        });
+      },
+      onResolvePathQuick(target, locationHint) {
+        return store.resolvePathQuick(target.rawPath, { locationHint });
+      },
       onReveal(target, locationHint) {
         void store.revealInFinder(target.rawPath, { locationHint });
       },
       onOpenExternal(target, locationHint) {
-        void store.openExternal(target.rawPath, { locationHint });
+        void store.openExternal(target.rawPath, {
+          lineStart: target.lineStart,
+          locationHint,
+        });
       },
       onAttachToComposer(target, modeOverride, locationHint) {
         void store.addFileToComposer(target.rawPath, {
@@ -402,8 +391,8 @@ export default function contribute(client: PluginClientContext) {
       onCopyPath(target, mode, locationHint) {
         void store.copyPath(target.rawPath, mode, { locationHint });
       },
-      onCopyInlineCode(text) {
-        void store.copyInlineCode(text);
+      onCopyInlineCode(text, anchor) {
+        void store.copyInlineCode(text, anchor);
       },
       onQuoteSelection(text, fromPreviewPanel, locationHint) {
         void store.quoteSelectionToComposer(text, { fromPreviewPanel, locationHint });
@@ -413,6 +402,9 @@ export default function contribute(client: PluginClientContext) {
       },
       onTranslateSelection(text, targetLang) {
         return store.translateSelection(text, targetLang);
+      },
+      onTranslateSelectionStream(text, targetLang, onDelta) {
+        return store.translateSelectionStream(text, targetLang, onDelta);
       },
       onNotify(message, variant) {
         store.pushToast(message, variant);
@@ -432,6 +424,7 @@ export default function contribute(client: PluginClientContext) {
   );
   const unsubSessionChange = store.onActiveSessionChange(() => {
     webBridge.closeImageLightbox();
+    webBridge.syncVisible();
   });
 
   let lastSettings = store.getSettings();
@@ -461,17 +454,19 @@ export default function contribute(client: PluginClientContext) {
     unsubStore();
     unsubWorkspaces();
     webBridge.dispose();
-    for (const reg of headerButtons.values()) {
-      reg.remove();
+    for (const entry of headerButtons.values()) {
+      entry.reg.remove();
     }
     headerButtons.clear();
     store.dispose();
+    removeAgentPillBridge();
     removeBridge();
     removeAttachmentSource();
     removeQuoteAttachmentSource();
     removeWorkspacePanel();
     removeHtmlFilePanel();
     removeCsvFilePanel();
+    removePdfFilePanel();
     removeCommand();
     removeOpenDockKeybinding();
     removeOpenDockAction();

@@ -25,11 +25,9 @@ import {
   formatCompactTokens,
   formatPct,
   formatSpeed,
-  resolveQuotaPrimaryDisplay,
 } from "./format.js";
 import { getStrings } from "./i18n.js";
 import { makeMiniVialSvg, makeRingSvg, SPEED_ICON, TOKEN_DB_ICON } from "./icons.js";
-import { createQuotaPopover } from "./quota-popover.js";
 import { createSpeedPopover, type GlobalDashboardOpener } from "./speed-popover.js";
 import { createTokenPopover } from "./token-popover.js";
 import { createUnifiedPopover } from "./unified-popover.js";
@@ -106,48 +104,11 @@ export function formatTokenPillLabel(data: SessionTelemetry | null, prefs: Dashb
   return hitStr ? `${totalStr} · ${hitStr}` : totalStr;
 }
 
-export function formatQuotaPillLabel(data: SessionTelemetry | null, prefs: DashboardSettings): string {
-  const q = data?.quota;
-  if (!q?.available) return "--";
-  const qd = resolveQuotaPrimaryDisplay(q, prefs.language);
-  const parts: string[] = [];
-  if (qd.primaryPct !== null) {
-    parts.push(
-      qd.primaryWindowLabel
-        ? `${qd.primaryWindowLabel} ${Math.round(qd.primaryPct)}%`
-        : `${Math.round(qd.primaryPct)}%`,
-    );
-  }
-  if (qd.secondaryPct !== null) {
-    parts.push(
-      qd.secondaryWindowLabel
-        ? `${qd.secondaryWindowLabel} ${Math.round(qd.secondaryPct)}%`
-        : `${Math.round(qd.secondaryPct)}%`,
-    );
-  }
-  if (parts.length === 0 && qd.balanceSummary) {
-    parts.push(qd.balanceSummary);
-  }
-  return parts.length > 0 ? parts.join(" · ") : "--";
-}
-
-function formatUnifiedPillLabel(data: SessionTelemetry | null, prefs?: DashboardSettings): string {
+function formatUnifiedPillLabel(data: SessionTelemetry | null): string {
   if (!data) return "--";
   const parts: string[] = [`${Math.round(data.context.usedPct)}%`];
   if (data.tokens.totalTokens > 0) {
     parts.push(formatCompactTokens(data.tokens.totalTokens));
-  }
-  if (data.quota.available) {
-    const qd = resolveQuotaPrimaryDisplay(data.quota, prefs?.language ?? "zh-CN");
-    if (qd.primaryPct !== null) {
-      parts.push(
-        qd.primaryWindowLabel
-          ? `${qd.primaryWindowLabel} ${Math.round(qd.primaryPct)}%`
-          : `${Math.round(qd.primaryPct)}%`,
-      );
-    } else if (qd.balanceSummary) {
-      parts.push(qd.balanceSummary);
-    }
   }
   const speedVal = data.speed.liveTokPerSec ?? data.speed.lastTurnTokPerSec ?? data.speed.avgTokPerSec;
   if (speedVal !== null) {
@@ -177,13 +138,6 @@ export function makeContextIcon(
   return makeMiniVialSvg(usedPct, tone);
 }
 
-export function ringColorForRemainingPct(remPct: number | null): string {
-  if (remPct === null) return "#6B7280";
-  if (remPct <= 15) return "#DC2626";
-  if (remPct <= 30) return "#D97706";
-  return "#2563EB";
-}
-
 function sanitizeButtonIdPart(raw: string): string {
   const lower = raw.toLowerCase();
   if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(lower)) {
@@ -211,48 +165,10 @@ function formatTokenSummaryLabel(
   return hitStr ? `${totalStr} · ${hitStr}` : totalStr;
 }
 
-function formatQuotaSummaryLabel(
-  summary: CachedPillSummary,
-  prefs: DashboardSettings,
-): string {
-  if (!summary.quotaAvailable) return "--";
-  const parts: string[] = [];
-  if (summary.quotaFiveRem !== null) {
-    const primaryLabel =
-      summary.primaryWindowLabel === undefined ? "5h" : (summary.primaryWindowLabel ?? "");
-    parts.push(
-      primaryLabel
-        ? `${primaryLabel} ${Math.round(summary.quotaFiveRem)}%`
-        : `${Math.round(summary.quotaFiveRem)}%`,
-    );
-  }
-  if (summary.quotaWeekRem !== null) {
-    const wkLabel = prefs.language === "en" ? "wk" : "周";
-    parts.push(`${wkLabel} ${Math.round(summary.quotaWeekRem)}%`);
-  }
-  if (parts.length === 0 && summary.balanceSummary) {
-    parts.push(summary.balanceSummary);
-  }
-  return parts.length > 0 ? parts.join(" · ") : "--";
-}
-
 function formatUnifiedSummaryLabel(summary: CachedPillSummary): string {
   const parts: string[] = [`${Math.round(summary.ctxUsedPct)}%`];
   if (summary.totalTokens > 0) {
     parts.push(formatCompactTokens(summary.totalTokens));
-  }
-  if (summary.quotaAvailable) {
-    if (summary.quotaFiveRem !== null) {
-      const primaryLabel =
-        summary.primaryWindowLabel === undefined ? "5h" : (summary.primaryWindowLabel ?? "");
-      parts.push(
-        primaryLabel
-          ? `${primaryLabel} ${Math.round(summary.quotaFiveRem)}%`
-          : `${Math.round(summary.quotaFiveRem)}%`,
-      );
-    } else if (summary.balanceSummary) {
-      parts.push(summary.balanceSummary);
-    }
   }
   if (summary.speedVal !== null) {
     parts.push(`${Math.round(summary.speedVal)}/s`);
@@ -277,8 +193,6 @@ function buildSummaryFromTelemetry(data: SessionTelemetry): CachedPillSummary | 
     return null;
   }
   const speedVal = data.speed.liveTokPerSec ?? data.speed.lastTurnTokPerSec ?? data.speed.avgTokPerSec;
-  const allowQuota = Boolean(data.quota.available);
-  const qd = allowQuota ? resolveQuotaPrimaryDisplay(data.quota, "en") : null;
   return {
     speedVal: typeof speedVal === "number" && Number.isFinite(speedVal) ? speedVal : null,
     speedEstimated: Boolean(data.speed.estimated),
@@ -286,11 +200,6 @@ function buildSummaryFromTelemetry(data: SessionTelemetry): CachedPillSummary | 
     cacheHitRatePct: data.tokens.cacheHitRatePct,
     ctxUsedPct: data.context.usedPct,
     ctxCompacted: isRecentlyCompacted(data.context.trend, data.context.usedPct),
-    quotaAvailable: allowQuota,
-    quotaFiveRem: allowQuota ? (qd?.primaryPct ?? null) : null,
-    quotaWeekRem: allowQuota ? (qd?.secondaryPct ?? null) : null,
-    primaryWindowLabel: allowQuota ? (qd?.primaryWindowLabel ?? null) : null,
-    balanceSummary: allowQuota ? (qd?.balanceSummary ?? null) : null,
     savedAtMs: Date.now(),
   };
 }
@@ -328,9 +237,6 @@ function buildFallbackSummaryFromLastUsage(
     cacheHitRatePct,
     ctxUsedPct,
     ctxCompacted: false,
-    quotaAvailable: false,
-    quotaFiveRem: null,
-    quotaWeekRem: null,
     savedAtMs: Date.now(),
   };
 }
@@ -349,7 +255,7 @@ function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number):
 
 /**
  * Ref-counted per-agent telemetry coordinator shared across all mounted composer pill items
- * (`speed`, `token`, `quota`, `context`, `unified`). Multiple pills visible on the same agent
+ * (`speed`, `token`, `context`, `unified`). Multiple pills visible on the same agent
  * share a single `watchAgentTelemetrySub` subscription and a single `syncAgentSnapshotRpc` stream.
  */
 class TelemetryPillCoordinator {
@@ -797,12 +703,7 @@ class TelemetryPillCoordinator {
       prev.totalTokens === summary.totalTokens &&
       prev.cacheHitRatePct === summary.cacheHitRatePct &&
       prev.ctxUsedPct === summary.ctxUsedPct &&
-      prev.ctxCompacted === summary.ctxCompacted &&
-      prev.quotaAvailable === summary.quotaAvailable &&
-      prev.quotaFiveRem === summary.quotaFiveRem &&
-      prev.quotaWeekRem === summary.quotaWeekRem &&
-      (prev.primaryWindowLabel ?? null) === (summary.primaryWindowLabel ?? null) &&
-      (prev.balanceSummary ?? null) === (summary.balanceSummary ?? null)
+      prev.ctxCompacted === summary.ctxCompacted
     ) {
       return;
     }
@@ -1275,7 +1176,6 @@ export function startPillController(
   // Stable popover component identities created ONCE outside render so Paseo never remounts open popovers.
   const SpeedPopover = createSpeedPopover(openGlobalDashboard);
   const TokenPopover = createTokenPopover(openGlobalDashboard);
-  const QuotaPopover = createQuotaPopover(openGlobalDashboard);
   const ContextPopover = createContextPopover(openSettings, openGlobalDashboard);
   const UnifiedPopover = createUnifiedPopover(openSettings, openGlobalDashboard);
 
@@ -1339,65 +1239,6 @@ export function startPillController(
     );
   }
 
-  function QuotaPillItem({ agentId, workspaceId, openPopover }: PluginComposerPillItemProps) {
-    const prefs = useSyncExternalStore(coordinator.subscribePrefs, coordinator.getPrefs);
-    const enabled = prefs.pillLayout === "separate" && prefs.showQuotaPill;
-    const state = useSharedPillData(coordinator, agentId, workspaceId, enabled);
-
-    const handlePress = useCallback(() => {
-      openPopover(QuotaPopover);
-    }, [openPopover]);
-
-    if (!enabled) return null;
-
-    const d = state.telemetry;
-    const c = d ? null : state.cachedSummary;
-    const effectiveProvider = (d?.provider ?? state.provider ?? "").toLowerCase().trim();
-    const isKnownProvider = effectiveProvider.length > 0 && effectiveProvider !== "unknown";
-    const hasQuota = Boolean(d ? d.quota.available : c?.quotaAvailable);
-    if (!hasQuota && !isKnownProvider) return null;
-
-    const t = getStrings(prefs.language);
-    if (!hasQuota) {
-      return (
-        <ComposerPill
-          icon={makeRingSvg(0, ringColorForRemainingPct(null))}
-          label={t.pillTabQuota}
-          title={t.quotaTitle}
-          onPress={handlePress}
-        />
-      );
-    }
-
-    const b0 = d?.quota.balances?.[0] ?? null;
-    const derivedBalanceRemPct =
-      d && d.quota.fiveHourRemainingPct === null && b0 && b0.limit !== null && b0.limit > 0
-        ? b0.remaining !== null
-          ? Math.max(0, Math.min(100, (b0.remaining / b0.limit) * 100))
-          : b0.used !== null
-            ? Math.max(0, Math.min(100, (1 - b0.used / b0.limit) * 100))
-            : null
-        : null;
-    const quotaRem = d
-      ? (d.quota.fiveHourRemainingPct ?? d.quota.weeklyRemainingPct ?? derivedBalanceRemPct)
-      : (c?.quotaFiveRem ?? c?.quotaWeekRem ?? null);
-    const label = d
-      ? formatQuotaPillLabel(d, prefs)
-      : c
-        ? formatQuotaSummaryLabel(c, prefs)
-        : "--";
-    const icon = makeRingSvg(quotaRem ?? 0, ringColorForRemainingPct(quotaRem));
-
-    return (
-      <ComposerPill
-        icon={icon}
-        label={label}
-        title={t.quotaTitle}
-        onPress={handlePress}
-      />
-    );
-  }
-
   function ContextPillItem({ agentId, workspaceId, openPopover }: PluginComposerPillItemProps) {
     const prefs = useSyncExternalStore(coordinator.subscribePrefs, coordinator.getPrefs);
     const enabled = prefs.pillLayout === "separate" && prefs.showContextPill;
@@ -1442,7 +1283,7 @@ export function startPillController(
     const d = state.telemetry;
     const c = d ? null : state.cachedSummary;
     const label = d
-      ? formatUnifiedPillLabel(d, prefs)
+      ? formatUnifiedPillLabel(d)
       : c
         ? formatUnifiedSummaryLabel(c)
         : "--";
@@ -1465,7 +1306,7 @@ export function startPillController(
   const initialPrefs = coordinator.getPrefs();
   const initialStrings = getStrings(initialPrefs.language);
 
-  // Register 5 declarative composer pill items in exact display order: speed, token, quota, context, unified.
+  // Register 4 declarative composer pill items in exact display order: speed, token, context, unified.
   const removeSpeed = client.addComposerPillItem({
     id: "speed",
     title: initialStrings.speedTitle,
@@ -1475,11 +1316,6 @@ export function startPillController(
     id: "token",
     title: initialStrings.tokenCacheTitle,
     Component: TokenPillItem,
-  });
-  const removeQuota = client.addComposerPillItem({
-    id: "quota",
-    title: initialStrings.quotaTitle,
-    Component: QuotaPillItem,
   });
   const removeContext = client.addComposerPillItem({
     id: "context",
@@ -1495,7 +1331,6 @@ export function startPillController(
   return () => {
     removeUnified();
     removeContext();
-    removeQuota();
     removeToken();
     removeSpeed();
     coordinator.dispose();

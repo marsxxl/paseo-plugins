@@ -82,7 +82,7 @@ export function SessionDashboardContent({
         </View>
       ) : null}
 
-      <CurrentSessionV4 agentId={agentId} theme={theme} compact={compact} />
+      <CurrentSessionV4 key={agentId} agentId={agentId} theme={theme} compact={compact} />
     </View>
   );
 }

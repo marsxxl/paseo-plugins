@@ -346,6 +346,62 @@ export function getEngineBrandColor(
   return fallback;
 }
 
+function srgbToLinear(c: number): number {
+  const v = Math.max(0, Math.min(255, c)) / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+}
+
+/**
+ * Pure-math OKLCH chroma (Björn Ottosson sRGB → OKLab) for perceptually balancing
+ * vibrant provider brand fills without external color libraries.
+ */
+export function oklchChroma(color: string): number {
+  const rgb = parseColorToRgb(color);
+  if (!rgb) return 0;
+  const r = srgbToLinear(rgb[0]);
+  const g = srgbToLinear(rgb[1]);
+  const b = srgbToLinear(rgb[2]);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const okB = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return Math.hypot(a, okB);
+}
+
+const REFERENCE_BRAND_CHROMA = 0.131;
+
+export interface BalancedBrandPillColors {
+  readonly bg: string;
+  readonly border: string;
+  readonly text: string;
+}
+
+/**
+ * Computes a perceptually balanced provider pill palette scaled inversely by OKLCH chroma
+ * against Claude's reference chroma, keeping high-chroma accents calm and readable in
+ * both light and dark themes.
+ */
+export function getBalancedBrandPillColors(
+  provider: string | null | undefined,
+  theme: PluginTheme,
+): BalancedBrandPillColors {
+  const dark = isDarkTheme(theme);
+  const brand = getEngineBrandColor(provider, dark, theme.colors.accent);
+  const chroma = oklchChroma(brand);
+  const scale = chroma > 0.02 ? Math.min(1.15, Math.max(0.55, REFERENCE_BRAND_CHROMA / chroma)) : 0.8;
+  const bgAlpha = Math.max(0.07, Math.min(0.22, (dark ? 0.16 : 0.11) * scale));
+  const borderAlpha = Math.max(0.14, Math.min(0.4, (dark ? 0.3 : 0.24) * scale));
+  const text = chroma < 0.025
+    ? theme.colors.foreground
+    : hexLerp(brand, theme.colors.foreground, dark ? 0.24 : 0.34);
+  return {
+    bg: withAlpha(brand, bgAlpha),
+    border: withAlpha(brand, borderAlpha),
+    text,
+  };
+}
+
 export function formatElapsedMmSs(elapsedMs: number): string {
   const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
   const hours = Math.floor(totalSec / 3600);

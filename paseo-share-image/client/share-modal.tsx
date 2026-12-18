@@ -67,9 +67,13 @@ import {
 import {
   copyPngPromiseInBrowser,
   downloadPngBytesInBrowser,
+  ensureShareMotionStyles,
   isElementVisibleInDom,
+  isLocalLoopbackWebHost,
   isWebPlatform,
   scheduleAfterPaint,
+  type ShareToastVariant,
+  showCenterWebToast,
 } from "./web";
 
 const WEB_PRESERVE_ROOT_PROPS: Record<string, unknown> = isWebPlatform()
@@ -261,43 +265,6 @@ function BackgroundSwatch({
           />
         ) : null}
       </View>
-    </Pressable>
-  );
-}
-
-function SegmentedButton({
-  label,
-  active,
-  theme,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  theme: PluginHostProps["theme"];
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      style={{
-        paddingHorizontal: 11,
-        paddingVertical: 5,
-        borderRadius: 7,
-        backgroundColor: active ? theme.colors.surface0 : "transparent",
-        borderWidth: active ? 1 : 0,
-        borderColor: active ? theme.colors.border : "transparent",
-      }}
-    >
-      <Text
-        style={{
-          fontSize: 12.5,
-          fontWeight: active ? "600" : "500",
-          color: active ? theme.colors.foreground : theme.colors.foregroundMuted,
-        }}
-      >
-        {label}
-      </Text>
     </Pressable>
   );
 }
@@ -587,6 +554,19 @@ function ShareModalBody({
   onDone?: () => void;
 }) {
   const toast = useToast();
+  const notifyToast = useCallback(
+    (message: string, variant: ShareToastVariant = "info") => {
+      if (showCenterWebToast(message, { variant, theme })) {
+        return;
+      }
+      if (variant === "error") {
+        toast.error(message);
+      } else {
+        toast.show(message, { variant });
+      }
+    },
+    [theme, toast],
+  );
   const defaults = store.getSettings();
 
   const [activeAgentId, setActiveAgentId] = useState(agentId);
@@ -659,6 +639,28 @@ function ShareModalBody({
 
   const [copying, setCopying] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [mdCopied, setMdCopied] = useState(false);
+  const [copyDone, setCopyDone] = useState(false);
+  const [exportDone, setExportDone] = useState(false);
+  const [sheenSlot, setSheenSlot] = useState<"" | "a" | "b">("");
+  const doneTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  const scheduleModalTimer = useCallback((fn: () => void, ms: number) => {
+    const t = setTimeout(() => {
+      doneTimersRef.current.delete(t);
+      if (mountedRef.current) fn();
+    }, ms);
+    doneTimersRef.current.add(t);
+    return t;
+  }, []);
+
+  useEffect(() => {
+    if (isWebPlatform()) ensureShareMotionStyles();
+    return () => {
+      for (const t of doneTimersRef.current) clearTimeout(t);
+      doneTimersRef.current.clear();
+    };
+  }, []);
   const [truncationNotice, setTruncationNotice] = useState<{
     measuredHeight: number;
     maxHeight: number;
@@ -693,6 +695,7 @@ function ShareModalBody({
   // preserving the user's chosen style when switching agents inside the same modal.
   useEffect(() => {
     const latestDefaults = store.getSettings();
+    modeRef.current = latestDefaults.defaultMode;
     setMode(latestDefaults.defaultMode);
     setCardTheme(latestDefaults.defaultTheme);
     setBackground(latestDefaults.defaultBackground);
@@ -709,6 +712,10 @@ function ShareModalBody({
     setIncludeTools(false);
     setPickerExpanded(false);
     setTruncationNotice(null);
+    setCopyDone(false);
+    setExportDone(false);
+    setMdCopied(false);
+    setSheenSlot("");
   }, [requestSeq, store]);
 
   // Load recent conversation directly over client WebSocket (skipping subprocess hop!).
@@ -873,7 +880,7 @@ function ShareModalBody({
           activeAgentIdRef.current === targetAgent &&
           loadGenRef.current === gen
         ) {
-          toast.error(err instanceof Error ? err.message : "加载历史消息失败");
+          notifyToast(err instanceof Error ? err.message : "加载历史消息失败", "error");
         }
       } finally {
         if (
@@ -885,7 +892,7 @@ function ShareModalBody({
         }
       }
     },
-    [loadingOlder, store, activeHintTitle, activeHintProvider, activeHintModel, toast],
+    [loadingOlder, store, activeHintTitle, activeHintProvider, activeHintModel, notifyToast],
   );
 
   const visibleMessages = useMemo(() => {
@@ -1008,6 +1015,9 @@ function ShareModalBody({
     setMode(nextMode);
     // Match Lody's fixed-template rule: switching chat/post resets padding to that size's balanced default
     setPadding(MODE_DEFAULT_PADDING[nextMode]);
+    if (isWebPlatform()) {
+      setSheenSlot((prev) => (prev === "a" ? "b" : "a"));
+    }
   }, []);
 
   const handleSelectWorkspaceAgent = useCallback(
@@ -1129,11 +1139,13 @@ function ShareModalBody({
         maskPaths: s.maskPaths,
       });
       await copyText(res.markdown);
-      toast.show(`已复制 Markdown（${res.turnCount} 轮）`, { variant: "success" });
+      setMdCopied(true);
+      scheduleModalTimer(() => setMdCopied(false), 1400);
+      notifyToast(`已复制 Markdown（${res.turnCount} 轮）`, "success");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "复制 Markdown 失败");
+      notifyToast(err instanceof Error ? err.message : "复制 Markdown 失败", "error");
     }
-  }, [toast]);
+  }, [scheduleModalTimer, notifyToast]);
 
   const busy = copying || exporting;
 
@@ -1176,22 +1188,40 @@ function ShareModalBody({
                 maxHeight: meta.maxHeight,
               });
             }
-            toast.show(
+            notifyToast(
               `已复制图片，但高度超出上限（约 ${meta.measuredHeight.toLocaleString()}px > ${meta.maxHeight.toLocaleString()}px），底部已截断`,
-              { variant: "info" },
+              "info",
             );
             return;
           }
-          toast.show("已复制高清图片到剪贴板", { variant: "success" });
+          notifyToast("已复制高清图片到剪贴板", "success");
+          if (mountedRef.current) {
+            setCopyDone(true);
+            scheduleModalTimer(() => setCopyDone(false), 1200);
+          }
           if (
             mountedRef.current &&
             activeAgentIdRef.current === targetAgentAtClick &&
             loadGenRef.current === genAtClick
           ) {
-            onDone ? onDone() : store.close(seqAtClick);
+            scheduleModalTimer(() => {
+              if (
+                activeAgentIdRef.current === targetAgentAtClick &&
+                loadGenRef.current === genAtClick
+              ) {
+                onDone ? onDone() : store.close(seqAtClick);
+              }
+            }, 260);
           }
           return;
         }
+      }
+
+      if (isWebPlatform() && !isLocalLoopbackWebHost()) {
+        if (mountedRef.current) {
+          notifyToast("远程网页访问受浏览器剪贴板限制，请改用「导出 PNG」", "error");
+        }
+        return;
       }
 
       const fallback = await store.client.rpc(copyImageLocalRpc, payload.input);
@@ -1202,35 +1232,46 @@ function ShareModalBody({
           if (mountedRef.current) {
             setTruncationNotice({ measuredHeight: measured, maxHeight: maxH });
           }
-          toast.show(
+          notifyToast(
             `已复制图片，但高度超出上限（约 ${measured.toLocaleString()}px > ${maxH.toLocaleString()}px），底部已截断`,
-            { variant: "info" },
+            "info",
           );
           return;
         }
-        toast.show("已复制高清图片到系统剪贴板", { variant: "success" });
+        notifyToast("已复制高清图片到系统剪贴板", "success");
+        if (mountedRef.current) {
+          setCopyDone(true);
+          scheduleModalTimer(() => setCopyDone(false), 1200);
+        }
         if (
           mountedRef.current &&
           activeAgentIdRef.current === targetAgentAtClick &&
           loadGenRef.current === genAtClick
         ) {
-          onDone ? onDone() : store.close(seqAtClick);
+          scheduleModalTimer(() => {
+            if (
+              activeAgentIdRef.current === targetAgentAtClick &&
+              loadGenRef.current === genAtClick
+            ) {
+              onDone ? onDone() : store.close(seqAtClick);
+            }
+          }, 260);
         }
         return;
       }
 
       if (mountedRef.current) {
-        toast.error(fallback.error ?? "当前环境不支持直接复制图片，请点击「导出 PNG」");
+        notifyToast(fallback.error ?? "当前环境不支持直接复制图片，请点击「导出 PNG」", "error");
       }
     } catch (err) {
       if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : "复制图片失败");
+        notifyToast(err instanceof Error ? err.message : "复制图片失败", "error");
       }
     } finally {
       busyRef.current = false;
       if (startedState && mountedRef.current) setCopying(false);
     }
-  }, [buildCurrentExportPayload, renderExportPngForPayload, requestSeq, store, toast, onDone]);
+  }, [buildCurrentExportPayload, renderExportPngForPayload, requestSeq, store, notifyToast, onDone]);
 
   const handleExportPng = useCallback(async () => {
     if (busyRef.current) return;
@@ -1258,19 +1299,31 @@ function ShareModalBody({
                 maxHeight: meta.maxHeight,
               });
             }
-            toast.show(
+            notifyToast(
               `已导出 ${filename}，但高度超出上限（约 ${meta.measuredHeight.toLocaleString()}px > ${meta.maxHeight.toLocaleString()}px），底部已截断`,
-              { variant: "info" },
+              "info",
             );
             return;
           }
-          toast.show(`已导出 ${filename}`, { variant: "success" });
+          notifyToast(`已导出 ${filename}`, "success");
+          if (mountedRef.current) {
+            setExportDone(true);
+            setSheenSlot((prev) => (prev === "a" ? "b" : "a"));
+            scheduleModalTimer(() => setExportDone(false), 1200);
+          }
           if (
             mountedRef.current &&
             activeAgentIdRef.current === targetAgentAtClick &&
             loadGenRef.current === genAtClick
           ) {
-            onDone ? onDone() : store.close(seqAtClick);
+            scheduleModalTimer(() => {
+              if (
+                activeAgentIdRef.current === targetAgentAtClick &&
+                loadGenRef.current === genAtClick
+              ) {
+                onDone ? onDone() : store.close(seqAtClick);
+              }
+            }, 300);
           }
           return;
         }
@@ -1286,29 +1339,41 @@ function ShareModalBody({
         if (mountedRef.current) {
           setTruncationNotice({ measuredHeight: measured, maxHeight: maxH });
         }
-        toast.show(
+        notifyToast(
           `已保存到 ${saved.savedPath}，但高度超出上限（约 ${measured.toLocaleString()}px > ${maxH.toLocaleString()}px），底部已截断`,
-          { variant: "info" },
+          "info",
         );
         return;
       }
-      toast.show(`已保存到 ${saved.savedPath}`, { variant: "success" });
+      notifyToast(`已保存到 ${saved.savedPath}`, "success");
+      if (mountedRef.current) {
+        setExportDone(true);
+        setSheenSlot((prev) => (prev === "a" ? "b" : "a"));
+        scheduleModalTimer(() => setExportDone(false), 1200);
+      }
       if (
         mountedRef.current &&
         activeAgentIdRef.current === targetAgentAtClick &&
         loadGenRef.current === genAtClick
       ) {
-        onDone ? onDone() : store.close(seqAtClick);
+        scheduleModalTimer(() => {
+          if (
+            activeAgentIdRef.current === targetAgentAtClick &&
+            loadGenRef.current === genAtClick
+          ) {
+            onDone ? onDone() : store.close(seqAtClick);
+          }
+        }, 300);
       }
     } catch (err) {
       if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : "导出 PNG 失败");
+        notifyToast(err instanceof Error ? err.message : "导出 PNG 失败", "error");
       }
     } finally {
       busyRef.current = false;
       if (startedState && mountedRef.current) setExporting(false);
     }
-  }, [buildCurrentExportPayload, renderExportPngForPayload, requestSeq, store, toast, onDone]);
+  }, [buildCurrentExportPayload, renderExportPngForPayload, requestSeq, store, notifyToast, onDone]);
 
   const handlePreviewLayout = useCallback((event: LayoutChangeEvent) => {
     const w = event.nativeEvent.layout.width;
@@ -1724,16 +1789,30 @@ function ShareModalBody({
             onPress={() => void handleCopyMarkdown()}
             disabled={loadingConversation || selectedMessages.length === 0}
             accessibilityRole="button"
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 5,
-              opacity: loadingConversation || selectedMessages.length === 0 ? 0.5 : 1,
-            }}
+            {...(isWebPlatform() ? ({ dataSet: { psiTactile: "1" } } as Record<string, unknown>) : {})}
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                opacity: loadingConversation || selectedMessages.length === 0 ? 0.5 : 1,
+              },
+              webStyle({ cursor: "pointer", transition: "transform 110ms ease, color 140ms ease" }),
+            ]}
           >
-            <Icon name="FileText" size={13} color={theme.colors.foregroundMuted} />
-            <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
-              复制为 Markdown
+            <Icon
+              name={mdCopied ? "Check" : "FileText"}
+              size={13}
+              color={mdCopied ? theme.colors.statusSuccess : theme.colors.foregroundMuted}
+            />
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: mdCopied ? "600" : "400",
+                color: mdCopied ? theme.colors.statusSuccess : theme.colors.foregroundMuted,
+              }}
+            >
+              {mdCopied ? "已复制 Markdown" : "复制为 Markdown"}
             </Text>
           </Pressable>
 
@@ -1749,6 +1828,9 @@ function ShareModalBody({
               onPress={() => void handleCopyImage()}
               disabled={actionsDisabled || busy}
               accessibilityRole="button"
+              {...(isWebPlatform()
+                ? ({ dataSet: { psiTactile: "1" } } as Record<string, unknown>)
+                : {})}
               style={[
                 {
                   flexDirection: "row",
@@ -1760,20 +1842,47 @@ function ShareModalBody({
                   borderRadius: 10,
                   backgroundColor: theme.colors.surface0,
                   borderWidth: 1,
-                  borderColor: theme.colors.border,
+                  borderColor: copyDone ? theme.colors.statusSuccess : theme.colors.border,
                   opacity: actionsDisabled || busy ? 0.55 : 1,
                 },
                 getOpticalPillShadow(theme),
-                webStyle({ cursor: actionsDisabled || busy ? "not-allowed" : "pointer" }),
+                webStyle({
+                  cursor: actionsDisabled || busy ? "not-allowed" : "pointer",
+                  transition: "transform 120ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease",
+                }),
               ]}
             >
               {copying ? (
-                <ActivityIndicator size="small" color={theme.colors.foreground} />
+                isWebPlatform() ? (
+                  <View
+                    {...({ dataSet: { psiSpin: "1" } } as Record<string, unknown>)}
+                    style={{
+                      width: 13,
+                      height: 13,
+                      borderRadius: 7,
+                      borderWidth: 1.8,
+                      borderColor: theme.colors.border,
+                      borderTopColor: theme.colors.foreground,
+                    }}
+                  />
+                ) : (
+                  <ActivityIndicator size="small" color={theme.colors.foreground} />
+                )
               ) : (
-                <Icon name="Copy" size={14} color={theme.colors.foreground} />
+                <Icon
+                  name={copyDone ? "Check" : "Copy"}
+                  size={14}
+                  color={copyDone ? theme.colors.statusSuccess : theme.colors.foreground}
+                />
               )}
-              <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.foreground }}>
-                {copying ? "生成中…" : "复制图片"}
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: "600",
+                  color: copyDone ? theme.colors.statusSuccess : theme.colors.foreground,
+                }}
+              >
+                {copying ? "生成中…" : copyDone ? "已复制" : "复制图片"}
               </Text>
             </Pressable>
 
@@ -1781,6 +1890,14 @@ function ShareModalBody({
               onPress={() => void handleExportPng()}
               disabled={actionsDisabled || busy}
               accessibilityRole="button"
+              {...(isWebPlatform()
+                ? ({
+                    dataSet: {
+                      psiTactile: "1",
+                      ...(sheenSlot ? { psiSheen: sheenSlot } : {}),
+                    },
+                  } as Record<string, unknown>)
+                : {})}
               style={[
                 {
                   flexDirection: "row",
@@ -1790,23 +1907,49 @@ function ShareModalBody({
                   paddingHorizontal: 15,
                   paddingVertical: 9,
                   borderRadius: 10,
-                  backgroundColor: theme.colors.foreground,
+                  backgroundColor: exportDone ? theme.colors.statusSuccess : theme.colors.foreground,
                   opacity: actionsDisabled || busy ? 0.55 : 1,
                 },
                 webStyle({
                   boxShadow:
                     "0 2px 8px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
                   cursor: actionsDisabled || busy ? "not-allowed" : "pointer",
+                  transition:
+                    "transform 120ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease",
                 }),
               ]}
             >
               {exporting ? (
-                <ActivityIndicator size="small" color={theme.colors.surface0} />
+                isWebPlatform() ? (
+                  <View
+                    {...({ dataSet: { psiSpin: "1" } } as Record<string, unknown>)}
+                    style={{
+                      width: 13,
+                      height: 13,
+                      borderRadius: 7,
+                      borderWidth: 1.8,
+                      borderColor: "rgba(255, 255, 255, 0.28)",
+                      borderTopColor: theme.colors.surface0,
+                    }}
+                  />
+                ) : (
+                  <ActivityIndicator size="small" color={theme.colors.surface0} />
+                )
               ) : (
-                <Icon name="Download" size={14} color={theme.colors.surface0} />
+                <Icon
+                  name={exportDone ? "Check" : "Download"}
+                  size={14}
+                  color={exportDone ? "#FFFFFF" : theme.colors.surface0}
+                />
               )}
-              <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.surface0 }}>
-                {exporting ? "导出中…" : "导出 PNG"}
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: "600",
+                  color: exportDone ? "#FFFFFF" : theme.colors.surface0,
+                }}
+              >
+                {exporting ? "导出中…" : exportDone ? "已导出" : "导出 PNG"}
               </Text>
             </Pressable>
           </View>

@@ -486,32 +486,6 @@ export const ZH_SETTINGS_EXACT_MAP: Readonly<Record<string, string>> = {
   required: "必需",
   Required: "必需",
   "Stop daemon if this plugin fails": "此插件失败时停止后台服务",
-
-  // Local registry-compliant plugin manifests (Settings -> Plugins displays root English fields locally)
-  "Chat Navigator & Search": "对话导航与检索",
-  "Adds a right-side conversation TOC outline, sticky current prompt bar, persistent message bookmarks, fast cross-provider full-text chat search, and verbose tool-call compaction.":
-    "提供右侧长对话大纲 TOC、置顶当前 Prompt 浮条、消息星标书签、跨所有 Provider 历史聊天全文秒搜与长工具链折叠降噪。",
-  "Cindy UI (Sidebar & Model Picker)": "Cindy 风格界面（侧边栏与模型面板）",
-  "Brings Cindy's minimal dual-state sidebar and unified model picker (48px provider rail, search, favorites, and absolute-tier EffortSlider) to Paseo, with permanent conversation deletion and an on-demand collapsible Archived section.":
-    "将 Cindy 的极简双态侧边栏与统一模型参数面板（48px 来源栏、即时搜索、收藏参数副本与绝对档位色 EffortSlider）带入 Paseo，支持活跃与已归档对话右键永久删除、按需折叠归档列表，零轮询且可随时恢复原生模型按钮。",
-  "Context Dashboard": "用量看板",
-  "Real-time context window usage, token throughput, cache hit rate, activity heatmap, one-click manual /compact, and shareable usage receipts.":
-    "实时监测上下文窗口占用率、输出速率、缓存命中率与活跃度热力图，支持光学浅水瓶可视化、一键手动 /compact 与 AI 用量账单小票分享。",
-  "File & Chat Dock": "文件与效率工作台",
-  "All-in-one chat productivity kit: side-panel file preview, drag-to-composer file pills, selection quote & translate, Markdown table export, image lightbox, click-to-copy inline code, and workspace auto-naming.":
-    "融合右侧栏文件分屏预览、对话文件拖入引用、划词引用与即时翻译、原生表格导出、图片灯箱、行内代码单击复制与中文自动命名。",
-  "Share as Image": "分享为图片",
-  "Export conversations as crisp 2x PNG share cards or structured Markdown with instant live preview and path masking.":
-    "将当前对话或选定回合一键导出为 2× 高清精美长图或结构化 Markdown，支持 0 延迟实时预览、多套卡片主题与敏感路径脱敏。",
-  "Tasks Board": "任务看板",
-  "Multi-lane Kanban Tasks Board for Paseo agents with live status counters, keyboard 1/2/3 instant permission approval, keyboard navigation, and a resizable details inspector.":
-    "多泳道任务看板：支持待输入 / 运行中 / 待查看 / 已完成 / 已归档实时分组、键盘 1/2/3 极速权限审批（允许一次 / 始终允许 / 拒绝）、侧边栏计数徽章与可拖拽右侧详情面板。",
-  "Theme Studio": "主题工坊",
-  "18 curated light/dark Paseo themes (Ivory, Codex, Claude, Porcelain, TE, Liquid, Matcha, Nothing, and Rosé Pine) with per-theme lightweight materials, a visual 14-token palette editor with live preview, UI chrome skin, native Markdown typography presets, pointer focus-ring polish, and Chinese UI localization.":
-    "内置 18 套精选主题（Ivory / Codex / Claude / Porcelain / TE 纸面仪器 / Liquid 液态冷玻 / Matcha 森系 / Nothing 黑红 / Rosé 暮樱）与 14 色调色工坊，支持主题专属轻量材质、悬浮窗口皮肤、增强选择器外观、原生 Markdown 排版、隐藏鼠标焦点框与界面中文补全。",
-  "Work Progress": "工作进度条",
-  "Tracks live agent plan steps and turn progress locally across the timeline, composer pill, and sidebar badge.":
-    "实时追踪智能体当前轮次的计划步骤与执行进度，纯本地解析并在时间线、输入框上方与侧边栏清晰展示任务完成度。",
 };
 
 export type ZhL10nScope = "chrome" | "settings";

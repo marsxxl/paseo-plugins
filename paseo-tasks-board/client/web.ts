@@ -1,3 +1,4 @@
+import type { PluginTheme } from "@getpaseo/plugin";
 import { Platform } from "react-native";
 
 // Minimal DOM declarations kept strictly inside client/web.ts so tsconfig stays DOM-free.
@@ -23,6 +24,7 @@ interface WebElement {
   textContent: string | null;
   innerHTML: string;
   value?: string;
+  isConnected?: boolean;
   isContentEditable?: boolean;
   parentElement?: WebElement | null;
   shadowRoot?: { activeElement?: WebElement | null } | null;
@@ -30,11 +32,22 @@ interface WebElement {
   getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
   closest(selector: string): WebElement | null;
-  getBoundingClientRect(): { left: number; top: number; width: number; height: number };
+  querySelector?(selector: string): WebElement | null;
+  getBoundingClientRect(): {
+    left: number;
+    top: number;
+    right?: number;
+    bottom?: number;
+    width: number;
+    height: number;
+  };
   appendChild(child: WebElement): WebElement;
   remove(): void;
   focus?(): void;
   select?(): void;
+  scrollIntoView?(opts?: { behavior?: string; inline?: string; block?: string }): void;
+  showPopover?(): void;
+  hidePopover?(): void;
   addEventListener(type: string, cb: (ev: WebEvent) => void, capture?: boolean): void;
   removeEventListener(type: string, cb: (ev: WebEvent) => void, capture?: boolean): void;
 }
@@ -118,9 +131,66 @@ declare const MutationObserver:
 const CONTEXT_MENU_ID = "ptb-context-menu";
 const STYLE_ID = "ptb-board-styles";
 const QUICK_TOAST_ID = "ptb-quick-toast";
+const QUICK_TOAST_STYLE_ID = "ptb-quick-toast-styles";
+const PTB_CENTER_TOAST_ATTR = "data-paseo-center-toast";
+const ESCAPE_SHIELD_ID = "ptb-escape-popover-shield";
 const ARCHIVE_MODAL_SELECTOR = '[data-ptb-archive-modal="1"]';
 const MAX_VISIBILITY_ANCESTOR_HOPS = 16;
 let boardStyleRefCount = 0;
+let escapeShieldOwners = new Set<string>();
+
+function syncEscapePopoverShield(): void {
+  if (!isWebDesktop() || !document?.body) return;
+  const existing = document.getElementById(ESCAPE_SHIELD_ID);
+  if (escapeShieldOwners.size === 0) {
+    if (existing) {
+      try {
+        existing.hidePopover?.();
+      } catch {
+        // Ignore popover close errors.
+      }
+      existing.remove();
+    }
+    return;
+  }
+  let el = existing;
+  if (!el) {
+    el = document.createElement("div");
+    el.id = ESCAPE_SHIELD_ID;
+    el.setAttribute("popover", "manual");
+    el.setAttribute("aria-hidden", "true");
+    el.setAttribute("data-ts-ignore", "1");
+    el.setAttribute("data-pfd-ignore", "1");
+    el.style.setProperty("position", "fixed", "important");
+    el.style.setProperty("inset", "auto", "important");
+    el.style.setProperty("left", "0", "important");
+    el.style.setProperty("top", "0", "important");
+    el.style.setProperty("width", "0", "important");
+    el.style.setProperty("height", "0", "important");
+    el.style.setProperty("margin", "0", "important");
+    el.style.setProperty("padding", "0", "important");
+    el.style.setProperty("border", "0", "important");
+    el.style.setProperty("background", "transparent", "important");
+    el.style.setProperty("opacity", "0", "important");
+    el.style.setProperty("pointer-events", "none", "important");
+    el.style.setProperty("overflow", "hidden", "important");
+    document.body.appendChild(el);
+  }
+  try {
+    el.showPopover?.();
+  } catch {
+    // Already open or unsupported browser.
+  }
+}
+
+export function setBoardEscapeGuard(owner: string, active: boolean): void {
+  if (active) {
+    escapeShieldOwners.add(owner);
+  } else {
+    escapeShieldOwners.delete(owner);
+  }
+  syncEscapePopoverShield();
+}
 
 const BLOCKING_OVERLAY_SELECTOR = [
   '[role="dialog"]',
@@ -134,6 +204,12 @@ const BLOCKING_OVERLAY_SELECTOR = [
   '[data-testid="command-center-panel"]',
   '[data-testid="combobox-desktop-container"]',
   '[data-testid="composer-autocomplete-popover"]',
+  '[data-testid="question-form-card"]',
+  '[data-testid="permission-plan-card"]',
+  '[data-testid="permission-request-question"]',
+  '[data-testid="external-protocol-prompt"]',
+  '[data-testid="plugin-execution-approval"]',
+  '[data-testid="sidebar-footer-overflow-menu"]',
   '[data-testid="chat-outline-preview"]',
   '[data-testid="chat-outline-list"]',
   '[data-testid="keyboard-shortcuts-dialog"]',
@@ -144,6 +220,7 @@ const BLOCKING_OVERLAY_SELECTOR = [
   '[data-testid="agent-task-list-header-panel"]',
   "#paseo-cindy-ui-context-menu",
   "#pfd-context-menu",
+  "#pfd-file-hover-card",
   "#pfd-selection-toolbar",
   "#pfd-table-toolbar",
   "#pfd-translate-popover",
@@ -501,29 +578,121 @@ export function ensureBoardStyles(): () => void {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--colors-foreground-muted, #71717a) 32%, transparent) transparent;
 }
+[data-ptb-perm-btn="1"], [data-ptbpermbtn="1"] {
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 110ms ease, box-shadow 130ms ease;
+}
+[data-ptb-perm-btn="1"]:active:not(:disabled):not([aria-disabled="true"]),
+[data-ptbpermbtn="1"]:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translate3d(0, 1px, 0) scale(0.975);
+}
+[data-ptb-keycap="1"], [data-ptbkeycap="1"] {
+  transition: transform 105ms cubic-bezier(0.22, 1.15, 0.36, 1), box-shadow 105ms ease;
+}
+[data-ptb-perm-btn="1"]:active [data-ptb-keycap="1"],
+[data-ptbpermbtn="1"]:active [data-ptbkeycap="1"],
+[data-ptb-keycap-hit="1"], [data-ptbkeycaphit="1"] {
+  transform: translate3d(0, 1.5px, 0) scale(0.94) !important;
+  box-shadow: 0 0 0 0 transparent !important;
+}
+@keyframes ptb-keycap-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--colors-accent, #3b82f6) 55%, transparent); }
+  100% { box-shadow: 0 0 0 8px transparent; }
+}
+[data-ptb-keycap-hit="1"], [data-ptbkeycaphit="1"] {
+  animation: ptb-keycap-ring 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes ptb-odo-up-a {
+  0% { transform: translate3d(0, 68%, 0); opacity: 0.15; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes ptb-odo-up-b {
+  0% { transform: translate3d(0, 68%, 0); opacity: 0.15; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes ptb-odo-down-a {
+  0% { transform: translate3d(0, -68%, 0); opacity: 0.15; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes ptb-odo-down-b {
+  0% { transform: translate3d(0, -68%, 0); opacity: 0.15; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+[data-ptb-odo="up-a"], [data-ptbodo="up-a"] {
+  animation: ptb-odo-up-a 200ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-ptb-odo="up-b"], [data-ptbodo="up-b"] {
+  animation: ptb-odo-up-b 200ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-ptb-odo="down-a"], [data-ptbodo="down-a"] {
+  animation: ptb-odo-down-a 200ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-ptb-odo="down-b"], [data-ptbodo="down-b"] {
+  animation: ptb-odo-down-b 200ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-ptb-perm-btn="1"], [data-ptbpermbtn="1"],
+  [data-ptb-keycap="1"], [data-ptbkeycap="1"] {
+    transition: none !important;
+  }
+  [data-ptb-keycap-hit="1"], [data-ptbkeycaphit="1"],
+  [data-ptb-odo], [data-ptbodo] {
+    animation: none !important;
+  }
+}
 #${QUICK_TOAST_ID} {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 10001;
-  max-width: 360px;
-  padding: 9px 13px;
-  border-radius: 10px;
-  font-family: var(--paseo-ui-font, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 18px;
-  background-color: var(--ts-control, var(--colors-surface2, #222328));
-  color: var(--ts-fg, var(--colors-foreground, #f1f5f9));
-  border: 1px solid var(--colors-border, rgba(128, 128, 128, 0.32));
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
+  left: 50%;
+  top: 50%;
+  z-index: 2147483645;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 11px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--ptb-toast-border, var(--colors-border, rgba(15, 23, 42, 0.12)));
+  background-color: var(--ptb-toast-bg, var(--ts-raised, var(--colors-surface1, #ffffff)));
+  color: var(--ptb-toast-fg, var(--ts-fg, var(--colors-foreground, #111827)));
+  box-shadow: var(--ptb-toast-shadow, 0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08));
+  font-family: var(--paseo-ui-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  box-sizing: border-box;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  transform: translate3d(-50%, -50%, 0) scale(0.95);
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-#${QUICK_TOAST_ID}[data-variant="success"] {
-  border-color: var(--colors-status-success, #22c55e);
+#${QUICK_TOAST_ID}[data-visible="1"] {
+  opacity: 1;
+  transform: translate3d(-50%, -50%, 0) scale(1);
 }
-#${QUICK_TOAST_ID}[data-variant="error"] {
-  border-color: var(--colors-status-danger, #dc2626);
+#${QUICK_TOAST_ID} .ptb-toast-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--ptb-toast-accent, var(--colors-status-success, #16a34a));
+}
+#${QUICK_TOAST_ID} .ptb-toast-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+#${QUICK_TOAST_ID} .ptb-toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+@media (prefers-reduced-motion: reduce) {
+  #${QUICK_TOAST_ID} {
+    transition: none;
+    transform: translate3d(-50%, -50%, 0);
+  }
 }
 `;
   return () => {
@@ -532,12 +701,8 @@ export function ensureBoardStyles(): () => void {
     boardStyleRefCount = Math.max(0, boardStyleRefCount - 1);
     closeBoardContextMenu();
     if (boardStyleRefCount > 0) return;
-    if (quickToastTimer) {
-      clearTimeout(quickToastTimer);
-      quickToastTimer = null;
-    }
+    disposeBoardCenterToast();
     doc.getElementById(STYLE_ID)?.remove();
-    doc.getElementById(QUICK_TOAST_ID)?.remove();
   };
 }
 
@@ -607,8 +772,11 @@ export interface BoardKeyHandlers {
   onToggleDetails(): void;
   onFocusSearch(): void;
   onEscape(): boolean | void;
+  onBackFromChat?: () => boolean;
   onQuickPermission?: (choice: "once" | "session" | "deny") => boolean;
   onQuickDenyFocused?: () => boolean;
+  /** True when Paseo scoped actions (`useActionScope` + `addKeybinding`) own H/J/K/L navigation. */
+  hostOwnsVimMove?: boolean;
 }
 
 export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
@@ -649,8 +817,15 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
       return;
     }
 
-    // Never hijack scrolling, copying, or interaction inside the embedded <AgentChat> Live Chat view.
-    if (isInsideChatEmbed(ev)) return;
+    // Never hijack scrolling, copying, or interaction inside the embedded <AgentChat> Live Chat view,
+    // except Backspace when outside typing inputs to return cleanly to Overview.
+    if (isInsideChatEmbed(ev)) {
+      if (key === "Backspace" && !isInteractiveControlFocused(ev) && handlers.onBackFromChat?.()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      return;
+    }
 
     if (!ev.shiftKey && key === "1") {
       if (handlers.onQuickPermission?.("once")) {
@@ -675,6 +850,11 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
     }
     if ((!ev.shiftKey && (key === "d" || key === "D")) || key === "Backspace") {
       if (isInteractiveControlFocused(ev)) return;
+      if (key === "Backspace" && handlers.onBackFromChat?.()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
       if (handlers.onQuickDenyFocused?.()) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -682,19 +862,20 @@ export function registerBoardKeyNav(handlers: BoardKeyHandlers): () => void {
       return;
     }
 
+    const vimOwnedByHost = handlers.hostOwnsVimMove === true;
     if (key === "/") {
       ev.preventDefault();
       handlers.onFocusSearch();
-    } else if ((!ev.shiftKey && (key === "j" || key === "J")) || key === "ArrowDown") {
+    } else if ((!vimOwnedByHost && !ev.shiftKey && (key === "j" || key === "J")) || key === "ArrowDown") {
       ev.preventDefault();
       handlers.onMoveVertical(1);
-    } else if ((!ev.shiftKey && (key === "k" || key === "K")) || key === "ArrowUp") {
+    } else if ((!vimOwnedByHost && !ev.shiftKey && (key === "k" || key === "K")) || key === "ArrowUp") {
       ev.preventDefault();
       handlers.onMoveVertical(-1);
-    } else if ((!ev.shiftKey && (key === "h" || key === "H")) || key === "ArrowLeft") {
+    } else if ((!vimOwnedByHost && !ev.shiftKey && (key === "h" || key === "H")) || key === "ArrowLeft") {
       ev.preventDefault();
       handlers.onMoveHorizontal(-1);
-    } else if ((!ev.shiftKey && (key === "l" || key === "L")) || key === "ArrowRight") {
+    } else if ((!vimOwnedByHost && !ev.shiftKey && (key === "l" || key === "L")) || key === "ArrowRight") {
       ev.preventDefault();
       handlers.onMoveHorizontal(1);
     } else if (key === "Enter") {
@@ -745,31 +926,287 @@ export function registerGlobalQuickApprove(
   return () => doc.removeEventListener("keydown", onKeyDown, false);
 }
 
+export type BoardCenterToastVariant = "default" | "info" | "success" | "warning" | "error";
+
+export interface BoardCenterToastOptions {
+  readonly variant?: BoardCenterToastVariant;
+  readonly durationMs?: number;
+  readonly theme?: PluginTheme | null;
+}
+
+const PTB_TOAST_ICON_SVGS: Record<"info" | "success" | "warning" | "error", string> = {
+  success:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+  info:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+  warning:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  error:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+};
+
+let quickToastRaf1: number | null = null;
+let quickToastRaf2: number | null = null;
 let quickToastTimer: ReturnType<typeof setTimeout> | null = null;
+let quickToastRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearBoardToastTimers(): void {
+  if (quickToastRaf1 !== null) {
+    window?.cancelAnimationFrame?.(quickToastRaf1);
+    quickToastRaf1 = null;
+  }
+  if (quickToastRaf2 !== null) {
+    window?.cancelAnimationFrame?.(quickToastRaf2);
+    quickToastRaf2 = null;
+  }
+  if (quickToastTimer !== null) {
+    clearTimeout(quickToastTimer);
+    quickToastTimer = null;
+  }
+  if (quickToastRemoveTimer !== null) {
+    clearTimeout(quickToastRemoveTimer);
+    quickToastRemoveTimer = null;
+  }
+}
+
+function parseBoardColorLum(color: string | undefined): number | null {
+  if (!color) return null;
+  const s = color.trim().toLowerCase();
+  let r: number | null = null;
+  let g: number | null = null;
+  let b: number | null = null;
+  if (s.startsWith("#")) {
+    const h = s.slice(1);
+    if (h.length === 3 || h.length === 4) {
+      r = parseInt(h[0]! + h[0]!, 16);
+      g = parseInt(h[1]! + h[1]!, 16);
+      b = parseInt(h[2]! + h[2]!, 16);
+    } else if (h.length >= 6) {
+      r = parseInt(h.slice(0, 2), 16);
+      g = parseInt(h.slice(2, 4), 16);
+      b = parseInt(h.slice(4, 6), 16);
+    }
+  } else {
+    const m = s.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+    if (m) {
+      r = Number(m[1]);
+      g = Number(m[2]);
+      b = Number(m[3]);
+    }
+  }
+  if (r === null || g === null || b === null || Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return null;
+  }
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function isBoardDeckHidden(el: WebElement): boolean {
+  if (el.isConnected === false) return true;
+  if (el.getAttribute("hidden") !== null || el.getAttribute("aria-hidden") === "true") return true;
+  const raw = el.getAttribute("style");
+  if (
+    raw &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(raw) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(raw) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(raw))
+  ) {
+    return true;
+  }
+  const cs = window?.getComputedStyle?.(el);
+  return Boolean(cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0"));
+}
+
+function resolveBoardCenterCoords(doc: WebDocument): { left: string; top: string } {
+  const vw = typeof window?.innerWidth === "number" && window.innerWidth > 0 ? window.innerWidth : 0;
+  const vh = typeof window?.innerHeight === "number" && window.innerHeight > 0 ? window.innerHeight : 0;
+  const decks = Array.from(doc.querySelectorAll('[data-testid^="workspace-deck-entry-"]'));
+  for (let i = 0; i < decks.length; i += 1) {
+    const deck = decks[i];
+    if (isBoardDeckHidden(deck)) continue;
+    const rect = deck.getBoundingClientRect();
+    const rightVal = rect.right ?? rect.left + rect.width;
+    const bottomVal = rect.bottom ?? rect.top + rect.height;
+    if (rect.width < 240 || rect.height < 200) continue;
+    if (vw > 0 && (rightVal <= 0 || rect.left >= vw)) continue;
+    if (vh > 0 && (bottomVal <= 0 || rect.top >= vh)) continue;
+
+    let leftEdge = rect.left;
+    let rightEdge = rightVal;
+    const explorer = deck.querySelector?.('[data-testid="workspace-explorer-sidebar"]') ?? null;
+    if (explorer && !isBoardDeckHidden(explorer)) {
+      const exRect = explorer.getBoundingClientRect();
+      const exRight = exRect.right ?? exRect.left + exRect.width;
+      if (
+        exRect.width >= 160 &&
+        exRect.left >= leftEdge + 260 &&
+        Math.abs(exRight - rightEdge) <= 24
+      ) {
+        rightEdge = exRect.left;
+      }
+    }
+    if (vw > 0) {
+      leftEdge = Math.max(0, leftEdge);
+      rightEdge = Math.min(vw, rightEdge);
+    }
+    const topEdge = vh > 0 ? Math.max(0, rect.top) : rect.top;
+    const bottomEdge = vh > 0 ? Math.min(vh, bottomVal) : bottomVal;
+    if (rightEdge - leftEdge < 200 || bottomEdge - topEdge < 160) continue;
+    let cx = Math.round((leftEdge + rightEdge) / 2);
+    let cy = Math.round((topEdge + bottomEdge) / 2);
+    if (vw > 0) cx = Math.max(32, Math.min(vw - 32, cx));
+    if (vh > 0) cy = Math.max(88, Math.min(vh - 48, cy));
+    return { left: `${cx}px`, top: `${cy}px` };
+  }
+  return { left: "50%", top: "50%" };
+}
+
+export function showBoardCenterToast(
+  message: string,
+  options?: BoardCenterToastOptions,
+): boolean {
+  if (!isWebDesktop() || !document?.body) return false;
+  const doc = document;
+  const body = doc.body;
+  if (!body) return false;
+
+  const rawVariant = options?.variant ?? "info";
+  const variant: "info" | "success" | "warning" | "error" =
+    rawVariant === "default" ? "info" : rawVariant;
+  const theme = options?.theme ?? null;
+  const durationMs =
+    options?.durationMs ?? (variant === "error" ? 3200 : message.length > 28 ? 2600 : 2100);
+
+  clearBoardToastTimers();
+
+  const others = doc.querySelectorAll(`[${PTB_CENTER_TOAST_ATTR}="1"]`);
+  for (let i = 0; i < others.length; i += 1) {
+    const other = others[i];
+    if (other && other.id !== QUICK_TOAST_ID) {
+      other.remove();
+    }
+  }
+
+  let el = doc.getElementById(QUICK_TOAST_ID);
+  const wasCreated = !el;
+  if (!el) {
+    el = doc.createElement("div");
+    el.id = QUICK_TOAST_ID;
+    el.setAttribute(PTB_CENTER_TOAST_ATTR, "1");
+    el.setAttribute("data-ts-ignore", "1");
+    el.setAttribute("data-pfd-ignore", "1");
+    el.setAttribute("data-pcn-ignore", "1");
+    el.setAttribute("data-visible", "0");
+    const iconSpan = doc.createElement("span");
+    iconSpan.setAttribute("class", "ptb-toast-icon");
+    iconSpan.setAttribute("aria-hidden", "true");
+    const textSpan = doc.createElement("span");
+    textSpan.setAttribute("class", "ptb-toast-text");
+    el.appendChild(iconSpan);
+    el.appendChild(textSpan);
+    body.appendChild(el);
+  }
+
+  el.setAttribute("role", variant === "error" ? "alert" : "status");
+  el.setAttribute("aria-live", variant === "error" ? "assertive" : "polite");
+  el.setAttribute("data-variant", variant);
+
+  const iconEl = el.querySelector?.(".ptb-toast-icon");
+  const textEl = el.querySelector?.(".ptb-toast-text");
+  if (iconEl) iconEl.innerHTML = PTB_TOAST_ICON_SVGS[variant];
+  if (textEl) textEl.textContent = message;
+
+  const s0Lum = parseBoardColorLum(theme?.colors.surface0);
+  const rootCls = doc.documentElement?.getAttribute("class") ?? "";
+  const isDark =
+    s0Lum !== null
+      ? s0Lum < 0.48
+      : /\b(?:dark|darkZinc|darkMidnight|darkClaude|darkGhostty|darkPureBlack|darkNikus|pluginDark)\b/i.test(
+          rootCls,
+        );
+  const bg = theme
+    ? isDark
+      ? theme.colors.surface1
+      : theme.colors.surface0
+    : isDark
+      ? "var(--ts-control, var(--colors-surface2, #222328))"
+      : "var(--ts-raised, var(--colors-surface0, #ffffff))";
+  const fg = theme?.colors.foreground || "var(--ts-fg, var(--colors-foreground, #111827))";
+  const border = theme
+    ? isDark
+      ? "rgba(255, 255, 255, 0.13)"
+      : theme.colors.border || "rgba(15, 23, 42, 0.1)"
+    : "var(--colors-border, rgba(128, 128, 128, 0.28))";
+  const shadow = isDark
+    ? "0 16px 40px -8px rgba(0, 0, 0, 0.56), 0 4px 12px -2px rgba(0, 0, 0, 0.34)"
+    : "0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)";
+  const accent =
+    variant === "success"
+      ? theme?.colors.statusSuccess || "var(--colors-status-success, #16a34a)"
+      : variant === "warning"
+        ? theme?.colors.statusWarning || "var(--colors-status-warning, #f59e0b)"
+        : variant === "error"
+          ? theme?.colors.statusDanger || "var(--colors-status-danger, #ef4444)"
+          : theme?.colors.accent || "var(--colors-accent, #3b82f6)";
+
+  el.style.setProperty("--ptb-toast-bg", bg);
+  el.style.setProperty("--ptb-toast-fg", fg);
+  el.style.setProperty("--ptb-toast-border", border);
+  el.style.setProperty("--ptb-toast-shadow", shadow);
+  el.style.setProperty("--ptb-toast-accent", accent);
+
+  const coords = resolveBoardCenterCoords(doc);
+  el.style.setProperty("left", coords.left);
+  el.style.setProperty("top", coords.top);
+
+  const reveal = () => {
+    doc.getElementById(QUICK_TOAST_ID)?.setAttribute("data-visible", "1");
+  };
+
+  if (wasCreated || el.getAttribute("data-visible") !== "1") {
+    if (window?.requestAnimationFrame) {
+      quickToastRaf1 = window.requestAnimationFrame(() => {
+        quickToastRaf1 = null;
+        if (window?.requestAnimationFrame) {
+          quickToastRaf2 = window.requestAnimationFrame(() => {
+            quickToastRaf2 = null;
+            reveal();
+          });
+        } else {
+          reveal();
+        }
+      });
+    } else {
+      reveal();
+    }
+  }
+
+  quickToastTimer = setTimeout(() => {
+    quickToastTimer = null;
+    const current = doc.getElementById(QUICK_TOAST_ID);
+    if (!current) return;
+    current.setAttribute("data-visible", "0");
+    quickToastRemoveTimer = setTimeout(() => {
+      quickToastRemoveTimer = null;
+      const stale = doc.getElementById(QUICK_TOAST_ID);
+      if (stale && stale.getAttribute("data-visible") === "0") {
+        stale.remove();
+      }
+    }, 200);
+  }, durationMs);
+  return true;
+}
+
+export function disposeBoardCenterToast(): void {
+  clearBoardToastTimers();
+  document?.getElementById(QUICK_TOAST_ID)?.remove();
+  document?.getElementById(QUICK_TOAST_STYLE_ID)?.remove();
+}
 
 export function showWebQuickToast(
   message: string,
   variant: "info" | "success" | "error" = "success",
 ): void {
-  if (!isWebDesktop() || !document?.body) return;
-  const doc = document;
-  const body = doc.body;
-  if (!body) return;
-  let el = doc.getElementById(QUICK_TOAST_ID);
-  if (!el) {
-    el = doc.createElement("div");
-    el.id = QUICK_TOAST_ID;
-    el.setAttribute("data-ts-ignore", "1");
-    el.setAttribute("data-pfd-ignore", "1");
-    body.appendChild(el);
-  }
-  el.setAttribute("data-variant", variant);
-  el.textContent = message;
-  if (quickToastTimer) clearTimeout(quickToastTimer);
-  quickToastTimer = setTimeout(() => {
-    doc.getElementById(QUICK_TOAST_ID)?.remove();
-    quickToastTimer = null;
-  }, 2200);
+  showBoardCenterToast(message, { variant, durationMs: 2200 });
 }
 
 export interface ContextMenuItem {
@@ -781,9 +1218,26 @@ export interface ContextMenuItem {
 
 let activeMenuCleanup: (() => void) | null = null;
 
+export function hasVisibleBoardOverlay(): boolean {
+  return hasVisibleOverlay();
+}
+
+export function scrollBoardLaneIntoView(lane: string): void {
+  if (!isWebDesktop() || !document) return;
+  const safeLane = lane.replace(/[^a-z0-9_-]/gi, "");
+  if (!safeLane) return;
+  const el = document.querySelector(`[data-ptb-lane="${safeLane}"]`);
+  try {
+    el?.scrollIntoView?.({ behavior: "smooth", inline: "nearest", block: "nearest" });
+  } catch {
+    // Ignore unsupported scrollIntoView options.
+  }
+}
+
 export function closeBoardContextMenu(): void {
   activeMenuCleanup?.();
   activeMenuCleanup = null;
+  setBoardEscapeGuard("context-menu", false);
   if (isWebDesktop() && document) {
     document.getElementById(CONTEXT_MENU_ID)?.remove();
   }
@@ -838,6 +1292,7 @@ export function openBoardContextMenu(
   menu.style.left = `${Math.round(x)}px`;
   menu.style.top = `${Math.round(y)}px`;
   menu.style.visibility = "visible";
+  setBoardEscapeGuard("context-menu", true);
 
   const onOutside = (ev: WebEvent) => {
     const t = ev.target as Partial<WebElement> | null;

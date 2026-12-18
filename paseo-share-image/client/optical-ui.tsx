@@ -1,6 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { Animated, Platform, Pressable, Text, View, type ViewProps, type ViewStyle } from "react-native";
+import { ensureShareMotionStyles } from "./web";
+
+const PSI_SEG_THUMB_PROPS = (
+  Platform.OS === "web" ? { dataSet: { psiSegThumb: "1" } } : {}
+) as Partial<ViewProps>;
 
 function parseLum(color: string | undefined): number | null {
   if (!color) return null;
@@ -122,17 +127,43 @@ export function FluidSegmentedControl<T extends string>({
   theme: PluginTheme;
 }) {
   const dark = isDarkHostTheme(theme);
+  const isWeb = Platform.OS === "web";
   const layoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const hasInitRef = useRef(false);
+  const prevValueRef = useRef<T>(value);
   const animRef = useRef<Animated.CompositeAnimation | null>(null);
   const thumbX = useRef(new Animated.Value(0)).current;
   const thumbW = useRef(new Animated.Value(0)).current;
   const [thumbReady, setThumbReady] = useState(false);
+  const [webThumbRect, setWebThumbRect] = useState<{ x: number; width: number } | null>(null);
+  const [webAnimate, setWebAnimate] = useState(false);
+  const [pulseSlot, setPulseSlot] = useState<"" | "a" | "b">("");
+
+  useEffect(() => {
+    if (isWeb) ensureShareMotionStyles();
+  }, [isWeb]);
 
   const syncThumb = useCallback(
-    (targetVal: T, immediate: boolean) => {
+    (targetVal: T, immediate: boolean, valueChanged = false) => {
       const rect = layoutsRef.current[targetVal];
       if (!rect || rect.width <= 0) return;
+
+      if (isWeb) {
+        const shouldAnimate = !immediate && hasInitRef.current;
+        hasInitRef.current = true;
+        setWebAnimate(shouldAnimate);
+        setWebThumbRect((prev) =>
+          prev && Math.abs(prev.x - rect.x) <= 0.5 && Math.abs(prev.width - rect.width) <= 0.5
+            ? prev
+            : { x: rect.x, width: rect.width },
+        );
+        setThumbReady(true);
+        if (shouldAnimate && valueChanged) {
+          setPulseSlot((prev) => (prev === "a" ? "b" : "a"));
+        }
+        return;
+      }
+
       animRef.current?.stop();
       if (immediate || !hasInitRef.current) {
         thumbX.setValue(rect.x);
@@ -160,11 +191,13 @@ export function FluidSegmentedControl<T extends string>({
         if (animRef.current === nextAnim) animRef.current = null;
       });
     },
-    [thumbX, thumbW],
+    [isWeb, thumbX, thumbW],
   );
 
   useEffect(() => {
-    syncThumb(value, false);
+    const changed = prevValueRef.current !== value;
+    prevValueRef.current = value;
+    syncThumb(value, false, changed);
   }, [value, syncThumb]);
 
   useEffect(() => {
@@ -176,6 +209,9 @@ export function FluidSegmentedControl<T extends string>({
   const pillShadow = useMemo(() => getOpticalPillShadow(theme), [theme]);
   const pad = 2.5;
   const thumbBg = dark ? theme.colors.surface1 : theme.colors.surface0;
+  const pulseProps = (
+    isWeb && pulseSlot ? { dataSet: { psiSegPulse: pulseSlot } } : {}
+  ) as Partial<ViewProps>;
 
   return (
     <View
@@ -199,22 +235,60 @@ export function FluidSegmentedControl<T extends string>({
       ]}
     >
       {thumbReady ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            {
-              position: "absolute",
-              top: pad,
-              bottom: pad,
-              left: 0,
-              borderRadius: 7,
-              backgroundColor: thumbBg,
-              width: thumbW,
-              transform: [{ translateX: thumbX }],
-            },
-            pillShadow,
-          ]}
-        />
+        isWeb && webThumbRect ? (
+          <View
+            pointerEvents="none"
+            {...PSI_SEG_THUMB_PROPS}
+            style={[
+              {
+                position: "absolute",
+                top: pad,
+                bottom: pad,
+                left: 0,
+                width: webThumbRect.width,
+              },
+              webStyle({
+                transform: `translate3d(${webThumbRect.x}px, 0, 0)`,
+                transition: webAnimate
+                  ? "transform 240ms cubic-bezier(0.22, 1.12, 0.36, 1), width 240ms cubic-bezier(0.22, 1.12, 0.36, 1)"
+                  : "none",
+              }),
+            ]}
+          >
+            <View
+              {...pulseProps}
+              style={[
+                {
+                  position: "absolute",
+                  top: 0,
+                  right: 0,
+                  bottom: 0,
+                  left: 0,
+                  borderRadius: 7,
+                  backgroundColor: thumbBg,
+                },
+                pillShadow,
+              ]}
+            />
+          </View>
+        ) : (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              {
+                position: "absolute",
+                top: pad,
+                bottom: pad,
+                left: 0,
+                borderRadius: 7,
+                backgroundColor: thumbBg,
+                width: thumbW,
+                transform: [{ translateX: thumbX }],
+              },
+              pillShadow,
+            ]}
+          />
+        )
       ) : null}
 
       {options.map((opt) => {

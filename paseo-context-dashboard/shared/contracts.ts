@@ -140,68 +140,6 @@ export const ContextHogSummarySchema = z.object({
 });
 export type ContextHogSummary = z.infer<typeof ContextHogSummarySchema>;
 
-export const QuotaToneSchema = z.enum(["default", "ok", "warning", "danger"]);
-export type QuotaTone = z.infer<typeof QuotaToneSchema>;
-
-export const QuotaWindowItemSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  shortLabel: z.string(),
-  summary: z.boolean().optional(),
-  usedPct: z.number().nullable(),
-  remainingPct: z.number().nullable(),
-  resetsAt: z.string().nullable(),
-  runsOutAt: z.string().nullable().optional(),
-  shortfallPct: z.number().nullable().optional(),
-  tone: QuotaToneSchema,
-});
-export type QuotaWindowItem = z.infer<typeof QuotaWindowItemSchema>;
-
-export const QuotaBalanceUnitSchema = z.enum(["tokens", "usd", "credits", "requests"]);
-export type QuotaBalanceUnit = z.infer<typeof QuotaBalanceUnitSchema>;
-
-export const QuotaBalanceItemSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  shortLabel: z.string().optional(),
-  used: z.number().nullable(),
-  remaining: z.number().nullable(),
-  limit: z.number().nullable(),
-  unit: QuotaBalanceUnitSchema,
-  resetsAt: z.string().nullable(),
-  tone: QuotaToneSchema,
-});
-export type QuotaBalanceItem = z.infer<typeof QuotaBalanceItemSchema>;
-
-export const QuotaDetailItemSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  value: z.string(),
-  tone: QuotaToneSchema,
-});
-export type QuotaDetailItem = z.infer<typeof QuotaDetailItemSchema>;
-
-export const QuotaSnapshotSchema = z.object({
-  available: z.boolean(),
-  providerId: z.string(),
-  providerLabel: z.string(),
-  planLabel: z.string().nullable(),
-  fiveHourRemainingPct: z.number().nullable(),
-  fiveHourUsedPct: z.number().nullable(),
-  fiveHourResetsAt: z.string().nullable(),
-  weeklyRemainingPct: z.number().nullable(),
-  weeklyUsedPct: z.number().nullable(),
-  weeklyResetsAt: z.string().nullable(),
-  windows: z.array(QuotaWindowItemSchema),
-  balances: z.array(QuotaBalanceItemSchema).optional(),
-  details: z.array(QuotaDetailItemSchema).optional(),
-  observedAt: z.string().nullable(),
-  stale: z.boolean().optional(),
-  staleReason: z.string().nullable().optional(),
-  retryAt: z.string().nullable().optional(),
-});
-export type QuotaSnapshot = z.infer<typeof QuotaSnapshotSchema>;
-
 export const SessionTelemetrySchema = z.object({
   agentId: z.string(),
   provider: z.string(),
@@ -263,7 +201,6 @@ export const SessionTelemetrySchema = z.object({
     lastCompactionDropPct: z.number().nullable().default(null),
     topHogs: z.array(ContextHogSummarySchema).default([]),
   }),
-  quota: QuotaSnapshotSchema,
   canCompact: z.boolean(),
   updatedAt: z.string(),
 });
@@ -466,7 +403,6 @@ export const getAgentTelemetryRpc = defineRpc({
   input: z.object({
     agentId: z.string(),
     forceRefresh: z.boolean().optional(),
-    allowQuotaFetch: z.boolean().optional(),
     includeTotalsSummary: z.boolean().optional(),
   }),
   output: SessionTelemetrySchema,
@@ -497,8 +433,6 @@ export const refreshTelemetryRpc = defineRpc({
   name: "telemetry.refresh",
   input: z.object({
     agentId: z.string().optional(),
-    allowQuotaFetch: z.boolean().optional(),
-    forceHostUsageRefresh: z.boolean().optional(),
   }),
   output: z.object({
     ok: z.boolean(),

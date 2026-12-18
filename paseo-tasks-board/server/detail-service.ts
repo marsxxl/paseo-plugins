@@ -53,8 +53,14 @@ function summarizeToolItem(item: Extract<AgentTimelineItem, { type: "tool_call" 
       detail.filePath
     ) {
       summary = detail.filePath.split(/[\\/]/).pop() ?? detail.filePath;
-    } else if (detail.type === "search" && detail.query) {
-      summary = detail.query.slice(0, 80);
+    } else if (detail.type === "search") {
+      const q = detail.query?.trim() || detail.webResults?.[0]?.title?.trim() || "";
+      if (q) {
+        summary =
+          detail.webResults && detail.webResults.length > 0 && !detail.query?.trim()
+            ? `${q.slice(0, 68)} (${detail.webResults.length})`
+            : q.slice(0, 80);
+      }
     } else if (detail.type === "fetch" && detail.url) {
       summary = detail.url.slice(0, 80);
     } else if (detail.type === "sub_agent") {

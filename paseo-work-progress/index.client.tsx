@@ -18,7 +18,7 @@ import { createProgressPillItem } from "./client/progress-pill";
 import { disposePopoverTickTimers } from "./client/progress-popover";
 import { WorkProgressStore } from "./client/progress-store";
 import { createSettingsScreen } from "./client/settings-screen";
-import { removeSpinnerStyles } from "./client/web";
+import { disposeCenterWebToast, removeSpinnerStyles } from "./client/web";
 import { createWorkspaceProgressBadge } from "./client/workspace-badge";
 
 type TransformerKind = "original" | "hidden" | "rendered";
@@ -196,7 +196,8 @@ export default function contribute(client: PluginClientContext) {
     runSafeCleanup(removeComposerPill);
     runSafeCleanup(disposePopoverTickTimers);
     runSafeCleanup(() => store.dispose());
-    runSafeCleanup(removeSpinnerStyles);
+    runSafeCleanup(() => removeSpinnerStyles(true));
+    runSafeCleanup(disposeCenterWebToast);
     runSafeCleanup(clearIconCache);
     runSafeCleanup(removeRenderer);
     runSafeCleanup(removeWorkspaceBadge);

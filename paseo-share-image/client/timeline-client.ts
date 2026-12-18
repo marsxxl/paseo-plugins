@@ -177,8 +177,15 @@ function summarizeToolName(item: CompactToolCallItem): string {
       return "Write";
     case "shell":
       return "Shell";
-    case "search":
-      return detail.toolName ?? "Search";
+    case "search": {
+      const raw = detail.toolName?.trim();
+      if (!raw) return "Search";
+      const lower = raw.toLowerCase();
+      if (lower === "web_search" || lower === "websearch") return "Web Search";
+      if (lower === "grep") return "Grep";
+      if (lower === "glob") return "Glob";
+      return raw;
+    }
     case "fetch":
       return "Fetch";
     case "sub_agent":

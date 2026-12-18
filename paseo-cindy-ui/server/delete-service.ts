@@ -1,11 +1,18 @@
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { type PluginHandlerContext, execCommand } from "@getpaseo/plugin/server";
-import { constants } from "node:fs";
-import { access, readFile, realpath, stat } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { constants, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { access, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import type { deleteAgentRpc, deleteWorkspaceRpc } from "../shared/contracts";
+import type {
+  ArchivedEmptyWorkspaceSummary,
+  deleteAgentRpc,
+  deleteWorkspaceRpc,
+  listDeletedWorkspacesRpc,
+  purgeDeletedWorkspacesRpc,
+} from "../shared/contracts";
 
 /**
  * Antigravity Safety & Resource Notes:
@@ -26,6 +33,9 @@ const VERSION_TIMEOUT_MS = 3_000;
 const MAX_CLI_CONCURRENCY = 4;
 const MAX_CLI_QUEUE = 32;
 const MAX_ERROR_DETAIL_CHARS = 320;
+const MAX_TOMBSTONE_IDS = 500;
+const RESTART_HELPER_DELAY_MS = 300;
+const RESTART_HELPER_TIMEOUT_MS = 30_000;
 const TRUNCATED_LIST_ERROR =
   "Agent list truncated after 10,000 entries; refusing partial permanent delete";
 const CLI_HOME_MISMATCH_ERROR =
@@ -46,6 +56,8 @@ interface CliCommand {
 type ServerPaseoApi = PluginHandlerContext["paseo"];
 type WorkspaceDeleteOutput = RpcOutput<typeof deleteWorkspaceRpc>;
 type AgentDeleteOutput = RpcOutput<typeof deleteAgentRpc>;
+type ListDeletedWorkspacesOutput = RpcOutput<typeof listDeletedWorkspacesRpc>;
+type PurgeDeletedWorkspacesOutput = RpcOutput<typeof purgeDeletedWorkspacesRpc>;
 
 interface CliWaiter {
   resolve: () => void;
@@ -57,6 +69,9 @@ let activeCliCount = 0;
 const cliWaitQueue: CliWaiter[] = [];
 const workspaceDeletesInFlight = new Map<string, Promise<WorkspaceDeleteOutput>>();
 const agentDeletesInFlight = new Map<string, Promise<AgentDeleteOutput>>();
+let purgeInFlight: Promise<PurgeDeletedWorkspacesOutput> | null = null;
+let tombstoneWriteQueue: Promise<void> = Promise.resolve();
+let sawLocalCredentialAtBoot = false;
 
 function isSafeEntityId(id: string): boolean {
   return SAFE_ID_RE.test(id) && !id.includes("..");
@@ -155,11 +170,20 @@ async function withCliSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+function expandHomePrefix(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
 function buildCliEnv(command?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   const paseoHome = process.env.PASEO_HOME?.trim();
   if (paseoHome) {
-    env.PASEO_HOME = paseoHome;
+    env.PASEO_HOME = expandHomePrefix(paseoHome);
   }
   if (command === process.execPath) {
     env.ELECTRON_RUN_AS_NODE = "1";
@@ -169,7 +193,245 @@ function buildCliEnv(command?: string): NodeJS.ProcessEnv {
 
 function getDaemonHomeArgs(): string[] {
   const home = process.env.PASEO_HOME?.trim();
-  return home ? ["--home", home] : [];
+  return home ? ["--home", expandHomePrefix(home)] : [];
+}
+
+function resolvePaseoHomeDir(): string {
+  const home = process.env.PASEO_HOME?.trim();
+  return home ? expandHomePrefix(home) : join(homedir(), ".paseo");
+}
+
+function getTombstoneFilePath(paseoHome: string): string {
+  return join(paseoHome, "plugin-data", "paseo-cindy-ui", "deleted-workspaces.json");
+}
+
+function getPersistedWorkspacesFilePath(paseoHome: string): string {
+  return join(paseoHome, "projects", "workspaces.json");
+}
+
+function normalizeTombstoneIds(raw: unknown): string[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { workspaceIds?: unknown }).workspaceIds)
+      ? (raw as { workspaceIds: unknown[] }).workspaceIds
+      : [];
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!isSafeEntityId(id) || seen.has(id)) continue;
+    seen.add(id);
+    ordered.push(id);
+  }
+  return ordered.length > MAX_TOMBSTONE_IDS
+    ? ordered.slice(ordered.length - MAX_TOMBSTONE_IDS)
+    : ordered;
+}
+
+async function readTombstoneIds(paseoHome: string): Promise<string[]> {
+  try {
+    const raw = await readFile(getTombstoneFilePath(paseoHome), "utf8");
+    return normalizeTombstoneIds(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  const payload = `${JSON.stringify(data, null, 2)}\n`;
+  try {
+    await writeFile(tmpPath, payload, "utf8");
+    await rename(tmpPath, filePath);
+  } catch (err) {
+    await unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
+}
+
+function enqueueTombstoneMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const run = tombstoneWriteQueue.then(fn, fn);
+  tombstoneWriteQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function recordTombstoneWorkspaceId(workspaceId: string): Promise<void> {
+  if (!isSafeEntityId(workspaceId)) return;
+  const paseoHome = resolvePaseoHomeDir();
+  await enqueueTombstoneMutation(async () => {
+    const existing = await readTombstoneIds(paseoHome);
+    const next = existing.filter((id) => id !== workspaceId);
+    next.push(workspaceId);
+    const bounded =
+      next.length > MAX_TOMBSTONE_IDS ? next.slice(next.length - MAX_TOMBSTONE_IDS) : next;
+    await writeJsonAtomic(getTombstoneFilePath(paseoHome), {
+      version: 1,
+      workspaceIds: bounded,
+    });
+  });
+}
+
+async function replaceTombstoneWorkspaceIds(nextIds: readonly string[]): Promise<void> {
+  const paseoHome = resolvePaseoHomeDir();
+  await enqueueTombstoneMutation(async () => {
+    const bounded = normalizeTombstoneIds(nextIds);
+    await writeJsonAtomic(getTombstoneFilePath(paseoHome), {
+      version: 1,
+      workspaceIds: bounded,
+    });
+  });
+}
+
+interface PersistedWorkspaceRow {
+  readonly workspaceId?: unknown;
+  readonly archivedAt?: unknown;
+  readonly [key: string]: unknown;
+}
+
+async function readPersistedWorkspaces(paseoHome: string): Promise<PersistedWorkspaceRow[] | null> {
+  try {
+    const raw = await readFile(getPersistedWorkspacesFilePath(paseoHome), "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PersistedWorkspaceRow[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPersistedArchivedWorkspace(row: PersistedWorkspaceRow): row is PersistedWorkspaceRow & {
+  workspaceId: string;
+  archivedAt: string;
+} {
+  return (
+    typeof row.workspaceId === "string" &&
+    isSafeEntityId(row.workspaceId) &&
+    typeof row.archivedAt === "string" &&
+    row.archivedAt.trim().length > 0
+  );
+}
+
+async function collectWorkspaceIdsWithUserAgents(
+  paseo: ServerPaseoApi,
+): Promise<Set<string> | null> {
+  const wsIds = new Set<string>();
+  let cursor: string | undefined;
+  let truncated = false;
+
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    const res = await paseo.agents.list({
+      includeBackground: true,
+      filter: FULL_PASEO_AGENT_FILTER,
+      page: cursor ? { limit: PAGE_LIMIT, cursor } : { limit: PAGE_LIMIT },
+    });
+
+    for (const entry of res.entries) {
+      const agent = entry.agent;
+      if (agent.background || (agent as { internal?: boolean }).internal) continue;
+      if (typeof agent.workspaceId === "string" && agent.workspaceId.trim().length > 0) {
+        wsIds.add(agent.workspaceId.trim());
+      }
+    }
+
+    const nextCursor = res.pageInfo.nextCursor;
+    if (!res.pageInfo.hasMore) break;
+    if (!nextCursor || page === MAX_LIST_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    cursor = nextCursor;
+  }
+
+  return truncated ? null : wsIds;
+}
+
+async function resolveArchivedShells(
+  paseoHome: string,
+  paseo: ServerPaseoApi,
+  options?: { readonly includeOrphans?: boolean },
+): Promise<{
+  workspaceIds: string[];
+  purgeableCount: number;
+  orphanEmptyWorkspaces: ArchivedEmptyWorkspaceSummary[];
+}> {
+  const includeOrphans = options?.includeOrphans === true;
+  const persisted = await readPersistedWorkspaces(paseoHome);
+  const storedIds = await readTombstoneIds(paseoHome);
+  if (!persisted) {
+    return {
+      workspaceIds: storedIds,
+      purgeableCount: 0,
+      orphanEmptyWorkspaces: [],
+    };
+  }
+
+  const archivedRows: Array<PersistedWorkspaceRow & { workspaceId: string; archivedAt: string }> = [];
+  const archivedIdSet = new Set<string>();
+  for (const row of persisted) {
+    if (isPersistedArchivedWorkspace(row)) {
+      archivedRows.push(row);
+      archivedIdSet.add(row.workspaceId);
+    }
+  }
+
+  // Pure read: never mutate deleted-workspaces.json as a side effect of listing.
+  const activeTombstones = storedIds.filter((id) => archivedIdSet.has(id));
+  const tombstoneSet = new Set(activeTombstones);
+
+  let orphanEmptyWorkspaces: ArchivedEmptyWorkspaceSummary[] = [];
+  if (includeOrphans) {
+    const candidateOrphans = archivedRows.filter(
+      (row) => !tombstoneSet.has(row.workspaceId) && row.background !== true,
+    );
+    if (candidateOrphans.length > 0) {
+      try {
+        const userAgentWsIds = await collectWorkspaceIdsWithUserAgents(paseo);
+        if (userAgentWsIds !== null) {
+          const empties: ArchivedEmptyWorkspaceSummary[] = [];
+          for (const row of candidateOrphans) {
+            if (userAgentWsIds.has(row.workspaceId)) continue;
+            const displayName =
+              typeof row.displayName === "string" && row.displayName.trim().length > 0
+                ? row.displayName.trim()
+                : row.workspaceId;
+            const title =
+              typeof row.title === "string" && row.title.trim().length > 0 ? row.title.trim() : null;
+            const cwd =
+              typeof row.cwd === "string" && row.cwd.trim().length > 0 ? row.cwd.trim() : null;
+            const branch =
+              typeof row.branch === "string" && row.branch.trim().length > 0
+                ? row.branch.trim()
+                : null;
+            empties.push({
+              workspaceId: row.workspaceId,
+              displayName,
+              title,
+              cwd,
+              branch,
+              archivedAt: row.archivedAt,
+            });
+          }
+          empties.sort((a, b) => (Date.parse(b.archivedAt) || 0) - (Date.parse(a.archivedAt) || 0));
+          orphanEmptyWorkspaces =
+            empties.length > MAX_TOMBSTONE_IDS ? empties.slice(0, MAX_TOMBSTONE_IDS) : empties;
+        }
+      } catch (err) {
+        console.warn("[paseo-cindy-ui] failed to detect orphan empty archived workspaces:", err);
+      }
+    }
+  }
+
+  return {
+    workspaceIds: activeTombstones,
+    // Only explicitly user-deleted tombstones are eligible for default physical purge;
+    // un-deleted empty archived workspaces (e.g. terminal-only workspaces) are never auto-wiped.
+    purgeableCount: activeTombstones.length,
+    orphanEmptyWorkspaces,
+  };
 }
 
 async function isExecutableFile(filePath: string): Promise<boolean> {
@@ -400,7 +662,7 @@ async function listWorkspaceAgentIds(
 async function inspectAgentArchivedState(
   paseo: ServerPaseoApi,
   agentId: string,
-): Promise<"archived" | "active" | "missing"> {
+): Promise<{ state: "archived" | "active" | "missing"; workspaceId: string | null }> {
   let refreshError: unknown = null;
   try {
     const snap = await paseo.agents.ref(agentId).refresh();
@@ -408,12 +670,15 @@ async function inspectAgentArchivedState(
       if (snap.agent.id !== agentId) {
         throw new Error(`Agent ID mismatch: expected ${agentId}, received ${snap.agent.id}`);
       }
-      return snap.agent.archivedAt ? "archived" : "active";
+      return {
+        state: snap.agent.archivedAt ? "archived" : "active",
+        workspaceId: snap.agent.workspaceId ?? null,
+      };
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (isNotFoundError(msg)) {
-      return "missing";
+      return { state: "missing", workspaceId: null };
     }
     refreshError = err;
   }
@@ -429,7 +694,10 @@ async function inspectAgentArchivedState(
     });
     for (const entry of res.entries) {
       if (entry.agent.id === agentId) {
-        return entry.agent.archivedAt ? "archived" : "active";
+        return {
+          state: entry.agent.archivedAt ? "archived" : "active",
+          workspaceId: entry.agent.workspaceId ?? null,
+        };
       }
     }
     const nextCursor = res.pageInfo.nextCursor;
@@ -451,7 +719,7 @@ async function inspectAgentArchivedState(
     throw refreshError instanceof Error ? refreshError : new Error(String(refreshError));
   }
 
-  return "missing";
+  return { state: "missing", workspaceId: null };
 }
 
 async function verifyAgentExistsInConnectedDaemon(
@@ -459,7 +727,7 @@ async function verifyAgentExistsInConnectedDaemon(
   agentId: string,
 ): Promise<{ state: "exists" | "missing" | "unknown"; error?: string }> {
   try {
-    const state = await inspectAgentArchivedState(paseo, agentId);
+    const { state } = await inspectAgentArchivedState(paseo, agentId);
     return { state: state === "missing" ? "missing" : "exists" };
   } catch (err) {
     return { state: "unknown", error: err instanceof Error ? err.message : String(err) };
@@ -650,6 +918,7 @@ async function runDeleteWorkspace(
   const workspaceRef = paseo.workspaces.ref(workspaceId);
   let previousTitle: string | null = null;
   let wasPinned = false;
+  let alreadyArchived = false;
   try {
     const workspaceSnap = await workspaceRef.refresh();
     if (workspaceSnap) {
@@ -657,20 +926,36 @@ async function runDeleteWorkspace(
         previousTitle = workspaceSnap.title;
       }
       wasPinned = Boolean(workspaceSnap.pinnedAt);
+      alreadyArchived = Boolean(
+        (workspaceSnap as { archivedAt?: string | null }).archivedAt,
+      );
     }
   } catch (err) {
     console.warn("[paseo-cindy-ui] failed to snapshot workspace before delete:", err);
   }
 
+  if (!alreadyArchived) {
+    const persisted = await readPersistedWorkspaces(resolvePaseoHomeDir());
+    if (
+      persisted?.some(
+        (row) => isPersistedArchivedWorkspace(row) && row.workspaceId === workspaceId,
+      )
+    ) {
+      alreadyArchived = true;
+    }
+  }
+
   let clearedWorkspaceTitle = false;
-  try {
-    await workspaceRef.setTitle(null);
-    clearedWorkspaceTitle = true;
-  } catch (err) {
-    console.warn(
-      "[paseo-cindy-ui] failed to clear workspace title before archive; continuing delete:",
-      err,
-    );
+  if (!alreadyArchived || previousTitle !== null) {
+    try {
+      await workspaceRef.setTitle(null);
+      clearedWorkspaceTitle = true;
+    } catch (err) {
+      console.warn(
+        "[paseo-cindy-ui] failed to clear workspace title before archive; continuing delete:",
+        err,
+      );
+    }
   }
 
   let clearedWorkspacePin = false;
@@ -687,18 +972,21 @@ async function runDeleteWorkspace(
   }
 
   // Archive the workspace BEFORE hard-deleting its agents so a failed archive
-  // never leaves an open workspace with destroyed sessions.
-  let archivedWorkspace = false;
+  // never leaves an open workspace with destroyed sessions. Skip archive() when
+  // deleting an already-archived empty workspace shell.
+  let archivedWorkspace = alreadyArchived;
   let archiveError: string | null = null;
-  try {
-    const res = await workspaceRef.archive();
-    if (res.error) {
-      archiveError = res.error;
-    } else {
-      archivedWorkspace = true;
+  if (!alreadyArchived) {
+    try {
+      const res = await workspaceRef.archive();
+      if (res.error) {
+        archiveError = res.error;
+      } else {
+        archivedWorkspace = true;
+      }
+    } catch (err) {
+      archiveError = err instanceof Error ? err.message : String(err);
     }
-  } catch (err) {
-    archiveError = err instanceof Error ? err.message : String(err);
   }
 
   if (archiveError || !archivedWorkspace) {
@@ -732,6 +1020,9 @@ async function runDeleteWorkspace(
   }
 
   if (!cli || agentList.length === 0) {
+    await recordTombstoneWorkspaceId(workspaceId).catch((err) => {
+      console.warn("[paseo-cindy-ui] failed to persist deleted workspace tombstone:", err);
+    });
     return {
       ok: true,
       deletedAgentCount: 0,
@@ -773,6 +1064,10 @@ async function runDeleteWorkspace(
     };
   }
 
+  await recordTombstoneWorkspaceId(workspaceId).catch((err) => {
+    console.warn("[paseo-cindy-ui] failed to persist deleted workspace tombstone:", err);
+  });
+
   return {
     ok: true,
     deletedAgentCount,
@@ -798,24 +1093,26 @@ async function runDeleteAgent(
 
   // Always verify exact agent ID existence against the connected daemon before calling CLI,
   // preventing `paseo agent delete` prefix matching even when `archivedOnly === false`.
-  let state: "archived" | "active" | "missing";
+  let inspected: { state: "archived" | "active" | "missing"; workspaceId: string | null };
   try {
-    state = await inspectAgentArchivedState(paseo, agentId);
+    inspected = await inspectAgentArchivedState(paseo, agentId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       deletedAgentCount: 0,
+      autoTombstonedWorkspaceId: null,
       error: `Failed to verify agent state: ${msg}`,
     };
   }
-  if (state === "missing") {
-    return { ok: true, deletedAgentCount: 0, error: null };
+  if (inspected.state === "missing") {
+    return { ok: true, deletedAgentCount: 0, autoTombstonedWorkspaceId: null, error: null };
   }
-  if (archivedOnly !== false && state === "active") {
+  if (archivedOnly !== false && inspected.state === "active") {
     return {
       ok: false,
       deletedAgentCount: 0,
+      autoTombstonedWorkspaceId: null,
       error: "Conversation is no longer archived",
     };
   }
@@ -825,26 +1122,466 @@ async function runDeleteAgent(
     return {
       ok: false,
       deletedAgentCount: 0,
+      autoTombstonedWorkspaceId: null,
       error: "Paseo CLI is not available on this host",
     };
   }
 
-  const result = await execDeleteAgent(
-    paseo,
-    cli,
-    getDaemonHomeArgs(),
-    buildCliEnv(cli.command),
-    agentId,
-  );
+  const homeArgs = getDaemonHomeArgs();
+  const env = buildCliEnv(cli.command);
+  const result = await execDeleteAgent(paseo, cli, homeArgs, env, agentId);
   if (result.error) {
-    return { ok: false, deletedAgentCount: 0, error: result.error };
+    return { ok: false, deletedAgentCount: 0, autoTombstonedWorkspaceId: null, error: result.error };
+  }
+
+  // If this was the last user conversation inside an already-archived workspace, clean up any
+  // stray background helper agents and tombstone the empty workspace shell so Command Center
+  // never accumulates a leftover orphan entry.
+  let autoTombstonedWorkspaceId: string | null = null;
+  const ownerWsId = inspected.workspaceId;
+  if (ownerWsId && isSafeEntityId(ownerWsId)) {
+    try {
+      const persisted = await readPersistedWorkspaces(resolvePaseoHomeDir());
+      const isArchivedOwner = Boolean(
+        persisted?.some(
+          (row) => isPersistedArchivedWorkspace(row) && row.workspaceId === ownerWsId,
+        ),
+      );
+      if (isArchivedOwner) {
+        const remaining = await listWorkspaceAgentSummaries(paseo, ownerWsId);
+        const hasUserAgent = remaining.some((a) => !a.background && !a.internal);
+        if (!hasUserAgent) {
+          let strayFailed = false;
+          for (const stray of remaining) {
+            const del = await execDeleteAgent(paseo, cli, homeArgs, env, stray.id);
+            if (del.error) {
+              console.warn(
+                `[paseo-cindy-ui] failed to clean stray background agent ${stray.id}:`,
+                del.error,
+              );
+              strayFailed = true;
+              break;
+            }
+          }
+          if (!strayFailed) {
+            await recordTombstoneWorkspaceId(ownerWsId);
+            autoTombstonedWorkspaceId = ownerWsId;
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("[paseo-cindy-ui] post-delete empty workspace check skipped:", err);
+    }
   }
 
   return {
     ok: true,
     deletedAgentCount: result.deleted ? 1 : 0,
+    autoTombstonedWorkspaceId,
     error: null,
   };
+}
+
+interface WorkspaceAgentSummary {
+  readonly id: string;
+  readonly background: boolean;
+  readonly internal: boolean;
+}
+
+async function listWorkspaceAgentSummaries(
+  paseo: ServerPaseoApi,
+  workspaceId: string,
+): Promise<WorkspaceAgentSummary[]> {
+  const collected = new Map<string, WorkspaceAgentSummary>();
+  let cursor: string | undefined;
+  let truncated = false;
+
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    const res = await paseo.agents.list({
+      includeBackground: true,
+      filter: {
+        ...FULL_PASEO_AGENT_FILTER,
+        workspaceId,
+      },
+      page: cursor ? { limit: PAGE_LIMIT, cursor } : { limit: PAGE_LIMIT },
+    });
+
+    for (const entry of res.entries) {
+      if (entry.agent.workspaceId === workspaceId && entry.agent.id) {
+        if (!isSafeEntityId(entry.agent.id)) {
+          throw new Error(`Invalid agent ID: ${entry.agent.id}`);
+        }
+        collected.set(entry.agent.id, {
+          id: entry.agent.id,
+          background: Boolean(entry.agent.background),
+          internal: Boolean((entry.agent as { internal?: boolean }).internal),
+        });
+      }
+    }
+
+    const nextCursor = res.pageInfo.nextCursor;
+    if (!res.pageInfo.hasMore) break;
+    if (!nextCursor || page === MAX_LIST_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    cursor = nextCursor;
+  }
+
+  if (truncated) {
+    throw new Error(TRUNCATED_LIST_ERROR);
+  }
+  return Array.from(collected.values());
+}
+
+async function countActiveRunningAgents(paseo: ServerPaseoApi): Promise<number> {
+  let runningCount = 0;
+  let cursor: string | undefined;
+  let truncated = false;
+
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    const res = await paseo.agents.list({
+      includeBackground: true,
+      filter: {
+        includeArchived: false,
+        includeBackground: true,
+        includeInternal: true,
+        excludeSubagents: false,
+      },
+      page: cursor ? { limit: PAGE_LIMIT, cursor } : { limit: PAGE_LIMIT },
+    });
+
+    for (const entry of res.entries) {
+      const status = entry.agent.status;
+      if (status === "running" || status === "initializing") {
+        runningCount += 1;
+      }
+    }
+
+    const nextCursor = res.pageInfo.nextCursor;
+    if (!res.pageInfo.hasMore) break;
+    if (!nextCursor || page === MAX_LIST_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    cursor = nextCursor;
+  }
+
+  if (truncated) {
+    throw new Error("Agent list truncated while checking active tasks");
+  }
+  return runningCount;
+}
+
+// Detached daemon restart helper: ONLY invokes `paseo restart`.
+// Never modifies `workspaces.json` concurrently while the daemon is live — physical removal
+// runs inside `flushDeletedWorkspacesOnDaemonShutdown()` after Paseo deletes `local-credential`
+// and freezes all workspace writes, eliminating live-cache overwrite races and resurrection on failure.
+const DETACHED_PURGE_RESTART_SCRIPT = [
+  'const { execFileSync } = require("node:child_process");',
+  "const delayMs = Number(process.env.CINDY_PURGE_DELAY_MS || 300);",
+  "const timeoutMs = Number(process.env.CINDY_PURGE_TIMEOUT_MS || 30000);",
+  "const cliCmd = process.env.CINDY_PURGE_CLI_CMD || '';",
+  "const cliArgs = JSON.parse(process.env.CINDY_PURGE_CLI_ARGS || '[]');",
+  "function quoteWinArg(v) { return '\"' + String(v).replace(/\"/g, '\"\"') + '\"'; }",
+  "setTimeout(() => {",
+  "  try {",
+  "    if (cliCmd) {",
+  "      const childEnv = { ...process.env };",
+  "      delete childEnv.CINDY_PURGE_DELAY_MS;",
+  "      delete childEnv.CINDY_PURGE_TIMEOUT_MS;",
+  "      delete childEnv.CINDY_PURGE_CLI_CMD;",
+  "      delete childEnv.CINDY_PURGE_CLI_ARGS;",
+  "      if (cliCmd !== process.execPath) delete childEnv.ELECTRON_RUN_AS_NODE;",
+  "      const isWinBatch = process.platform === 'win32' && /\\.(cmd|bat)$/i.test(cliCmd);",
+  "      if (isWinBatch) {",
+  "        const comspec = childEnv.ComSpec || 'cmd.exe';",
+  "        const cmdLine = '\"' + [cliCmd, ...cliArgs].map(quoteWinArg).join(' ') + '\"';",
+  '        execFileSync(comspec, ["/d", "/s", "/c", cmdLine], { timeout: timeoutMs, stdio: "ignore", env: childEnv, windowsHide: true, windowsVerbatimArguments: true });',
+  "      } else {",
+  '        execFileSync(cliCmd, cliArgs, { timeout: timeoutMs, stdio: "ignore", env: childEnv, windowsHide: true });',
+  "      }",
+  "    }",
+  "  } catch (err) {",
+  '    console.error("[paseo-cindy-ui] detached daemon restart failed:", err && err.message ? err.message : String(err));',
+  "  }",
+  "  process.exit(0);",
+  "}, delayMs);",
+].join("\n");
+
+function spawnDetachedDaemonRestart(
+  cli: CliCommand,
+  homeArgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+): void {
+  const helperEnv: NodeJS.ProcessEnv = {
+    ...env,
+    ELECTRON_RUN_AS_NODE: "1",
+    CINDY_PURGE_DELAY_MS: String(RESTART_HELPER_DELAY_MS),
+    CINDY_PURGE_TIMEOUT_MS: String(RESTART_HELPER_TIMEOUT_MS),
+    CINDY_PURGE_CLI_CMD: cli.command,
+    CINDY_PURGE_CLI_ARGS: JSON.stringify([...cli.args, "restart", ...homeArgs]),
+  };
+  const child = spawn(process.execPath, ["-e", DETACHED_PURGE_RESTART_SCRIPT], {
+    detached: true,
+    stdio: "ignore",
+    env: helperEnv,
+    windowsHide: true,
+  });
+  child.unref();
+}
+
+async function runPurgeDeletedWorkspaces(
+  input: RpcInput<typeof purgeDeletedWorkspacesRpc>,
+  paseo: ServerPaseoApi,
+): Promise<PurgeDeletedWorkspacesOutput> {
+  if (!input.hostId) {
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount: 0,
+      restartingDaemon: false,
+      errorCode: "host_mismatch",
+      error: "Host verification is required for physical workspace cleanup",
+    };
+  }
+  const hostError = await verifyLocalHost(paseo, input.hostId);
+  if (hostError) {
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount: 0,
+      restartingDaemon: false,
+      errorCode: "host_mismatch",
+      error: hostError,
+    };
+  }
+
+  let runningCount = 0;
+  try {
+    runningCount = await countActiveRunningAgents(paseo);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount: 0,
+      restartingDaemon: false,
+      errorCode: null,
+      error: `Failed to verify running tasks before purge: ${msg}`,
+    };
+  }
+  if (runningCount > 0) {
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount: 0,
+      restartingDaemon: false,
+      errorCode: "running_agents",
+      error: `Cannot purge while ${runningCount} active conversation(s) are running`,
+    };
+  }
+
+  const includeOrphanEmpty = input.includeOrphanEmpty === true;
+  const paseoHome = resolvePaseoHomeDir();
+  const shells = await resolveArchivedShells(paseoHome, paseo, {
+    includeOrphans: includeOrphanEmpty,
+  });
+  const candidateIds = includeOrphanEmpty
+    ? Array.from(
+        new Set([
+          ...shells.workspaceIds,
+          ...shells.orphanEmptyWorkspaces.map((item) => item.workspaceId),
+        ]),
+      )
+    : [...shells.workspaceIds];
+  if (candidateIds.length === 0) {
+    return {
+      ok: true,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount: 0,
+      restartingDaemon: false,
+      errorCode: null,
+      error: null,
+    };
+  }
+
+  const cli = await getPaseoCli();
+  if (!cli) {
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount: 0,
+      restartingDaemon: false,
+      errorCode: "cli_unavailable",
+      error: "Paseo CLI is not available on this host",
+    };
+  }
+
+  const homeArgs = getDaemonHomeArgs();
+  const env = buildCliEnv(cli.command);
+  const existingTombstoneSet = new Set(shells.workspaceIds);
+  const verifiedPurgeIds: string[] = [];
+  const retainedTombstoneIds: string[] = [];
+  let deletedAgentCount = 0;
+
+  for (const wsId of candidateIds) {
+    let summaries: WorkspaceAgentSummary[];
+    try {
+      summaries = await listWorkspaceAgentSummaries(paseo, wsId);
+    } catch (err) {
+      console.warn(`[paseo-cindy-ui] skipping purge for ${wsId}; agent check failed:`, err);
+      if (existingTombstoneSet.has(wsId)) retainedTombstoneIds.push(wsId);
+      continue;
+    }
+
+    // Safety guard: never physically drop a workspace that still owns a real user conversation.
+    const hasUserAgent = summaries.some((agent) => !agent.background && !agent.internal);
+    if (hasUserAgent) {
+      continue;
+    }
+
+    let strayDeleteFailed = false;
+    for (const stray of summaries) {
+      const del = await execDeleteAgent(paseo, cli, homeArgs, env, stray.id);
+      if (del.error) {
+        console.warn(`[paseo-cindy-ui] failed to clean stray background agent ${stray.id}:`, del.error);
+        strayDeleteFailed = true;
+        break;
+      }
+      if (del.deleted) {
+        deletedAgentCount += 1;
+      }
+    }
+    if (strayDeleteFailed) {
+      if (existingTombstoneSet.has(wsId)) retainedTombstoneIds.push(wsId);
+      continue;
+    }
+
+    verifiedPurgeIds.push(wsId);
+  }
+
+  if (verifiedPurgeIds.length === 0) {
+    await replaceTombstoneWorkspaceIds(retainedTombstoneIds).catch(() => undefined);
+    return {
+      ok: true,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount,
+      restartingDaemon: false,
+      errorCode: null,
+      error: null,
+    };
+  }
+
+  const currentRows = await readPersistedWorkspaces(paseoHome);
+  if (!currentRows) {
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount,
+      restartingDaemon: false,
+      errorCode: null,
+      error: "Unable to read persisted workspaces.json",
+    };
+  }
+
+  const purgeSet = new Set(verifiedPurgeIds);
+  const actuallyPurgeableIds: string[] = [];
+  for (const row of currentRows) {
+    if (isPersistedArchivedWorkspace(row) && purgeSet.has(row.workspaceId)) {
+      actuallyPurgeableIds.push(row.workspaceId);
+    }
+  }
+
+  if (actuallyPurgeableIds.length === 0) {
+    await replaceTombstoneWorkspaceIds(retainedTombstoneIds).catch(() => undefined);
+    return {
+      ok: true,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount,
+      restartingDaemon: false,
+      errorCode: null,
+      error: null,
+    };
+  }
+
+  // Re-check right before restarting in case the user started a conversation while stray cleanup ran.
+  try {
+    const runningNow = await countActiveRunningAgents(paseo);
+    if (runningNow > 0) {
+      return {
+        ok: false,
+        purgedWorkspaceCount: 0,
+        deletedAgentCount,
+        restartingDaemon: false,
+        errorCode: "running_agents",
+        error: `Cannot purge while ${runningNow} active conversation(s) are running`,
+      };
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount,
+      restartingDaemon: false,
+      errorCode: null,
+      error: `Failed to verify running tasks before purge: ${msg}`,
+    };
+  }
+
+  // Persist verified purge IDs in deleted-workspaces.json (never clear prematurely and never
+  // write workspaces.json while the daemon is live). `flushDeletedWorkspacesOnDaemonShutdown()`
+  // atomically removes them from workspaces.json during Paseo's post-freeze shutdown hook and
+  // prunes deleted-workspaces.json only after workspaces.json is safely written.
+  const pendingTombstones = Array.from(new Set([...retainedTombstoneIds, ...actuallyPurgeableIds]));
+  try {
+    await replaceTombstoneWorkspaceIds(pendingTombstones);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount,
+      restartingDaemon: false,
+      errorCode: null,
+      error: `Failed to persist pending purge list: ${msg}`,
+    };
+  }
+
+  spawnDetachedDaemonRestart(cli, homeArgs, env);
+
+  return {
+    ok: true,
+    purgedWorkspaceCount: actuallyPurgeableIds.length,
+    deletedAgentCount,
+    restartingDaemon: true,
+    errorCode: null,
+    error: null,
+  };
+}
+
+export function handleListDeletedWorkspaces(
+  input: RpcInput<typeof listDeletedWorkspacesRpc>,
+  ctx: PluginHandlerContext,
+): Promise<ListDeletedWorkspacesOutput> {
+  return resolveArchivedShells(resolvePaseoHomeDir(), ctx.paseo, {
+    includeOrphans: input.includeOrphans === true,
+  });
+}
+
+export function handlePurgeDeletedWorkspaces(
+  input: RpcInput<typeof purgeDeletedWorkspacesRpc>,
+  { paseo }: PluginHandlerContext,
+): Promise<PurgeDeletedWorkspacesOutput> {
+  if (purgeInFlight) return purgeInFlight;
+  const work = runPurgeDeletedWorkspaces(input, paseo).finally(() => {
+    if (purgeInFlight === work) {
+      purgeInFlight = null;
+    }
+  });
+  purgeInFlight = work;
+  return work;
 }
 
 export function handleDeleteWorkspace(
@@ -881,8 +1618,101 @@ export function handleDeleteAgent(
   return work;
 }
 
+export function initDeleteServiceLifecycle(): void {
+  try {
+    sawLocalCredentialAtBoot = existsSync(join(resolvePaseoHomeDir(), "local-credential"));
+  } catch {
+    sawLocalCredentialAtBoot = false;
+  }
+}
+
+function writeJsonAtomicSync(filePath: string, data: unknown): void {
+  const tmpPath = `${filePath}.cindy-shutdown.${process.pid}.${Date.now()}`;
+  const payload = `${JSON.stringify(data, null, 2)}\n`;
+  try {
+    writeFileSync(tmpPath, payload, "utf8");
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup errors for temp file.
+    }
+    throw err;
+  }
+}
+
+/**
+ * Zero-race automatic physical cleanup on Paseo daemon shutdown / restart.
+ * Paseo's shutdown sequence deletes `local-credential`, disposes `workspaceReconciliation`,
+ * freezes `wsServer`, and closes all agents BEFORE calling `pluginRuntime.stopAllPlugins()`.
+ * During hot `plugin reload`, `local-credential` stays present, so this function returns in <0.1ms
+ * without touching `workspaces.json`.
+ */
+export function flushDeletedWorkspacesOnDaemonShutdown(): void {
+  if (!sawLocalCredentialAtBoot) return;
+  try {
+    const paseoHome = resolvePaseoHomeDir();
+    // Still present => live daemon (plugin reload/disable), never touch workspaces.json concurrently.
+    if (existsSync(join(paseoHome, "local-credential"))) return;
+
+    const tombstonePath = getTombstoneFilePath(paseoHome);
+    if (!existsSync(tombstonePath)) return;
+    const tombstoneIds = normalizeTombstoneIds(JSON.parse(readFileSync(tombstonePath, "utf8")));
+    if (tombstoneIds.length === 0) return;
+
+    const workspacesPath = getPersistedWorkspacesFilePath(paseoHome);
+    if (!existsSync(workspacesPath)) return;
+    const parsed = JSON.parse(readFileSync(workspacesPath, "utf8"));
+    if (!Array.isArray(parsed)) return;
+
+    const targetSet = new Set(tombstoneIds);
+    const removedIds = new Set<string>();
+    const filtered = (parsed as PersistedWorkspaceRow[]).filter((row) => {
+      if (isPersistedArchivedWorkspace(row) && targetSet.has(row.workspaceId)) {
+        removedIds.add(row.workspaceId);
+        return false;
+      }
+      return true;
+    });
+    if (filtered.length !== parsed.length) {
+      try {
+        writeJsonAtomicSync(`${workspacesPath}.cindy-purge.bak`, parsed);
+      } catch {
+        // Rolling backup is best-effort.
+      }
+      writeJsonAtomicSync(workspacesPath, filtered);
+    }
+
+    // Prune flushed or already-absent tombstones ONLY after workspaces.json is safely written.
+    const remainingArchivedIds = new Set<string>();
+    for (const row of filtered) {
+      if (isPersistedArchivedWorkspace(row)) {
+        remainingArchivedIds.add(row.workspaceId);
+      }
+    }
+    const remainingTombstones = tombstoneIds.filter(
+      (id) => !removedIds.has(id) && remainingArchivedIds.has(id),
+    );
+    if (remainingTombstones.length !== tombstoneIds.length) {
+      try {
+        writeJsonAtomicSync(tombstonePath, {
+          version: 1,
+          workspaceIds: remainingTombstones,
+        });
+      } catch {
+        // Ignore tombstone pruning error on shutdown.
+      }
+    }
+  } catch {
+    // Never throw or block Paseo daemon shutdown.
+  }
+}
+
 export function clearDeleteServiceCaches(): void {
   cachedCliPromise = null;
+  purgeInFlight = null;
+  sawLocalCredentialAtBoot = false;
   workspaceDeletesInFlight.clear();
   agentDeletesInFlight.clear();
   while (cliWaitQueue.length > 0) {

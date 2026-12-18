@@ -52,6 +52,7 @@ interface ClaudeFileEntry {
 }
 let claudeFilesCache: { at: number; files: ClaudeFileEntry[] } | null = null;
 let claudeFilesInFlight: Promise<ClaudeFileEntry[]> | null = null;
+let cacheEpoch = 0;
 
 interface AgentPathCacheEntry {
   path: string | null;
@@ -83,7 +84,9 @@ export function evictClaudeAgentCache(
 }
 
 export function invalidateClaudePathCaches(): void {
+  cacheEpoch += 1;
   claudeFilesCache = null;
+  claudeFilesInFlight = null;
   agentPathCache.clear();
   parsedCache.clear();
 }
@@ -102,6 +105,7 @@ async function listClaudeJsonlFiles(force = false): Promise<ClaudeFileEntry[]> {
     return claudeFilesInFlight;
   }
 
+  const startEpoch = cacheEpoch;
   const job = (async (): Promise<ClaudeFileEntry[]> => {
     const root = claudeProjectsRoot();
     const results: ClaudeFileEntry[] = [];
@@ -109,7 +113,9 @@ async function listClaudeJsonlFiles(force = false): Promise<ClaudeFileEntry[]> {
     try {
       projectDirs = await fs.readdir(root);
     } catch {
-      claudeFilesCache = { at: Date.now(), files: [] };
+      if (startEpoch === cacheEpoch) {
+        claudeFilesCache = { at: Date.now(), files: [] };
+      }
       return [];
     }
 
@@ -136,7 +142,9 @@ async function listClaudeJsonlFiles(force = false): Promise<ClaudeFileEntry[]> {
     await Promise.all(workers);
 
     results.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    claudeFilesCache = { at: Date.now(), files: results };
+    if (startEpoch === cacheEpoch) {
+      claudeFilesCache = { at: Date.now(), files: results };
+    }
     return results;
   })();
 
@@ -149,6 +157,11 @@ async function listClaudeJsonlFiles(force = false): Promise<ClaudeFileEntry[]> {
 }
 
 export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<string | null> {
+  const startEpoch = cacheEpoch;
+  const cacheAgentPath = (entry: AgentPathCacheEntry): void => {
+    if (startEpoch !== cacheEpoch) return;
+    setBoundedCache(agentPathCache, hint.agentId, entry, 256);
+  };
   const sessionKey = `${hint.sessionId ?? ""}|${hint.nativeHandle ?? ""}`;
   const now = Date.now();
   const cached = agentPathCache.get(hint.agentId);
@@ -245,12 +258,13 @@ export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<st
       });
       await Promise.all(workers);
       if (foundDirect) {
-        setBoundedCache(
-          agentPathCache,
-          hint.agentId,
-          { path: foundDirect, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-          256,
-        );
+        cacheAgentPath({
+          path: foundDirect,
+          exact: true,
+          checkedAtMs: Date.now(),
+          sessionKey,
+          updatedAt: hint.updatedAt,
+        });
         return foundDirect;
       }
     } catch {
@@ -260,12 +274,13 @@ export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<st
     // If Paseo already gave us an authoritative Claude session ID and none of the project dirs
     // contain `<sid>.jsonl`, skip full directory crawl and NEVER misbind to an unrelated session.
     if (hasAuthoritativeId) {
-      setBoundedCache(
-        agentPathCache,
-        hint.agentId,
-        { path: null, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-        256,
-      );
+      cacheAgentPath({
+        path: null,
+        exact: false,
+        checkedAtMs: Date.now(),
+        sessionKey,
+        updatedAt: hint.updatedAt,
+      });
       return null;
     }
   }
@@ -286,35 +301,38 @@ export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<st
     directMatch = findDirectMatch(files);
   }
   if (directMatch) {
-    setBoundedCache(
-      agentPathCache,
-      hint.agentId,
-      { path: directMatch.path, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-      256,
-    );
+    cacheAgentPath({
+      path: directMatch.path,
+      exact: true,
+      checkedAtMs: Date.now(),
+      sessionKey,
+      updatedAt: hint.updatedAt,
+    });
     return directMatch.path;
   }
 
   // If Paseo already gave us an authoritative Claude session ID and its JSONL file does not exist yet,
   // NEVER misbind to an unrelated session's file in the same workspace.
   if (hasAuthoritativeId || files.length === 0) {
-    setBoundedCache(
-      agentPathCache,
-      hint.agentId,
-      { path: null, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-      256,
-    );
+    cacheAgentPath({
+      path: null,
+      exact: false,
+      checkedAtMs: Date.now(),
+      sessionKey,
+      updatedAt: hint.updatedAt,
+    });
     return null;
   }
 
   const targetCwd = normalizeCwd(hint.cwd);
   if (!targetCwd) {
-    setBoundedCache(
-      agentPathCache,
-      hint.agentId,
-      { path: null, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-      256,
-    );
+    cacheAgentPath({
+      path: null,
+      exact: false,
+      checkedAtMs: Date.now(),
+      sessionKey,
+      updatedAt: hint.updatedAt,
+    });
     return null;
   }
 
@@ -387,12 +405,13 @@ export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<st
     }
   }
 
-  setBoundedCache(
-    agentPathCache,
-    hint.agentId,
-    { path: chosenPath, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-    256,
-  );
+  cacheAgentPath({
+    path: chosenPath,
+    exact: false,
+    checkedAtMs: Date.now(),
+    sessionKey,
+    updatedAt: hint.updatedAt,
+  });
   return chosenPath;
 }
 
@@ -414,6 +433,7 @@ interface ClaudeUsageEntry {
 }
 
 export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSessionLog | null> {
+  const startEpoch = cacheEpoch;
   const st = await safeStat(filePath);
   if (!st) return null;
 
@@ -521,11 +541,18 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
       }
       const msg = obj.message as Record<string, unknown> | undefined;
       const content = msg?.content;
-      const isHumanPrompt = typeof content === "string" || (obj.origin as Record<string, unknown> | undefined)?.kind === "human";
+      const isTaskNotification =
+        typeof content === "string" && content.trimStart().startsWith("<task-notification>");
+      const isHumanPrompt =
+        !isTaskNotification &&
+        (typeof content === "string" ||
+          (obj.origin as Record<string, unknown> | undefined)?.kind === "human");
       if (tsMs !== null) {
         lastRequestStartTs = tsMs;
       }
-      if (isHumanPrompt) {
+      if (isTaskNotification) {
+        pendingTool += estimateTokensFromValue(content);
+      } else if (isHumanPrompt) {
         turns += 1;
         const tok = estimateTokensFromValue(content);
         pendingUser += tok;
@@ -874,7 +901,9 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
     ...speedSummary,
   };
 
-  setBoundedCache(parsedCache, filePath, { mtimeMs: st.mtimeMs, size: st.size, parsed }, MAX_PARSED_CACHE_ENTRIES);
+  if (startEpoch === cacheEpoch) {
+    setBoundedCache(parsedCache, filePath, { mtimeMs: st.mtimeMs, size: st.size, parsed }, MAX_PARSED_CACHE_ENTRIES);
+  }
   return parsed;
 }
 

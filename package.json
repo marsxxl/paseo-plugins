@@ -1,0 +1,11 @@
+{
+  "name": "paseo-plugins-workspace",
+  "private": true,
+  "description": "Monorepo workspace sharing development dependencies across local Paseo plugins.",
+  "workspaces": [
+    "paseo-*"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces"
+  }
+}

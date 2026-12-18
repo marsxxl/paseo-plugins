@@ -11,9 +11,10 @@ import {
   SettingsAction,
   TextInput,
   useToast,
+  type ToastApi,
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { derivePaletteFromSeeds, withAlpha } from "../shared/color-math";
 import {
   makeCustomThemeId,
@@ -47,6 +48,7 @@ import {
   canControlHostAppearance,
   invalidateCachedThemeVars,
   readHostAppearance,
+  showStudioCenterWebToast,
 } from "./web";
 
 type StudioTab = "gallery" | "editor" | "polish";
@@ -90,7 +92,32 @@ function StudioScreenBody({
   params,
 }: StudioScreenInternalProps) {
   const c = theme.colors;
-  const toast = useToast();
+  const nativeToast = useToast();
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const toast = useMemo<ToastApi>(
+    () => ({
+      show(message, options) {
+        if (
+          showStudioCenterWebToast(message, {
+            variant: options?.variant ?? "info",
+            durationMs: options?.durationMs,
+            theme: themeRef.current,
+          })
+        ) {
+          return;
+        }
+        nativeToast.show(message, options);
+      },
+      error(message) {
+        if (showStudioCenterWebToast(message, { variant: "error", theme: themeRef.current })) {
+          return;
+        }
+        nativeToast.error(message);
+      },
+    }),
+    [nativeToast],
+  );
   const settingsState = useSettings(themeStudioSettings);
 
   const initialTab: StudioTab =
@@ -911,6 +938,7 @@ function StudioScreenBody({
               setImportError("");
               setIoOpen(true);
             }}
+            {...(Platform.OS === "web" ? ({ dataSet: { tsTactile: "1" } } as Record<string, unknown>) : {})}
             style={[
               {
                 flexDirection: "row",
@@ -935,6 +963,7 @@ function StudioScreenBody({
           <Pressable
             accessibilityRole="button"
             onPress={() => handleCreateStarter("ivory")}
+            {...(Platform.OS === "web" ? ({ dataSet: { tsTactile: "1" } } as Record<string, unknown>) : {})}
             style={[
               {
                 flexDirection: "row",

@@ -15,5 +15,16 @@
   ],
   "requirements": {
     "paseo": ">=0.21.0"
-  }
+  },
+  "gitFiles": [
+    "index.client.tsx",
+    "client",
+    "shared",
+    "assets",
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "OVERVIEW.md",
+    "OVERVIEW.zh-CN.md"
+  ]
 }

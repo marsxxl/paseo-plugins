@@ -6,8 +6,6 @@ import {
   type CategoryKey,
   type ContextHogSummary,
   type ContextTrendPoint,
-  type QuotaSnapshot,
-  type QuotaWindowItem,
 } from "../../shared/contracts.js";
 import {
   applyCompactionDecay,
@@ -55,6 +53,7 @@ interface CodexFileEntry {
 }
 let codexFilesCache: { at: number; files: CodexFileEntry[] } | null = null;
 let codexFilesInFlight: Promise<CodexFileEntry[]> | null = null;
+let cacheEpoch = 0;
 
 interface AgentPathCacheEntry {
   path: string | null;
@@ -86,7 +85,9 @@ export function evictCodexAgentCache(
 }
 
 export function invalidateCodexPathCaches(): void {
+  cacheEpoch += 1;
   codexFilesCache = null;
+  codexFilesInFlight = null;
   agentPathCache.clear();
   parsedCache.clear();
 }
@@ -142,12 +143,15 @@ async function listCodexRolloutFiles(force = false): Promise<CodexFileEntry[]> {
     return codexFilesInFlight;
   }
 
+  const startEpoch = cacheEpoch;
   const job = (async (): Promise<CodexFileEntry[]> => {
     const home = codexHomeDir();
     const out: CodexFileEntry[] = [];
     await collectJsonlRecursive([join(home, "sessions"), join(home, "archived_sessions")], out);
     out.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    codexFilesCache = { at: Date.now(), files: out };
+    if (startEpoch === cacheEpoch) {
+      codexFilesCache = { at: Date.now(), files: out };
+    }
     return out;
   })();
 
@@ -160,6 +164,11 @@ async function listCodexRolloutFiles(force = false): Promise<CodexFileEntry[]> {
 }
 
 export async function resolveCodexSessionPath(hint: AgentMatchHint): Promise<string | null> {
+  const startEpoch = cacheEpoch;
+  const cacheAgentPath = (entry: AgentPathCacheEntry): void => {
+    if (startEpoch !== cacheEpoch) return;
+    setBoundedCache(agentPathCache, hint.agentId, entry, 256);
+  };
   const sessionKey = `${hint.sessionId ?? ""}|${hint.nativeHandle ?? ""}`;
   const now = Date.now();
   const cached = agentPathCache.get(hint.agentId);
@@ -241,12 +250,13 @@ export async function resolveCodexSessionPath(hint: AgentMatchHint): Promise<str
         const hit = names.find((name) => name.endsWith(".jsonl") && name.includes(sid));
         if (hit) {
           const fullPath = join(dir, hit);
-          setBoundedCache(
-            agentPathCache,
-            hint.agentId,
-            { path: fullPath, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-            256,
-          );
+          cacheAgentPath({
+            path: fullPath,
+            exact: true,
+            checkedAtMs: Date.now(),
+            sessionKey,
+            updatedAt: hint.updatedAt,
+          });
           return fullPath;
         }
       }
@@ -273,12 +283,13 @@ export async function resolveCodexSessionPath(hint: AgentMatchHint): Promise<str
     directMatch = findDirectMatch(files);
   }
   if (directMatch) {
-    setBoundedCache(
-      agentPathCache,
-      hint.agentId,
-      { path: directMatch.path, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-      256,
-    );
+    cacheAgentPath({
+      path: directMatch.path,
+      exact: true,
+      checkedAtMs: Date.now(),
+      sessionKey,
+      updatedAt: hint.updatedAt,
+    });
     return directMatch.path;
   }
 
@@ -292,32 +303,35 @@ export async function resolveCodexSessionPath(hint: AgentMatchHint): Promise<str
       const head = (await safeReadHead(file.path, 4_096)) ?? "";
       const metaId = extractCodexSessionMetaId(head);
       if (metaId && directIdSet.has(metaId)) {
-        setBoundedCache(
-          agentPathCache,
-          hint.agentId,
-          { path: file.path, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-          256,
-        );
+        cacheAgentPath({
+          path: file.path,
+          exact: true,
+          checkedAtMs: Date.now(),
+          sessionKey,
+          updatedAt: hint.updatedAt,
+        });
         return file.path;
       }
     }
-    setBoundedCache(
-      agentPathCache,
-      hint.agentId,
-      { path: null, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-      256,
-    );
+    cacheAgentPath({
+      path: null,
+      exact: false,
+      checkedAtMs: Date.now(),
+      sessionKey,
+      updatedAt: hint.updatedAt,
+    });
     return null;
   }
 
   const targetCwd = normalizeCwd(hint.cwd);
   if (files.length === 0 || !targetCwd) {
-    setBoundedCache(
-      agentPathCache,
-      hint.agentId,
-      { path: null, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-      256,
-    );
+    cacheAgentPath({
+      path: null,
+      exact: false,
+      checkedAtMs: Date.now(),
+      sessionKey,
+      updatedAt: hint.updatedAt,
+    });
     return null;
   }
 
@@ -388,82 +402,18 @@ export async function resolveCodexSessionPath(hint: AgentMatchHint): Promise<str
     }
   }
 
-  setBoundedCache(
-    agentPathCache,
-    hint.agentId,
-    { path: chosenPath, exact: false, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-    256,
-  );
+  cacheAgentPath({
+    path: chosenPath,
+    exact: false,
+    checkedAtMs: Date.now(),
+    sessionKey,
+    updatedAt: hint.updatedAt,
+  });
   return chosenPath;
 }
 
-function toneForUsed(usedPct: number | null): "default" | "ok" | "warning" | "danger" {
-  if (usedPct === null) return "default";
-  if (usedPct >= 90) return "danger";
-  if (usedPct >= 70) return "warning";
-  return "ok";
-}
-
-function parseCodexRateLimits(
-  raw: Record<string, unknown>,
-  observedAt: string | null,
-): Partial<QuotaSnapshot> | null {
-  const primary = raw.primary as { used_percent?: number; window_minutes?: number; resets_at?: number } | null | undefined;
-  const secondary = raw.secondary as { used_percent?: number; window_minutes?: number; resets_at?: number } | null | undefined;
-  if (!primary && !secondary) return null;
-
-  const windows: QuotaWindowItem[] = [];
-  const fiveUsed = typeof primary?.used_percent === "number" ? Math.round(primary.used_percent * 10) / 10 : null;
-  const fiveRem = fiveUsed !== null ? Math.max(0, Math.round((100 - fiveUsed) * 10) / 10) : null;
-  const fiveReset =
-    typeof primary?.resets_at === "number" ? new Date(primary.resets_at * 1000).toISOString() : null;
-
-  if (fiveUsed !== null) {
-    windows.push({
-      id: "five_hour",
-      label: "5h 窗口",
-      shortLabel: "5h",
-      usedPct: fiveUsed,
-      remainingPct: fiveRem,
-      resetsAt: fiveReset,
-      tone: toneForUsed(fiveUsed),
-    });
-  }
-
-  const wkUsed = typeof secondary?.used_percent === "number" ? Math.round(secondary.used_percent * 10) / 10 : null;
-  const wkRem = wkUsed !== null ? Math.max(0, Math.round((100 - wkUsed) * 10) / 10) : null;
-  const wkReset =
-    typeof secondary?.resets_at === "number" ? new Date(secondary.resets_at * 1000).toISOString() : null;
-
-  if (wkUsed !== null) {
-    windows.push({
-      id: "weekly",
-      label: "周额度",
-      shortLabel: "周",
-      usedPct: wkUsed,
-      remainingPct: wkRem,
-      resetsAt: wkReset,
-      tone: toneForUsed(wkUsed),
-    });
-  }
-
-  return {
-    available: windows.length > 0,
-    providerId: "codex",
-    providerLabel: "Codex",
-    planLabel: typeof raw.plan_type === "string" ? raw.plan_type : null,
-    fiveHourUsedPct: fiveUsed,
-    fiveHourRemainingPct: fiveRem,
-    fiveHourResetsAt: fiveReset,
-    weeklyUsedPct: wkUsed,
-    weeklyRemainingPct: wkRem,
-    weeklyResetsAt: wkReset,
-    windows,
-    observedAt,
-  };
-}
-
 export async function parseCodexSessionFile(filePath: string): Promise<ParsedSessionLog | null> {
+  const startEpoch = cacheEpoch;
   const st = await safeStat(filePath);
   if (!st) return null;
 
@@ -498,8 +448,6 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
   let steps = 0;
   let observedToolMs = 0;
 
-  let embeddedQuota: Partial<QuotaSnapshot> | null = null;
-
   const recordTrend: ContextTrendPoint[] = [];
   const tokenCountTrend: ContextTrendPoint[] = [];
   const speedSamples: SpeedSample[] = [];
@@ -530,7 +478,6 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
 
   let pendingTurnOutFromRecords = 0;
   let pendingTurnOutFromCounts = 0;
-  const fileMtimeIso = new Date(st.mtimeMs).toISOString();
 
   try {
   for await (const line of iterateJsonlLines(filePath)) {
@@ -730,12 +677,6 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
           const lastCtx = (last.input_tokens ?? 0) + (last.output_tokens ?? 0);
           if (lastCtx > 0 && recordRequests === 0) latestContextTokens = lastCtx;
         }
-        if (payload.rate_limits && typeof payload.rate_limits === "object") {
-          embeddedQuota = parseCodexRateLimits(
-            payload.rate_limits as Record<string, unknown>,
-            tsIso ?? fileMtimeIso,
-          );
-        }
       } else if (pType === "task_complete") {
         const durMs = typeof payload.duration_ms === "number" ? payload.duration_ms : null;
         const ttftMs = typeof payload.time_to_first_token_ms === "number" ? payload.time_to_first_token_ms : null;
@@ -802,6 +743,24 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
         }
       } else if (pType === "reasoning") {
         rawCat.assistant += estimateTokensFromValue(payload.summary ?? payload.content ?? payload);
+      } else if (pType === "web_search_call") {
+        const tok = estimateTokensFromValue(payload);
+        rawCat.tool_io += tok;
+        if (tok >= 500) {
+          const action = payload.action as Record<string, unknown> | undefined;
+          const query =
+            typeof action?.query === "string" && action.query.trim()
+              ? action.query.trim()
+              : "web_search";
+          pushActiveHog({
+            id: `ws-${steps}`,
+            category: "tool_io",
+            toolName: "web_search",
+            label: truncateLabel(query, 48),
+            tokens: tok,
+            step: Math.max(1, recordRequests || tokenCountRequests),
+          });
+        }
       } else if (pType === "custom_tool_call" || pType === "function_call") {
         const tok = estimateTokensFromValue(payload);
         rawCat.tool_io += tok;
@@ -920,10 +879,11 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
     lastCompactionDropPct: null,
     topHogs,
     ...speedSummary,
-    embeddedQuota,
   };
 
-  setBoundedCache(parsedCache, filePath, { mtimeMs: st.mtimeMs, size: st.size, parsed }, MAX_PARSED_CACHE_ENTRIES);
+  if (startEpoch === cacheEpoch) {
+    setBoundedCache(parsedCache, filePath, { mtimeMs: st.mtimeMs, size: st.size, parsed }, MAX_PARSED_CACHE_ENTRIES);
+  }
   return parsed;
 }
 

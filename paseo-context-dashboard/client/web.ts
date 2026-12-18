@@ -1,3 +1,4 @@
+import type { PluginTheme } from "@getpaseo/plugin";
 import { Platform } from "react-native";
 import type { TrackedProvider } from "../shared/contracts.js";
 import { DashboardSettingsSchema, type DashboardSettings } from "../shared/settings.js";
@@ -17,11 +18,6 @@ export interface CachedPillSummary {
   cacheHitRatePct: number | null;
   ctxUsedPct: number;
   ctxCompacted: boolean;
-  quotaAvailable: boolean;
-  quotaFiveRem: number | null;
-  quotaWeekRem: number | null;
-  primaryWindowLabel?: string | null;
-  balanceSummary?: string | null;
   savedAtMs: number;
 }
 
@@ -90,19 +86,6 @@ export function readCachedPillSummaries(): Map<string, CachedPillSummary> {
           cacheHitRatePct: asFiniteOrNull(rec.cacheHitRatePct),
           ctxUsedPct: Math.min(100, ctxUsedPct),
           ctxCompacted: rec.ctxCompacted === true,
-          quotaAvailable: rec.quotaAvailable === true,
-          quotaFiveRem: asFiniteOrNull(rec.quotaFiveRem),
-          quotaWeekRem: asFiniteOrNull(rec.quotaWeekRem),
-          ...(typeof rec.primaryWindowLabel === "string"
-            ? { primaryWindowLabel: rec.primaryWindowLabel.trim() || null }
-            : rec.primaryWindowLabel === null
-              ? { primaryWindowLabel: null }
-              : {}),
-          ...(typeof rec.balanceSummary === "string"
-            ? { balanceSummary: rec.balanceSummary.trim() || null }
-            : rec.balanceSummary === null
-              ? { balanceSummary: null }
-              : {}),
           savedAtMs,
         },
       ]);
@@ -897,6 +880,32 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array | null {
 }
 
 /**
+ * Returns true when the current Web/Electron client is running directly on the local host
+ * (loopback / desktop bundle) rather than accessing a remote Paseo daemon over LAN/HTTPS.
+ * Used to avoid silently writing a remote daemon's system clipboard when browser clipboard fails.
+ */
+export function isLocalLoopbackWebHost(): boolean {
+  if (Platform.OS !== "web") return true;
+  const loc = (
+    globalThis as unknown as { location?: { protocol?: string; hostname?: string } }
+  ).location;
+  if (!loc) return true;
+  const proto = (loc.protocol ?? "").toLowerCase();
+  if (proto === "file:" || proto === "app:" || proto === "paseo:" || proto === "electron:") {
+    return true;
+  }
+  const host = (loc.hostname ?? "").toLowerCase();
+  return (
+    host === "" ||
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host.endsWith(".localhost")
+  );
+}
+
+/**
  * Copy PNG data URL directly to browser/Electron clipboard if permitted.
  * Returns false if unavailable or rejected so callers can invoke macOS server fallback.
  */
@@ -1114,6 +1123,10 @@ interface WebDrawerKeyEvent {
   stopImmediatePropagation?: () => void;
 }
 
+interface WebDrawerOverlayEl {
+  getBoundingClientRect?: () => { width: number; height: number };
+}
+
 interface WebDrawerKeyGlobal {
   addEventListener?: (
     type: string,
@@ -1125,13 +1138,51 @@ interface WebDrawerKeyGlobal {
     listener: (ev: WebDrawerKeyEvent) => void,
     capture?: boolean,
   ) => void;
+  getComputedStyle?: (el: WebDrawerOverlayEl) => {
+    display?: string;
+    visibility?: string;
+    opacity?: string;
+  };
   document?: {
     querySelector?: (selector: string) => unknown;
+    querySelectorAll?: (selector: string) => ArrayLike<WebDrawerOverlayEl>;
   };
 }
 
-const HOST_OVERLAY_SELECTOR =
-  '[data-testid="command-center-panel"], [data-menu-surface="true"], [role="dialog"], [aria-modal="true"]';
+const HOST_OVERLAY_SELECTOR = [
+  '[data-testid="command-center-panel"]',
+  '[data-menu-surface="true"]',
+  '[role="dialog"]',
+  '[aria-modal="true"]',
+  '[data-testid="usage-modal"]',
+  "#paseo-cindy-ui-context-menu",
+  "#pfd-context-menu",
+  "#pfd-image-lightbox",
+].join(", ");
+
+function hasVisibleHostOverlay(g: WebDrawerKeyGlobal): boolean {
+  const nodes = g.document?.querySelectorAll?.(HOST_OVERLAY_SELECTOR);
+  if (!nodes || nodes.length === 0) return false;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const el = nodes[i];
+    if (!el) continue;
+    try {
+      const style = g.getComputedStyle?.(el);
+      if (
+        style &&
+        (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")
+      ) {
+        continue;
+      }
+      const rect = el.getBoundingClientRect?.();
+      if (rect && rect.width <= 0 && rect.height <= 0) continue;
+      return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function subscribeWebDrawerKeys(handlers: {
   onEscape: () => void;
@@ -1158,7 +1209,7 @@ export function subscribeWebDrawerKeys(handlers: {
     ) {
       return;
     }
-    if (g.document?.querySelector?.(HOST_OVERLAY_SELECTOR)) {
+    if (hasVisibleHostOverlay(g)) {
       return;
     }
     if (ev.key === "Escape") {
@@ -1180,4 +1231,503 @@ export function subscribeWebDrawerKeys(handlers: {
   return () => {
     g.removeEventListener?.("keydown", onKey, true);
   };
+}
+
+const CTX_MOTION_STYLE_ID = "paseo-ctx-motion-styles";
+
+const CTX_MOTION_CSS = `
+@keyframes ctx-seg-stretch-a {
+  0% { transform: scale3d(1, 1, 1); }
+  38% { transform: scale3d(1.075, 0.955, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+@keyframes ctx-seg-stretch-b {
+  0% { transform: scale3d(1, 1, 1); }
+  38% { transform: scale3d(1.075, 0.955, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+[data-ctx-seg-pulse="a"], [data-ctxsegpulse="a"] {
+  animation: ctx-seg-stretch-a 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-ctx-seg-pulse="b"], [data-ctxsegpulse="b"] {
+  animation: ctx-seg-stretch-b 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-ctx-bar-seg="1"], [data-ctxbarseg="1"] {
+  transition: transform 170ms cubic-bezier(0.22, 1.15, 0.36, 1), opacity 140ms ease, filter 140ms ease;
+  transform-origin: center center;
+}
+[data-ctx-bar-seg="1"][data-ctx-bar-active="1"],
+[data-ctxbarseg="1"][data-ctxbaractive="1"],
+[data-ctx-bar-seg="1"]:hover,
+[data-ctxbarseg="1"]:hover {
+  transform: scaleY(1.36);
+  filter: brightness(1.08);
+  z-index: 2;
+}
+[data-ctx-bar-seg="1"][data-ctx-bar-dim="1"],
+[data-ctxbarseg="1"][data-ctxbardim="1"] {
+  opacity: 0.44;
+}
+[data-ctx-hm-cell="1"], [data-ctxhmcell="1"] {
+  transition: transform 145ms cubic-bezier(0.22, 1.18, 0.36, 1), box-shadow 145ms ease;
+  position: relative;
+}
+[data-ctx-hm-cell="1"]:hover, [data-ctxhmcell="1"]:hover {
+  transform: translate3d(0, -1.5px, 0) scale(1.18);
+  z-index: 3;
+}
+@keyframes ctx-odo-up-a {
+  0% { transform: translate3d(0, 62%, 0); opacity: 0.15; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes ctx-odo-up-b {
+  0% { transform: translate3d(0, 62%, 0); opacity: 0.15; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes ctx-odo-down-a {
+  0% { transform: translate3d(0, -62%, 0); opacity: 0.15; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes ctx-odo-down-b {
+  0% { transform: translate3d(0, -62%, 0); opacity: 0.15; }
+  100% { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+[data-ctx-odo="up-a"], [data-ctxodo="up-a"] {
+  animation: ctx-odo-up-a 210ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-ctx-odo="up-b"], [data-ctxodo="up-b"] {
+  animation: ctx-odo-up-b 210ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-ctx-odo="down-a"], [data-ctxodo="down-a"] {
+  animation: ctx-odo-down-a 210ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-ctx-odo="down-b"], [data-ctxodo="down-b"] {
+  animation: ctx-odo-down-b 210ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-ctx-tactile="1"]:active:not([aria-disabled="true"]),
+[data-ctxtactile="1"]:active:not([aria-disabled="true"]) {
+  transform: translate3d(0, 1px, 0) scale(0.978) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-ctx-seg-thumb="1"], [data-ctxsegthumb="1"],
+  [data-ctx-bar-seg="1"], [data-ctxbarseg="1"],
+  [data-ctx-hm-cell="1"], [data-ctxhmcell="1"] {
+    transition: none !important;
+  }
+  [data-ctx-seg-pulse], [data-ctxsegpulse],
+  [data-ctx-odo], [data-ctxodo] {
+    animation: none !important;
+  }
+}
+`;
+
+interface WebMotionStyleHost {
+  document?: {
+    head?: { appendChild?: (el: unknown) => void } | null;
+    body?: { appendChild?: (el: unknown) => void } | null;
+    getElementById?: (id: string) => { remove?: () => void } | null;
+    createElement?: (tag: string) => { id: string; textContent: string | null };
+  };
+}
+
+export function ensureDashboardMotionStyles(): void {
+  if (Platform.OS !== "web") return;
+  const doc = (globalThis as unknown as WebMotionStyleHost).document;
+  if (!doc || typeof doc.getElementById !== "function" || typeof doc.createElement !== "function") {
+    return;
+  }
+  if (doc.getElementById(CTX_MOTION_STYLE_ID)) return;
+  const host = doc.head ?? doc.body;
+  if (!host || typeof host.appendChild !== "function") return;
+  const el = doc.createElement("style");
+  el.id = CTX_MOTION_STYLE_ID;
+  el.textContent = CTX_MOTION_CSS;
+  host.appendChild(el);
+}
+
+export function disposeDashboardMotionStyles(): void {
+  if (Platform.OS !== "web") return;
+  const doc = (globalThis as unknown as WebMotionStyleHost).document;
+  doc?.getElementById?.(CTX_MOTION_STYLE_ID)?.remove?.();
+}
+
+export type CenterToastVariant = "default" | "info" | "success" | "warning" | "error";
+
+export interface CenterToastOptions {
+  readonly variant?: CenterToastVariant;
+  readonly durationMs?: number;
+  readonly theme?: PluginTheme | null;
+}
+
+interface ToastWebRect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface ToastWebElement {
+  id: string;
+  isConnected?: boolean;
+  textContent: string | null;
+  innerHTML: string;
+  style: { setProperty(name: string, value: string): void };
+  getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
+  querySelector(selector: string): ToastWebElement | null;
+  getBoundingClientRect(): ToastWebRect;
+  appendChild(child: ToastWebElement): ToastWebElement;
+  remove(): void;
+}
+
+interface ToastWebDocument {
+  readonly head?: ToastWebElement | null;
+  readonly body?: ToastWebElement | null;
+  readonly documentElement?: ToastWebElement | null;
+  getElementById(id: string): ToastWebElement | null;
+  createElement(tag: string): ToastWebElement;
+  querySelectorAll(selector: string): ArrayLike<ToastWebElement>;
+}
+
+interface ToastWebWindow {
+  readonly innerWidth?: number;
+  readonly innerHeight?: number;
+  getComputedStyle?(el: ToastWebElement): { display?: string; visibility?: string; opacity?: string } | null;
+  requestAnimationFrame?(cb: () => void): number;
+  cancelAnimationFrame?(id: number): void;
+}
+
+const PCD_TOAST_ID = "pcd-center-toast";
+const PCD_TOAST_STYLE_ID = "pcd-center-toast-styles";
+const PCD_CENTER_TOAST_ATTR = "data-paseo-center-toast";
+
+const PCD_TOAST_ICON_SVGS: Record<"info" | "success" | "warning" | "error", string> = {
+  success:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+  info:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+  warning:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  error:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+};
+
+const PCD_TOAST_CSS = `
+#${PCD_TOAST_ID} {
+  position: fixed;
+  z-index: 2147483645;
+  left: 50%;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 11px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--pcd-toast-border, rgba(15, 23, 42, 0.1));
+  background-color: var(--pcd-toast-bg, #ffffff);
+  color: var(--pcd-toast-fg, #111827);
+  box-shadow: var(--pcd-toast-shadow, 0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08));
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  box-sizing: border-box;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  transform: translate3d(-50%, -50%, 0) scale(0.95);
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#${PCD_TOAST_ID}[data-visible="1"] {
+  opacity: 1;
+  transform: translate3d(-50%, -50%, 0) scale(1);
+}
+#${PCD_TOAST_ID} .pcd-toast-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--pcd-toast-accent, #16a34a);
+}
+#${PCD_TOAST_ID} .pcd-toast-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+#${PCD_TOAST_ID} .pcd-toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+@media (prefers-reduced-motion: reduce) {
+  #${PCD_TOAST_ID} {
+    transition: none;
+    transform: translate3d(-50%, -50%, 0);
+  }
+}
+`;
+
+let pcdToastRaf1: number | null = null;
+let pcdToastRaf2: number | null = null;
+let pcdToastHideTimer: ReturnType<typeof setTimeout> | null = null;
+let pcdToastRemoveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPcdToastTimers(win?: ToastWebWindow): void {
+  if (pcdToastRaf1 !== null) {
+    win?.cancelAnimationFrame?.(pcdToastRaf1);
+    pcdToastRaf1 = null;
+  }
+  if (pcdToastRaf2 !== null) {
+    win?.cancelAnimationFrame?.(pcdToastRaf2);
+    pcdToastRaf2 = null;
+  }
+  if (pcdToastHideTimer !== null) {
+    clearTimeout(pcdToastHideTimer);
+    pcdToastHideTimer = null;
+  }
+  if (pcdToastRemoveTimer !== null) {
+    clearTimeout(pcdToastRemoveTimer);
+    pcdToastRemoveTimer = null;
+  }
+}
+
+function parsePcdColorLum(color: string | undefined): number | null {
+  if (!color) return null;
+  const s = color.trim().toLowerCase();
+  let r: number | null = null;
+  let g: number | null = null;
+  let b: number | null = null;
+  if (s.startsWith("#")) {
+    const h = s.slice(1);
+    if (h.length === 3 || h.length === 4) {
+      r = parseInt(h[0]! + h[0]!, 16);
+      g = parseInt(h[1]! + h[1]!, 16);
+      b = parseInt(h[2]! + h[2]!, 16);
+    } else if (h.length >= 6) {
+      r = parseInt(h.slice(0, 2), 16);
+      g = parseInt(h.slice(2, 4), 16);
+      b = parseInt(h.slice(4, 6), 16);
+    }
+  } else {
+    const m = s.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+    if (m) {
+      r = Number(m[1]);
+      g = Number(m[2]);
+      b = Number(m[3]);
+    }
+  }
+  if (r === null || g === null || b === null || Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return null;
+  }
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function isPcdDeckHidden(el: ToastWebElement, win?: ToastWebWindow): boolean {
+  if (el.isConnected === false) return true;
+  if (el.getAttribute("hidden") !== null || el.getAttribute("aria-hidden") === "true") return true;
+  const raw = el.getAttribute("style");
+  if (
+    raw &&
+    (/(?:^|;)\s*display\s*:\s*none\b/i.test(raw) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(raw) ||
+      /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(raw))
+  ) {
+    return true;
+  }
+  const cs = win?.getComputedStyle?.(el);
+  return Boolean(cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0"));
+}
+
+function resolvePcdCenterCoords(doc: ToastWebDocument, win?: ToastWebWindow): { left: string; top: string } {
+  const vw = typeof win?.innerWidth === "number" && win.innerWidth > 0 ? win.innerWidth : 0;
+  const vh = typeof win?.innerHeight === "number" && win.innerHeight > 0 ? win.innerHeight : 0;
+  const decks = Array.from(doc.querySelectorAll('[data-testid^="workspace-deck-entry-"]'));
+  for (let i = 0; i < decks.length; i += 1) {
+    const deck = decks[i];
+    if (isPcdDeckHidden(deck, win)) continue;
+    const rect = deck.getBoundingClientRect();
+    if (rect.width < 240 || rect.height < 200) continue;
+    if (vw > 0 && (rect.right <= 0 || rect.left >= vw)) continue;
+    if (vh > 0 && (rect.bottom <= 0 || rect.top >= vh)) continue;
+
+    let leftEdge = rect.left;
+    let rightEdge = rect.right;
+    const explorer = deck.querySelector('[data-testid="workspace-explorer-sidebar"]');
+    if (explorer && !isPcdDeckHidden(explorer, win)) {
+      const exRect = explorer.getBoundingClientRect();
+      if (
+        exRect.width >= 160 &&
+        exRect.left >= leftEdge + 260 &&
+        Math.abs(exRect.right - rightEdge) <= 24
+      ) {
+        rightEdge = exRect.left;
+      }
+    }
+    if (vw > 0) {
+      leftEdge = Math.max(0, leftEdge);
+      rightEdge = Math.min(vw, rightEdge);
+    }
+    const topEdge = vh > 0 ? Math.max(0, rect.top) : rect.top;
+    const bottomEdge = vh > 0 ? Math.min(vh, rect.bottom) : rect.bottom;
+    if (rightEdge - leftEdge < 200 || bottomEdge - topEdge < 160) continue;
+    let cx = Math.round((leftEdge + rightEdge) / 2);
+    let cy = Math.round((topEdge + bottomEdge) / 2);
+    if (vw > 0) cx = Math.max(32, Math.min(vw - 32, cx));
+    if (vh > 0) cy = Math.max(88, Math.min(vh - 48, cy));
+    return { left: `${cx}px`, top: `${cy}px` };
+  }
+  return { left: "50%", top: "50%" };
+}
+
+export function showCenterWebToast(message: string, options?: CenterToastOptions): boolean {
+  if (Platform.OS !== "web") return false;
+  const g = globalThis as unknown as { document?: ToastWebDocument; window?: ToastWebWindow };
+  const doc = g.document;
+  const win = g.window;
+  const body = doc?.body;
+  if (!doc || !body) return false;
+
+  const rawVariant = options?.variant ?? "info";
+  const variant: "info" | "success" | "warning" | "error" =
+    rawVariant === "default" ? "info" : rawVariant;
+  const theme = options?.theme ?? null;
+  const durationMs =
+    options?.durationMs ?? (variant === "error" ? 3200 : message.length > 28 ? 2800 : 2200);
+
+  if (!doc.getElementById(PCD_TOAST_STYLE_ID)) {
+    const host = doc.head ?? body;
+    const styleEl = doc.createElement("style");
+    styleEl.id = PCD_TOAST_STYLE_ID;
+    styleEl.setAttribute("data-ts-ignore", "1");
+    styleEl.setAttribute("data-pfd-ignore", "1");
+    styleEl.setAttribute("data-pcn-ignore", "1");
+    styleEl.textContent = PCD_TOAST_CSS;
+    host.appendChild(styleEl);
+  }
+
+  clearPcdToastTimers(win);
+
+  const others = doc.querySelectorAll(`[${PCD_CENTER_TOAST_ATTR}="1"]`);
+  for (let i = 0; i < others.length; i += 1) {
+    const other = others[i];
+    if (other && other.id !== PCD_TOAST_ID) {
+      other.remove();
+    }
+  }
+
+  let el = doc.getElementById(PCD_TOAST_ID);
+  const wasCreated = !el;
+  if (!el) {
+    el = doc.createElement("div");
+    el.id = PCD_TOAST_ID;
+    el.setAttribute(PCD_CENTER_TOAST_ATTR, "1");
+    el.setAttribute("data-ts-ignore", "1");
+    el.setAttribute("data-pfd-ignore", "1");
+    el.setAttribute("data-pcn-ignore", "1");
+    el.setAttribute("data-visible", "0");
+    const iconSpan = doc.createElement("span");
+    iconSpan.setAttribute("class", "pcd-toast-icon");
+    iconSpan.setAttribute("aria-hidden", "true");
+    const textSpan = doc.createElement("span");
+    textSpan.setAttribute("class", "pcd-toast-text");
+    el.appendChild(iconSpan);
+    el.appendChild(textSpan);
+    body.appendChild(el);
+  }
+
+  el.setAttribute("role", variant === "error" ? "alert" : "status");
+  el.setAttribute("aria-live", variant === "error" ? "assertive" : "polite");
+  el.setAttribute("data-variant", variant);
+
+  const iconEl = el.querySelector(".pcd-toast-icon");
+  const textEl = el.querySelector(".pcd-toast-text");
+  if (iconEl) iconEl.innerHTML = PCD_TOAST_ICON_SVGS[variant];
+  if (textEl) textEl.textContent = message;
+
+  const s0Lum = parsePcdColorLum(theme?.colors.surface0);
+  const isDark = s0Lum !== null ? s0Lum < 0.48 : isWebDocumentDark();
+  const bg = theme
+    ? isDark
+      ? theme.colors.surface1
+      : theme.colors.surface0
+    : isDark
+      ? "var(--ts-control, var(--colors-surface2, #222328))"
+      : "var(--ts-raised, var(--colors-surface0, #ffffff))";
+  const fg = theme?.colors.foreground || "var(--ts-fg, var(--colors-foreground, #111827))";
+  const border = theme
+    ? isDark
+      ? "rgba(255, 255, 255, 0.13)"
+      : theme.colors.border || "rgba(15, 23, 42, 0.1)"
+    : "var(--colors-border, rgba(128, 128, 128, 0.28))";
+  const shadow = isDark
+    ? "0 16px 40px -8px rgba(0, 0, 0, 0.56), 0 4px 12px -2px rgba(0, 0, 0, 0.34)"
+    : "0 14px 36px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)";
+  const accent =
+    variant === "success"
+      ? theme?.colors.statusSuccess || "var(--colors-status-success, #16a34a)"
+      : variant === "warning"
+        ? theme?.colors.statusWarning || "var(--colors-status-warning, #f59e0b)"
+        : variant === "error"
+          ? theme?.colors.statusDanger || "var(--colors-status-danger, #ef4444)"
+          : theme?.colors.accent || "var(--colors-accent, #3b82f6)";
+
+  el.style.setProperty("--pcd-toast-bg", bg);
+  el.style.setProperty("--pcd-toast-fg", fg);
+  el.style.setProperty("--pcd-toast-border", border);
+  el.style.setProperty("--pcd-toast-shadow", shadow);
+  el.style.setProperty("--pcd-toast-accent", accent);
+
+  const coords = resolvePcdCenterCoords(doc, win);
+  el.style.setProperty("left", coords.left);
+  el.style.setProperty("top", coords.top);
+
+  const reveal = () => {
+    doc.getElementById(PCD_TOAST_ID)?.setAttribute("data-visible", "1");
+  };
+
+  if (wasCreated || el.getAttribute("data-visible") !== "1") {
+    if (win?.requestAnimationFrame) {
+      pcdToastRaf1 = win.requestAnimationFrame(() => {
+        pcdToastRaf1 = null;
+        if (win.requestAnimationFrame) {
+          pcdToastRaf2 = win.requestAnimationFrame(() => {
+            pcdToastRaf2 = null;
+            reveal();
+          });
+        } else {
+          reveal();
+        }
+      });
+    } else {
+      reveal();
+    }
+  }
+
+  pcdToastHideTimer = setTimeout(() => {
+    pcdToastHideTimer = null;
+    const current = doc.getElementById(PCD_TOAST_ID);
+    if (!current) return;
+    current.setAttribute("data-visible", "0");
+    pcdToastRemoveTimer = setTimeout(() => {
+      pcdToastRemoveTimer = null;
+      const stale = doc.getElementById(PCD_TOAST_ID);
+      if (stale && stale.getAttribute("data-visible") === "0") {
+        stale.remove();
+      }
+    }, 200);
+  }, durationMs);
+  return true;
+}
+
+export function disposeCenterWebToast(): void {
+  if (Platform.OS !== "web") return;
+  const g = globalThis as unknown as { document?: ToastWebDocument; window?: ToastWebWindow };
+  clearPcdToastTimers(g.window);
+  g.document?.getElementById?.(PCD_TOAST_ID)?.remove?.();
+  g.document?.getElementById?.(PCD_TOAST_STYLE_ID)?.remove?.();
 }

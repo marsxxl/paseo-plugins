@@ -23,6 +23,7 @@ import {
   canControlHostAppearance,
   disposeWebResources,
   installThemeChromeEngine,
+  showStudioCenterWebToast,
   type ChromeEngineConfig,
 } from "./client/web";
 
@@ -57,6 +58,21 @@ function getToast(): ToastApi | undefined {
   return activeToasts.at(-1);
 }
 
+function showHostToast(
+  message: string,
+  options?: { variant?: "default" | "info" | "success" | "warning" | "error"; durationMs?: number },
+): void {
+  if (
+    showStudioCenterWebToast(message, {
+      variant: options?.variant ?? "info",
+      durationMs: options?.durationMs,
+    })
+  ) {
+    return;
+  }
+  getToast()?.show(message, options);
+}
+
 export default function contribute(client: PluginClientContext) {
   const store = new ThemeStudioStore(client);
   store.start();
@@ -75,6 +91,7 @@ export default function contribute(client: PluginClientContext) {
       centerControlFont: s.polish.centerControlFont,
       pointerFocusRing: s.polish.pointerFocusRing,
       zhUiPatch: s.polish.zhUiPatch,
+      tableAutoBalance: s.polish.markdownVariant !== "paseo",
       locale: resolveLocale(s.language, client.i18n.locale),
     };
   };
@@ -273,7 +290,7 @@ export default function contribute(client: PluginClientContext) {
             if (canControlHostAppearance) {
               applyPluginAppTheme(themeCatalogId(item.id));
             } else {
-              getToast()?.show(strings.toastMobileThemeNote(item.name), {
+              showHostToast(strings.toastMobileThemeNote(item.name), {
                 variant: "info",
                 durationMs: 2600,
               });
@@ -312,7 +329,7 @@ export default function contribute(client: PluginClientContext) {
       }
       const matched = matchThemeByQuery(trimmed, settings.customThemes, settings.hiddenPresetIds);
       if (!matched) {
-        getToast()?.show(strings.toastSlashNotFound(trimmed), {
+        showHostToast(strings.toastSlashNotFound(trimmed), {
           variant: "info",
           durationMs: 2400,
         });
@@ -322,7 +339,7 @@ export default function contribute(client: PluginClientContext) {
       if (canControlHostAppearance) {
         applyPluginAppTheme(themeCatalogId(matched.id));
       } else {
-        getToast()?.show(strings.toastMobileThemeNote(matched.name), {
+        showHostToast(strings.toastMobileThemeNote(matched.name), {
           variant: "info",
           durationMs: 2600,
         });

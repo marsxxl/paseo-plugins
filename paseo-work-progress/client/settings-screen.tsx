@@ -67,14 +67,12 @@ export function createSettingsScreen(store: WorkProgressStore) {
     }, []);
 
     const handleCopyGuidance = useCallback(async (kind: "zh" | "en", text: string) => {
-      let ok = await copyWorkProgressText(text);
-      if (!ok) {
-        try {
-          await copyText(text);
-          ok = true;
-        } catch {
-          ok = false;
-        }
+      let ok = false;
+      try {
+        await copyText(text);
+        ok = true;
+      } catch {
+        ok = await copyWorkProgressText(text);
       }
       if (!ok || !mountedRef.current) return;
       setCopiedKind(kind);

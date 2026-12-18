@@ -6,12 +6,11 @@ import { SegmentedControl } from "./charts.js";
 import { ContextPopoverView } from "./context-popover.js";
 import { ACCENT, getTypeScale, ProviderDotLabel, TintedPill } from "./design.js";
 import { getStrings } from "./i18n.js";
-import { QuotaPopoverView } from "./quota-popover.js";
 import { SpeedPopoverView, type GlobalDashboardOpener } from "./speed-popover.js";
 import { TokenPopoverView } from "./token-popover.js";
 import { useAgentTelemetry, useDashboardPreferences } from "./use-telemetry.js";
 
-export type UnifiedTab = "speed" | "token" | "quota" | "context";
+export type UnifiedTab = "speed" | "token" | "context";
 
 export function UnifiedPopoverBody({
   agentId,
@@ -34,37 +33,28 @@ export function UnifiedPopoverBody({
   inModal?: boolean;
   initialTab?: UnifiedTab;
 }) {
-  const { data, loading, refresh, refreshQuota, refreshTotals } = useAgentTelemetry(agentId, {
-    allowInitialQuotaFetch: initialTab === "quota",
+  const { data, loading, refresh, refreshTotals } = useAgentTelemetry(agentId, {
     includeTotalsSummary: initialTab === "token",
   });
   const { values: prefs, update } = useDashboardPreferences();
   const t = getStrings(prefs.language);
   const ty = getTypeScale(prefs.fontDensity);
 
-  // Quota tab appears for any known provider (Antigravity mirrors Paseo's manual-refresh host cache only).
-  const provLow = (data?.provider ?? "").toLowerCase().trim();
-  const isKnownProvider = provLow.length > 0 && provLow !== "unknown";
-  const hasQuota = Boolean(data?.quota.available) || isKnownProvider;
-  const [rawTab, setRawTab] = useState<UnifiedTab>(initialTab);
-  const activeTab: UnifiedTab = rawTab === "quota" && !hasQuota ? "context" : rawTab;
+  const [activeTab, setActiveTab] = useState<UnifiedTab>(initialTab);
 
   const handleTabChange = useCallback(
     (next: UnifiedTab) => {
-      setRawTab(next);
-      if (next === "quota") {
-        void refreshQuota().catch(() => {});
-      } else if (next === "token") {
+      setActiveTab(next);
+      if (next === "token") {
         void refreshTotals().catch(() => {});
       }
     },
-    [refreshQuota, refreshTotals],
+    [refreshTotals],
   );
 
   const tabOptions: Array<{ value: UnifiedTab; label: string }> = [
     { value: "speed", label: t.pillTabSpeed },
     { value: "token", label: t.pillTabToken },
-    ...(hasQuota ? [{ value: "quota" as const, label: t.pillTabQuota }] : []),
     { value: "context", label: t.pillTabContext },
   ];
 
@@ -142,19 +132,6 @@ export function UnifiedPopoverBody({
         loading={loading}
         prefs={prefs}
         update={update}
-      />
-    ) : activeTab === "quota" && hasQuota ? (
-      <QuotaPopoverView
-        agentId={agentId}
-        workspaceId={workspaceId}
-        theme={theme}
-        compact={compact}
-        close={close}
-        openGlobalDashboard={openGlobalDashboard}
-        embedded
-        data={data}
-        refresh={refresh}
-        prefs={prefs}
       />
     ) : (
       <ContextPopoverView

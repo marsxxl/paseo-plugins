@@ -419,17 +419,21 @@ export function buildCompactToolData(
             : detail.filePath;
         rawOutput = detail.content;
         break;
-      case "search":
+      case "search": {
         rawInput = detail.query;
-        rawOutput =
-          detail.content ??
-          (detail.filePaths && detail.filePaths.length > 0
-            ? detail.filePaths.join("\n")
-            : undefined) ??
-          (detail.webResults && detail.webResults.length > 0
+        const contentStr = detail.content?.trim();
+        const filesStr =
+          detail.filePaths && detail.filePaths.length > 0 ? detail.filePaths.join("\n") : undefined;
+        const webStr =
+          detail.webResults && detail.webResults.length > 0
             ? detail.webResults.map((r) => `${r.title} (${r.url})`).join("\n")
-            : undefined);
+            : undefined;
+        rawOutput =
+          contentStr && webStr
+            ? `${contentStr}\n\n${webStr}`
+            : (contentStr || filesStr || webStr);
         break;
+      }
       case "shell":
         rawInput = detail.cwd ? `${detail.command}\ncwd: ${detail.cwd}` : detail.command;
         rawOutput = detail.output;
@@ -509,12 +513,17 @@ export function buildCompactToolData(
       } else if (detail.webResults && detail.webResults.length > 0) {
         metric = `${detail.webResults.length} results`;
       }
-      const outputText =
-        detail.content ??
-        (detail.filePaths && detail.filePaths.length > 0 ? detail.filePaths.join("\n") : undefined) ??
-        (detail.webResults && detail.webResults.length > 0
+      const contentStr = detail.content?.trim();
+      const filesStr =
+        detail.filePaths && detail.filePaths.length > 0 ? detail.filePaths.join("\n") : undefined;
+      const webStr =
+        detail.webResults && detail.webResults.length > 0
           ? detail.webResults.map((r) => `${r.title} (${r.url})`).join("\n")
-          : undefined);
+          : undefined;
+      const outputText =
+        contentStr && webStr
+          ? `${contentStr}\n\n${webStr}`
+          : (contentStr || filesStr || webStr);
       return {
         callId: item.callId,
         toolName: item.name,

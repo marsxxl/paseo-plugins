@@ -12,6 +12,7 @@ import {
   buildQuoteAttachmentItem,
   createQuotePreviewRpc,
   DEFAULT_FILE_DOCK_SETTINGS,
+  EDITOR_APP_LABELS,
   FILE_DOCK_ATTACHMENT_SOURCE_ID,
   FILE_DOCK_PANEL_ID,
   FILE_DOCK_QUOTE_SOURCE_ID,
@@ -23,10 +24,13 @@ import {
   resolvePathRpc,
   revealInFileManagerRpc,
   translateSelectionRpc,
+  translateSelectionStreamSub,
   type DropMode,
+  type EditorAppId,
   type FileDockSettingsValues,
   type InspectAndReadOutput,
   type PanelLocationPref,
+  type ResolvePathOutput,
 } from "../shared/contracts";
 import {
   describeFileType,
@@ -36,7 +40,8 @@ import {
 import { getStrings, resolveLocale, type DockStrings, type ResolvedLocale } from "./i18n";
 import {
   copyTextWithWebFallback,
-  showInlineCopyFallbackToast,
+  showInlineCopyToast,
+  type InlineCopyToastAnchor,
 } from "./web";
 
 type WorkspaceListResult = Awaited<ReturnType<PluginPaseoApi["workspaces"]["list"]>>;
@@ -243,6 +248,11 @@ export class FileDockStore {
   private activeSessionKey: string | null = null;
   private readonly sessionChangeListeners = new Set<() => void>();
   private readonly tabReqSeq = new Map<string, number>();
+  private readonly quickResolveCache = new Map<
+    string,
+    { readonly expiresAt: number; readonly result: ResolvePathOutput }
+  >();
+  private readonly quickResolveInFlight = new Map<string, Promise<ResolvePathOutput | null>>();
   private state: DockSnapshot = {
     settings: DEFAULT_FILE_DOCK_SETTINGS,
     settingsTab: "file-dock",
@@ -315,7 +325,7 @@ export class FileDockStore {
     this.setState({ settingsTab: tab });
   }
 
-  async copyInlineCode(text: string): Promise<void> {
+  async copyInlineCode(text: string, anchor?: InlineCopyToastAnchor): Promise<void> {
     const strings = this.getStrings();
     const showToast = this.state.settings.inlineCopyShowToast;
     const oneLine = text.replace(/\s+/g, " ").trim();
@@ -324,21 +334,24 @@ export class FileDockStore {
     const notifySuccess = () => {
       if (!showToast) return;
       const msg = `${strings.iccCopiedPrefix}${snippet}`;
+      // On desktop/web, show a centered mid-page toast so it never collides with top sticky prompt bars.
+      if (showInlineCopyToast(msg, { variant: "success", durationMs: 1600, anchor })) {
+        return;
+      }
       const toast = this.activeToasts.at(-1);
       if (toast) {
         toast.show(msg, { variant: "success", durationMs: 1600 });
-      } else {
-        showInlineCopyFallbackToast(msg);
       }
     };
 
     const notifyError = () => {
       const msg = strings.iccCopyFailed;
+      if (showInlineCopyToast(msg, { variant: "error", durationMs: 2200, anchor })) {
+        return;
+      }
       const toast = this.activeToasts.at(-1);
       if (toast) {
         toast.error(msg);
-      } else {
-        showInlineCopyFallbackToast(msg);
       }
     };
 
@@ -405,15 +418,18 @@ export class FileDockStore {
   }
 
   pushToast(message: string, variant: ToastVariant = "info"): void {
-    const toast = this.activeToasts.at(-1);
-    if (!toast) {
-      showInlineCopyFallbackToast(message, 2600);
+    const resolvedVariant = variant === "default" ? "info" : variant;
+    const durationMs = resolvedVariant === "error" ? 3200 : 2400;
+    // Prefer centered mid-page toast on desktop/web so notifications never overlap top sticky outline bars.
+    if (showInlineCopyToast(message, { variant: resolvedVariant, durationMs })) {
       return;
     }
+    const toast = this.activeToasts.at(-1);
+    if (!toast) return;
     if (variant === "error") {
       toast.error(message);
     } else {
-      toast.show(message, { variant, durationMs: 2600 });
+      toast.show(message, { variant, durationMs });
     }
   }
 
@@ -1105,20 +1121,172 @@ export class FileDockStore {
     }
   }
 
-  async openExternal(
+  async openInBesideEditor(
+    rawPath: string,
+    options?: {
+      lineStart?: number;
+      lineEnd?: number;
+      workspaceId?: string | null;
+      baseDir?: string;
+      locationHint?: string | null;
+      fallbackToPreview?: boolean;
+    },
+  ): Promise<boolean> {
+    const strings = this.getStrings();
+    const ctx = this.resolveContextFromHint(options?.locationHint, options?.workspaceId);
+    const targetWorkspaceId = options?.workspaceId ?? ctx.workspaceId;
+    const baseDir = options?.baseDir ?? ctx.baseDir;
+
+    try {
+      const resolved = await this.client.rpc(resolvePathRpc, {
+        rawPath,
+        baseDir,
+      });
+      if (this.disposed) return false;
+      if (resolved.ambiguous) {
+        this.pushToast(strings.toastAmbiguousPath(rawPath.trim()), "info");
+        return false;
+      }
+      if (!resolved.exists) {
+        if (options?.fallbackToPreview !== false) {
+          await this.openFilePreview(rawPath, options);
+        } else {
+          this.pushToast(strings.toastActionFailed(resolved.error ?? "File not found"), "error");
+        }
+        return false;
+      }
+
+      const desc = describeFileType(resolved.extension, resolved.isDirectory);
+      const isRichDockOnly =
+        resolved.isDirectory ||
+        desc.strategy === "html" ||
+        desc.strategy === "csv" ||
+        desc.strategy === "pdf" ||
+        desc.strategy === "image" ||
+        desc.strategy === "video" ||
+        desc.strategy === "audio";
+
+      if (targetWorkspaceId && resolved.inWorkspace && !isRichDockOnly) {
+        const rawLineStart = options?.lineStart ?? resolved.lineStart;
+        const rawLineEnd = options?.lineStart !== undefined ? options.lineEnd : resolved.lineEnd;
+        const lineStart =
+          typeof rawLineStart === "number" && Number.isFinite(rawLineStart) && rawLineStart >= 1
+            ? Math.trunc(rawLineStart)
+            : undefined;
+        const lineEnd =
+          lineStart !== undefined &&
+          typeof rawLineEnd === "number" &&
+          Number.isFinite(rawLineEnd) &&
+          rawLineEnd >= lineStart
+            ? Math.trunc(rawLineEnd)
+            : undefined;
+        try {
+          const layout = this.client.workspaceLayout(targetWorkspaceId);
+          layout.open(
+            {
+              panelId: "paseo/file",
+              params: {
+                path: resolved.path,
+                ...(lineStart !== undefined ? { lineStart } : {}),
+                ...(lineEnd !== undefined ? { lineEnd } : {}),
+              },
+            },
+            { placement: { type: "beside" } },
+          );
+          this.upsertRecent({
+            path: resolved.path,
+            displayPath: resolved.displayPath,
+            name: resolved.name,
+            extension: resolved.extension,
+            isDirectory: resolved.isDirectory,
+            openedAt: Date.now(),
+          });
+          return true;
+        } catch {
+          // Fall back to File Dock preview when workspace layout is unavailable.
+        }
+      }
+
+      if (options?.fallbackToPreview !== false) {
+        await this.openFilePreview(resolved.path, {
+          ...options,
+          lineStart: options?.lineStart ?? resolved.lineStart,
+          lineEnd: options?.lineStart !== undefined ? options.lineEnd : resolved.lineEnd,
+        });
+      }
+      return false;
+    } catch {
+      if (options?.fallbackToPreview !== false) {
+        await this.openFilePreview(rawPath, options);
+      }
+      return false;
+    }
+  }
+
+  async resolvePathQuick(
     rawPath: string,
     options?: { baseDir?: string; workspaceId?: string | null; locationHint?: string | null },
+  ): Promise<ResolvePathOutput | null> {
+    const ctx = this.resolveContextFromHint(options?.locationHint, options?.workspaceId);
+    const baseDir = options?.baseDir ?? ctx.baseDir;
+    const key = `${baseDir ?? ""}\0${rawPath.trim()}`;
+    const now = Date.now();
+    const cached = this.quickResolveCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.result;
+    }
+    const existing = this.quickResolveInFlight.get(key);
+    if (existing) return existing;
+
+    const task = this.client
+      .rpc(resolvePathRpc, { rawPath, baseDir })
+      .then((res) => {
+        if (!this.disposed) {
+          this.quickResolveCache.delete(key);
+          this.quickResolveCache.set(key, { expiresAt: Date.now() + 15_000, result: res });
+          while (this.quickResolveCache.size > 64) {
+            const oldest = this.quickResolveCache.keys().next().value;
+            if (!oldest) break;
+            this.quickResolveCache.delete(oldest);
+          }
+        }
+        return res;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (this.quickResolveInFlight.get(key) === task) {
+          this.quickResolveInFlight.delete(key);
+        }
+      });
+    this.quickResolveInFlight.set(key, task);
+    return task;
+  }
+
+  async openExternal(
+    rawPath: string,
+    options?: {
+      baseDir?: string;
+      workspaceId?: string | null;
+      locationHint?: string | null;
+      editorApp?: EditorAppId;
+      lineStart?: number;
+    },
   ): Promise<void> {
     const strings = this.getStrings();
     const ctx = this.resolveContextFromHint(options?.locationHint, options?.workspaceId);
     try {
+      const effectiveEditor = options?.editorApp ?? this.state.settings.preferredEditor;
       const res = await this.client.rpc(openExternalRpc, {
         rawPath,
         baseDir: options?.baseDir ?? ctx.baseDir,
+        editorApp: effectiveEditor,
+        ...(options?.lineStart !== undefined ? { lineStart: options.lineStart } : {}),
       });
       if (res.ok) {
         const name = res.resolvedPath.split(/[\\/]/).pop() || res.resolvedPath;
-        this.pushToast(strings.toastOpenedExternal(name), "success");
+        const editorLabel =
+          effectiveEditor !== "system" ? EDITOR_APP_LABELS[effectiveEditor] : undefined;
+        this.pushToast(strings.toastOpenedExternal(name, editorLabel), "success");
       } else {
         this.pushToast(strings.toastActionFailed(res.error ?? "Unknown error"), "error");
       }
@@ -1559,6 +1727,177 @@ export class FileDockStore {
     }
   }
 
+  translateSelectionStream(
+    text: string,
+    targetLang: "auto" | "zh-CN" | "en" = "auto",
+    onDelta?: (partial: {
+      translated: string;
+      sourceLang: string;
+      targetLang: string;
+    }) => void,
+  ): {
+    readonly promise: Promise<{
+      ok: boolean;
+      translated: string;
+      sourceLang: string;
+      targetLang: string;
+      truncated?: boolean;
+      error?: string;
+    }>;
+    readonly cancel: () => void;
+  } {
+    const cleaned = text.trim().slice(0, 2000);
+    const fallbackTargetLang: "zh-CN" | "en" = targetLang === "en" ? "en" : "zh-CN";
+    if (!cleaned) {
+      return {
+        promise: Promise.resolve({
+          ok: false,
+          translated: "",
+          sourceLang: "auto",
+          targetLang: fallbackTargetLang,
+          error: "Empty text",
+        }),
+        cancel: () => undefined,
+      };
+    }
+    if (
+      this.state.settings.translationMode !== "openai_compatible" ||
+      typeof this.client.subscribe !== "function"
+    ) {
+      return {
+        promise: this.translateSelection(cleaned, targetLang),
+        cancel: () => undefined,
+      };
+    }
+
+    let settled = false;
+    let streamReady = false;
+    let fallbackStarted = false;
+    let releaseHandle: (() => void) | null = null;
+    let finishRef:
+      | ((res: {
+          ok: boolean;
+          translated: string;
+          sourceLang: string;
+          targetLang: string;
+          truncated?: boolean;
+          error?: string;
+        }) => void)
+      | null = null;
+
+    const promise = new Promise<{
+      ok: boolean;
+      translated: string;
+      sourceLang: string;
+      targetLang: string;
+      truncated?: boolean;
+      error?: string;
+    }>((resolve) => {
+      const finish = (res: {
+        ok: boolean;
+        translated: string;
+        sourceLang: string;
+        targetLang: string;
+        truncated?: boolean;
+        error?: string;
+      }) => {
+        if (settled) return;
+        settled = true;
+        try {
+          releaseHandle?.();
+        } catch {
+          // Ignore cleanup errors.
+        }
+        releaseHandle = null;
+        resolve(res);
+      };
+      finishRef = finish;
+
+      const startFallback = (errMsg?: string) => {
+        if (settled || fallbackStarted) return;
+        fallbackStarted = true;
+        void this.translateSelection(cleaned, targetLang).then(finish, () =>
+          finish({
+            ok: false,
+            translated: "",
+            sourceLang: "auto",
+            targetLang: fallbackTargetLang,
+            error: errMsg ?? "Translation stream failed",
+          }),
+        );
+      };
+
+      try {
+        const handle = this.client.subscribe(
+          translateSelectionStreamSub,
+          { text: cleaned, targetLang },
+          (event) => {
+            if (settled) return;
+            streamReady = true;
+            if (event.kind === "delta") {
+              onDelta?.({
+                translated: event.translated,
+                sourceLang: event.sourceLang,
+                targetLang: event.targetLang,
+              });
+              return;
+            }
+            finish({
+              ok: event.ok,
+              translated: event.translated,
+              sourceLang: event.sourceLang,
+              targetLang: event.targetLang,
+              ...(event.truncated ? { truncated: event.truncated } : {}),
+              ...(event.error ? { error: event.error } : {}),
+            });
+          },
+          {
+            onClosed(closed) {
+              if (settled) return;
+              if (!streamReady) {
+                startFallback(closed.error?.message);
+                return;
+              }
+              finish({
+                ok: false,
+                translated: "",
+                sourceLang: "auto",
+                targetLang: fallbackTargetLang,
+                error: closed.error?.message ?? "Translation stream closed unexpectedly",
+              });
+            },
+          },
+        );
+        releaseHandle = () => handle();
+        void handle.ready.then(
+          () => {
+            streamReady = true;
+          },
+          (err) => {
+            if (!settled) {
+              startFallback(err instanceof Error ? err.message : String(err));
+            }
+          },
+        );
+      } catch (err) {
+        startFallback(err instanceof Error ? err.message : String(err));
+      }
+    });
+
+    return {
+      promise,
+      cancel() {
+        finishRef?.({
+          ok: false,
+          translated: "",
+          sourceLang: "auto",
+          targetLang: fallbackTargetLang,
+          error: "cancelled",
+        });
+      },
+    };
+  }
+
   dispose(): void {
     this.disposed = true;
     if (this.startupSubTimer !== null) {
@@ -1587,6 +1926,8 @@ export class FileDockStore {
     this.workspaces.clear();
     this.agents.clear();
     this.tabReqSeq.clear();
+    this.quickResolveCache.clear();
+    this.quickResolveInFlight.clear();
     this.listeners.clear();
     this.workspaceListeners.clear();
     this.sessionChangeListeners.clear();

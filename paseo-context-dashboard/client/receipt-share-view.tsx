@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginSvgIcon } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Animated,
@@ -24,7 +24,7 @@ import {
 } from "../shared/contracts.js";
 import type { DashboardLanguage, DisplayCurrency, ReceiptMetric } from "../shared/settings.js";
 import { SegmentedControl } from "./charts.js";
-import { ACCENT, getOpticalCardStyle, getTypeScale, TABULAR_NUMS, TactileButton } from "./design.js";
+import { ACCENT, getOpticalCardStyle, getTypeScale, TABULAR_NUMS, TactileButton, useCenterToast } from "./design.js";
 import { VENDOR_MONO_SVGS } from "./icons.js";
 import {
   buildBgPresetSvg,
@@ -38,6 +38,7 @@ import {
 import { useDashboardPreferences } from "./use-telemetry.js";
 import {
   copyPngDataUrlToWebClipboard,
+  isLocalLoopbackWebHost,
   pickLocalImageDataUrl,
   renderReceiptToPngDataUrl,
   triggerWebPngDownload,
@@ -422,6 +423,7 @@ function getReceiptUiStrings(lang: DashboardLanguage) {
       saving: "Saving…",
       copySuccess: "Copied @2x receipt PNG to clipboard",
       copyFail: "Failed to copy receipt image",
+      copyFailRemote: "Browser blocked clipboard copy on remote host — use Save PNG instead",
       saveSuccess: (path: string) => `Saved PNG to ${path}`,
       saveFail: "Failed to save PNG",
       printing: "THERMAL PRINTER · FEEDING PAPER…",
@@ -464,6 +466,7 @@ function getReceiptUiStrings(lang: DashboardLanguage) {
       saving: "匯出中…",
       copySuccess: "已複製高清 @2x 小票到剪貼簿",
       copyFail: "複製圖片失敗",
+      copyFailRemote: "遠端網頁存取受瀏覽器剪貼簿限制，請改用「儲存 PNG」",
       saveSuccess: (path: string) => `已儲存高清 PNG：${path}`,
       saveFail: "儲存 PNG 失敗",
       printing: "熱敏列印中 · 正在出紙…",
@@ -505,6 +508,7 @@ function getReceiptUiStrings(lang: DashboardLanguage) {
     saving: "导出中…",
     copySuccess: "已复制高清 @2x 小票到剪贴板",
     copyFail: "复制图片失败",
+    copyFailRemote: "远程网页访问受浏览器剪贴板限制，请改用「保存 PNG」",
     saveSuccess: (path: string) => `已保存高清 PNG：${path}`,
     saveFail: "保存 PNG 失败",
     printing: "热敏打印中 · 正在出纸…",
@@ -546,7 +550,7 @@ export function ReceiptShareStudio({
   const getReceipt = useRpc(getUsageReceiptRpc);
   const savePng = useRpc(saveReceiptPngRpc);
   const copyPngFallback = useRpc(copyReceiptPngRpc);
-  const toast = useToast();
+  const toast = useCenterToast(theme);
 
   const ui = getReceiptUiStrings(prefs.language);
   const ty = getTypeScale(prefs.fontDensity);
@@ -854,9 +858,14 @@ export function ReceiptShareStudio({
         return;
       }
       let ok = await copyPngDataUrlToWebClipboard(dataUrl);
+      let remoteBlocked = false;
       if (!ok) {
-        const res = await copyPngFallback({ dataUrl });
-        ok = res.ok;
+        if (Platform.OS === "web" && !isLocalLoopbackWebHost()) {
+          remoteBlocked = true;
+        } else {
+          const res = await copyPngFallback({ dataUrl });
+          ok = res.ok;
+        }
       }
       if (ok) {
         if (mountedRef.current) {
@@ -873,12 +882,14 @@ export function ReceiptShareStudio({
           }
         }, 1800);
       } else {
-        toast.error(ui.copyFail);
+        toast.error(remoteBlocked ? ui.copyFailRemote : ui.copyFail);
       }
     } catch {
       toast.error(ui.copyFail);
     } finally {
-      setCopying(false);
+      if (mountedRef.current) {
+        setCopying(false);
+      }
     }
   };
 
@@ -896,18 +907,22 @@ export function ReceiptShareStudio({
         toast.error(ui.saveFail);
         return;
       }
+      if (Platform.OS === "web" && triggerWebPngDownload(dataUrl, model.filename)) {
+        toast.show(ui.saveSuccess(model.filename), { variant: "success" });
+        return;
+      }
       const res = await savePng({ filename: model.filename, dataUrl });
       if (res.ok && res.path) {
         toast.show(ui.saveSuccess(res.path), { variant: "success" });
-      } else if (triggerWebPngDownload(dataUrl, model.filename)) {
-        toast.show(ui.saveSuccess(model.filename), { variant: "success" });
       } else {
         toast.error(res.error ?? ui.saveFail);
       }
     } catch {
       toast.error(ui.saveFail);
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 

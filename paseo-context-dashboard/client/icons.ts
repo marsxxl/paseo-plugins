@@ -34,7 +34,7 @@ export const VENDOR_MONO_SVGS: Record<TrackedProvider, PluginSvgIcon> = {
 };
 
 /**
- * V3 Unified 1.7px Precision Instrument Icon Set (balanced 24x24 optical grid across all 4 composer pills).
+ * V3 Unified 1.7px Precision Instrument Icon Set (balanced 24x24 optical grid across composer pills).
  */
 export const SPEED_ICON: PluginSvgIcon = {
   svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12h4l2.8-6.8 4.4 13.6 2.8-6.8h5"/></svg>`,
@@ -65,7 +65,7 @@ const MINI_VIAL_COLORS: Record<
 };
 
 /**
- * Precision 2.1px circular gauge ring for Quota (5h/weekly remaining) and classic Context Window (% used).
+ * Precision 2.1px circular gauge ring for the classic Context Window (% used) icon style.
  */
 export function makeRingSvg(pct: number, strokeHex: string): PluginSvgIcon {
   const rounded = Math.max(0, Math.min(100, Math.round(pct)));

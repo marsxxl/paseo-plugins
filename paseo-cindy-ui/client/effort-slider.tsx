@@ -32,6 +32,13 @@ const DRAGGING_ATTR = (
   Platform.OS === "web" ? { dataSet: { cindyEffortDragging: "1" } } : {}
 ) as Pick<ViewProps, never>;
 
+const VERNIER_TICK_ATTR = (
+  Platform.OS === "web" ? { dataSet: { cindyVernierTick: "1" } } : {}
+) as Pick<ViewProps, never>;
+
+const VERNIER_TICK_COUNT = 25;
+const VERNIER_SIGMA = 0.145;
+
 function isStateHovered(state: unknown): boolean {
   return Boolean(
     state && typeof state === "object" && (state as { hovered?: boolean }).hovered,
@@ -65,6 +72,7 @@ export const EffortSlider = memo(function EffortSlider({
   const [trackWidth, setTrackWidth] = useState(0);
   const [dragPos, setDragPos] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [hovered, setHovered] = useState(false);
 
   const trackRef = useRef<View | null>(null);
   const trackLeftRef = useRef(0);
@@ -249,8 +257,43 @@ export const EffortSlider = memo(function EffortSlider({
   const fillWidth = trackWidth > 0 ? Math.max(12, ratio * trackWidth) : undefined;
   const thumbCenterX = trackWidth > 0 ? Math.max(10, Math.min(trackWidth - 10, ratio * trackWidth)) : 10;
 
+  const hoverHandlers =
+    Platform.OS === "web"
+      ? ({
+          onMouseEnter: () => setHovered(true),
+          onMouseLeave: () => setHovered(false),
+        } as Record<string, unknown>)
+      : {};
+
+  // Precision Leica-style Gaussian vernier ticks: zero rAF, computed strictly on drag/hover/commit.
+  const vernierActive = dragging || hovered;
+  const vernierTicks = useMemo(() => {
+    const out: Array<{
+      idx: number;
+      isMajor: boolean;
+      scaleY: number;
+      opacity: number;
+      tint: number;
+    }> = [];
+    for (let i = 0; i < VERNIER_TICK_COUNT; i++) {
+      const u = i / (VERNIER_TICK_COUNT - 1);
+      const isMajor =
+        lastIndex > 0 &&
+        Math.abs(u * lastIndex - Math.round(u * lastIndex)) < 0.045;
+      const dx = u - ratio;
+      const gauss = Math.exp(-(dx * dx) / (2 * VERNIER_SIGMA * VERNIER_SIGMA));
+      const edgeFade = Math.max(0.35, Math.min(1, 1 - Math.abs(u - 0.5) * 0.72));
+      const boost = vernierActive ? gauss : gauss * 0.35;
+      const scaleY = 1 + boost * (isMajor ? 0.65 : 0.85);
+      const opacity = Math.min(1, ((isMajor ? 0.42 : 0.22) + boost * 0.58) * edgeFade);
+      const tint = boost > 0.32 ? (boost - 0.32) / 0.68 : 0;
+      out.push({ idx: i, isMajor, scaleY, opacity, tint });
+    }
+    return out;
+  }, [lastIndex, ratio, vernierActive]);
+
   return (
-    <View style={[styles.root, disabled && styles.rootDisabled]}>
+    <View style={[styles.root, disabled && styles.rootDisabled]} {...hoverHandlers}>
       {/* Header: label + absolute color dot & active tier */}
       <View style={styles.headerRow}>
         <Text style={[styles.headerLabel, { color: tokens.textTertiary }]}>
@@ -346,6 +389,29 @@ export const EffortSlider = memo(function EffortSlider({
             />
           </View>
         ) : null}
+      </View>
+
+      {/* Precision Gaussian vernier micro-ticks (zero rAF, event-driven on drag/hover) */}
+      <View pointerEvents="none" style={styles.vernierRow}>
+        {vernierTicks.map((t) => (
+          <View
+            key={t.idx}
+            {...VERNIER_TICK_ATTR}
+            style={[
+              styles.vernierTick,
+              {
+                height: t.isMajor ? 6 : 3.5,
+                width: t.isMajor ? 1.5 : 1,
+                opacity: t.opacity,
+                backgroundColor:
+                  t.tint > 0.15
+                    ? withAlpha(activeColor, Math.min(1, 0.52 + t.tint * 0.48))
+                    : tokens.textTertiary,
+                transform: [{ scaleY: t.scaleY }],
+              },
+            ]}
+          />
+        ))}
       </View>
 
       {/* Direct tap chips for keyboard/screen-reader accessibility + Faster / Smarter ends */}
@@ -478,6 +544,18 @@ const styles = StyleSheet.create({
   thumb: {
     borderRadius: 9999,
     borderWidth: 2.5,
+  },
+  vernierRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    justifyContent: "space-between",
+    height: 11,
+    paddingHorizontal: 9,
+    marginTop: -4,
+    marginBottom: 2,
+  },
+  vernierTick: {
+    borderRadius: 9999,
   },
   endsRow: {
     flexDirection: "row",

@@ -17,6 +17,7 @@ import {
   type ReadMarksMap,
   type SidebarCountsMode,
   type SidebarPlacement,
+  type SidebarStyle,
   type SortBy,
   type TaskLane,
   type TasksBoardSettings,
@@ -105,8 +106,12 @@ export interface LaneCounts {
 
 export interface TasksSidebarSnapshot {
   readonly counts: LaneCounts;
+  readonly archivedLoaded: boolean;
   readonly sidebarCounts: SidebarCountsMode;
   readonly sidebarPlacement: SidebarPlacement;
+  readonly sidebarStyle: SidebarStyle;
+  readonly showArchived: boolean;
+  readonly showSubtasks: boolean;
   readonly language: LanguagePref;
 }
 
@@ -120,6 +125,7 @@ export interface TasksBoardFilters {
 export interface RelatedTaskMeta {
   readonly title: string;
   readonly lane: TaskLane;
+  readonly hasError?: boolean;
 }
 
 export interface TasksBoardSnapshot {
@@ -405,8 +411,12 @@ export class TasksBoardStore {
     const initialCounts: LaneCounts = { waiting: 0, running: 0, review: 0, done: 0, archived: 0 };
     this.sidebarSnapshot = {
       counts: initialCounts,
+      archivedLoaded: false,
       sidebarCounts: this.settings.sidebarCounts,
       sidebarPlacement: this.settings.sidebarPlacement,
+      sidebarStyle: this.settings.sidebarStyle,
+      showArchived: this.settings.showArchived,
+      showSubtasks: this.settings.showSubtasks,
       language: this.settings.language,
     };
     this.snapshot = {
@@ -474,13 +484,21 @@ export class TasksBoardStore {
     const sameCounts = countsEqual(prev.counts, counts);
     const sameMeta =
       prev.sidebarCounts === this.settings.sidebarCounts &&
+      prev.archivedLoaded === this.archivedLoaded &&
       prev.sidebarPlacement === this.settings.sidebarPlacement &&
+      prev.sidebarStyle === this.settings.sidebarStyle &&
+      prev.showArchived === this.settings.showArchived &&
+      prev.showSubtasks === this.settings.showSubtasks &&
       prev.language === this.settings.language;
     if (sameCounts && sameMeta) return;
     this.sidebarSnapshot = {
       counts: sameCounts ? prev.counts : counts,
+      archivedLoaded: this.archivedLoaded,
       sidebarCounts: this.settings.sidebarCounts,
       sidebarPlacement: this.settings.sidebarPlacement,
+      sidebarStyle: this.settings.sidebarStyle,
+      showArchived: this.settings.showArchived,
+      showSubtasks: this.settings.showSubtasks,
       language: this.settings.language,
     };
     for (const listener of this.sidebarListeners) {
@@ -819,29 +837,43 @@ export class TasksBoardStore {
         ? this.detailError.error
         : null;
 
+    // Populate relatedTaskMeta for all visible parents/children so both TaskCards (expandable
+    // subtask rows) and Details Inspector can display child titles, lanes, and failure states.
+    const neededRelatedIds = new Set<string>();
+    for (const item of filtered) {
+      if (item.parentAgentId) neededRelatedIds.add(item.parentAgentId);
+      for (const cid of item.childIds) neededRelatedIds.add(cid);
+    }
+    if (selectedItem) {
+      if (selectedItem.parentAgentId) neededRelatedIds.add(selectedItem.parentAgentId);
+      for (const cid of selectedItem.childIds) neededRelatedIds.add(cid);
+    }
+
     let relatedTaskMeta: ReadonlyMap<string, RelatedTaskMeta> = EMPTY_RELATED_META;
-    if (selectedItem && (selectedItem.parentAgentId || selectedItem.childIds.length > 0)) {
+    if (neededRelatedIds.size > 0) {
       const map = new Map<string, RelatedTaskMeta>();
-      const resolveMeta = (id: string) => {
+      for (const id of neededRelatedIds) {
         const cachedEntry = this.taskItemCache.get(id);
         if (cachedEntry && this.agents.get(id) === cachedEntry.agent) {
-          map.set(id, { title: cachedEntry.item.title, lane: cachedEntry.item.lane });
-          return;
+          map.set(id, {
+            title: cachedEntry.item.title,
+            lane: cachedEntry.item.lane,
+            hasError: Boolean(cachedEntry.item.lastError || cachedEntry.item.status === "error"),
+          });
+          continue;
         }
         const rawAgent = this.agents.get(id);
-        if (!rawAgent) return;
+        if (!rawAgent) continue;
         const ws = rawAgent.workspaceId ? this.workspaces.get(rawAgent.workspaceId) : undefined;
         const wsTitle = (ws?.title ?? ws?.name ?? "").trim();
         const title =
           (rawAgent.title ?? "").trim() || wsTitle || extractFolderName(rawAgent.cwd) || rawAgent.id;
         const { lane } = classifyLane(rawAgent, this.marks);
-        map.set(id, { title, lane });
-      };
-      if (selectedItem.parentAgentId) {
-        resolveMeta(selectedItem.parentAgentId);
-      }
-      for (const cid of selectedItem.childIds) {
-        resolveMeta(cid);
+        map.set(id, {
+          title,
+          lane,
+          hasError: Boolean(rawAgent.lastError || rawAgent.status === "error"),
+        });
       }
       if (map.size > 0) {
         relatedTaskMeta = map;
@@ -1060,11 +1092,12 @@ export class TasksBoardStore {
 
   private needsLiveSubscriptions(): boolean {
     const boardVisible = this.boardActive && this.boardVisible;
-    const { globalQuickApprove, sidebarPlacement, sidebarCounts } = this.settings;
+    const { globalQuickApprove, sidebarPlacement, sidebarCounts, sidebarStyle } = this.settings;
     return (
       boardVisible ||
       globalQuickApprove ||
-      (sidebarPlacement !== "hidden" && sidebarCounts !== "none")
+      (sidebarPlacement !== "hidden" &&
+        (sidebarStyle === "overview" || sidebarCounts !== "none"))
     );
   }
 
@@ -2296,7 +2329,17 @@ export class TasksBoardStore {
         this.marks = merged;
       }
       this.emit(true);
-      return { ok: true, error: null };
+    if (kind === "read") {
+      // Also acknowledge failed child subagents currently in "review" when marking their parent read.
+      for (const candidate of this.agents.values()) {
+        if (extractParentAgentId(candidate) !== agentId) continue;
+        const { lane } = classifyLane(candidate, this.marks);
+        if (lane === "review" && (candidate.lastError || candidate.status === "error")) {
+          void this.setReadMark(candidate.id, "read");
+        }
+      }
+    }
+    return { ok: true, error: null };
     } catch (err) {
       if (!this.disposed) {
         rollbackIfLatest();
@@ -2388,6 +2431,9 @@ export class TasksBoardStore {
     requestId: string,
     response: AgentPermissionResponse,
   ): Promise<{ ok: boolean; error: string | null }> {
+    if (this.busyAgentIds.has(agentId)) {
+      return { ok: false, error: "Permission response already in progress" };
+    }
     this.setBusy(agentId, true);
     try {
       await this.client.paseo.agents.ref(agentId).respondToPermission({
