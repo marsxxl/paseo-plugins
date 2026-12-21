@@ -25,6 +25,7 @@ import {
   normalizeCwd,
   normalizeTitleHint,
   normalizeToolArgs,
+  parseAntigravitySubagentMessage,
   parseIsoMs,
   safeReadHead,
   safeReadText,
@@ -33,6 +34,7 @@ import {
   setBoundedCache,
   summarizeSpeedSamples,
   summarizeToolTarget,
+  summarizeTrendCompactions,
   truncateLabel,
   type AgentMatchHint,
   type ParsedSessionLog,
@@ -43,6 +45,7 @@ const MAX_PARSED_CACHE_ENTRIES = 128;
 const DIR_LIST_TTL_MS = 20_000;
 const FALLBACK_PATH_TTL_MS = 10_000;
 const NEGATIVE_PATH_TTL_MS = 5_000;
+const DIRECT_NEGATIVE_PATH_TTL_MS = 1_500;
 const IO_CONCURRENCY = 8;
 const SKILL_HEAD_MAX_BYTES = 4_096;
 const MAX_ACTIVE_HOGS = 32;
@@ -445,6 +448,12 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
   const epoch = cacheEpoch;
   const sessionKey = `${hint.sessionId ?? ""}|${hint.nativeHandle ?? ""}`;
   const now = Date.now();
+  const directIds = [hint.sessionId, hint.nativeHandle].filter(
+    (v): v is string => typeof v === "string" && v.trim().length > 0,
+  );
+  const hasAuthoritativeId =
+    Boolean(hint.sessionId?.trim()) || looksLikeSessionUuid(hint.nativeHandle);
+
   const cached = agentPathCache.get(hint.agentId);
   if (cached && cached.sessionKey === sessionKey) {
     if (cached.path) {
@@ -464,19 +473,13 @@ export async function resolveAntigravityTranscriptPath(hint: AgentMatchHint): Pr
       }
     } else if (
       cached.updatedAt === hint.updatedAt &&
-      now - cached.checkedAtMs < NEGATIVE_PATH_TTL_MS
+      now - cached.checkedAtMs < (hasAuthoritativeId ? DIRECT_NEGATIVE_PATH_TTL_MS : NEGATIVE_PATH_TTL_MS)
     ) {
       return null;
     }
   }
 
   const brainRoots = antigravityBrainRoots();
-
-  const directIds = [hint.sessionId, hint.nativeHandle].filter(
-    (v): v is string => typeof v === "string" && v.trim().length > 0,
-  );
-  const hasAuthoritativeId =
-    Boolean(hint.sessionId?.trim()) || looksLikeSessionUuid(hint.nativeHandle);
 
   for (const convId of directIds) {
     for (const brainRoot of brainRoots) {
@@ -818,7 +821,13 @@ async function parseAntigravityTranscriptUncached(
     }
 
     if (type === "SYSTEM_MESSAGE") {
-      rawCat.system_prompt += estimateTokensFromValue(obj.content);
+      const sysText = typeof obj.content === "string" ? obj.content : "";
+      const tok = estimateTokensFromValue(obj.content);
+      if (parseAntigravitySubagentMessage(obj, sysText) !== null) {
+        rawCat.messages += tok;
+      } else {
+        rawCat.system_prompt += tok;
+      }
       return;
     }
 
@@ -994,6 +1003,8 @@ async function parseAntigravityTranscriptUncached(
       pct: latestContextTokens > 0 ? Math.round((h.tokens / latestContextTokens) * 1000) / 10 : 0,
     }));
 
+  const fullCompactions = summarizeTrendCompactions(trend);
+
   const parsed: ParsedSessionLog = {
     provider: "antigravity",
     logPath: filePath,
@@ -1018,8 +1029,8 @@ async function parseAntigravityTranscriptUncached(
     estimatedTurnsRemaining: null,
     avgGrowthPerTurn: null,
     lastStepDeltaTokens: trend.length > 0 ? (trend[trend.length - 1]?.deltaTokens ?? 0) : 0,
-    compactionCount: trend.filter((pt) => pt.isCompaction).length,
-    lastCompactionDropPct: null,
+    compactionCount: fullCompactions.compactionCount,
+    lastCompactionDropPct: fullCompactions.lastCompactionDropPct,
     topHogs,
     ...speedSummary,
   };

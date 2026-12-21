@@ -15,6 +15,7 @@ export interface BoardStrings {
   searchPlaceholder: string;
   allProviders: string;
   allProjects: string;
+  noProject: string;
   allLabels: string;
   clearFilters: string;
   refresh: string;
@@ -110,6 +111,7 @@ export interface BoardStrings {
   toastBgWorkStopFailed: (err: string) => string;
   toastArchived: string;
   toastUnarchived: string;
+  toastUnarchivedWorkspaceArchived: string;
   confirmArchiveRunningTitle: string;
   confirmArchiveRunningDesc: (title: string) => string;
   confirmArchiveBtn: string;
@@ -166,7 +168,12 @@ export interface BoardStrings {
   setStyleClassic: string;
   setStyleOverview: string;
   sidebarOverviewTotal: (n: number) => string;
+  sidebarOverviewUnit: (n: number) => string;
   sidebarOverviewSubtasksToggle: string;
+  sidebarOverviewHideSubtasks: string;
+  sidebarOverviewShowSubtasks: string;
+  sidebarOverviewHideSubtasksHint: string;
+  sidebarOverviewShowSubtasksHint: string;
   navActionPrevLane: string;
   navActionNextCard: string;
   navActionPrevCard: string;
@@ -185,6 +192,7 @@ const ZH: BoardStrings = {
   searchPlaceholder: "搜索任务、工作区、模型或分支… ( / )",
   allProviders: "全部提供方",
   allProjects: "全部项目",
+  noProject: "无项目",
   allLabels: "全部标签",
   clearFilters: "清空筛选",
   refresh: "刷新",
@@ -296,6 +304,8 @@ const ZH: BoardStrings = {
   toastBgWorkStopFailed: (err) => `停止后台失败：${err}`,
   toastArchived: "已归档任务",
   toastUnarchived: "已恢复归档任务",
+  toastUnarchivedWorkspaceArchived:
+    "已恢复任务，但其所属工作区仍处于已归档状态；按 Cmd/Ctrl+Y 在命令中心「已归档」恢复工作区后即可在侧边栏显示",
   confirmArchiveRunningTitle: "归档正在运行的任务？",
   confirmArchiveRunningDesc: (title) =>
     `「${title}」仍在运行。归档会立即停止该任务（撤销或恢复归档无法续接已停止的轮次）。`,
@@ -352,7 +362,12 @@ const ZH: BoardStrings = {
   setStyleClassic: "经典单行 + 计数徽章",
   setStyleOverview: "分组总览卡片（Paseo 0.21+）",
   sidebarOverviewTotal: (n) => `${n} 个任务`,
+  sidebarOverviewUnit: () => "个任务",
   sidebarOverviewSubtasksToggle: "切换子任务显示",
+  sidebarOverviewHideSubtasks: "隐藏子任务",
+  sidebarOverviewShowSubtasks: "显示子任务",
+  sidebarOverviewHideSubtasksHint: "点击隐藏子任务",
+  sidebarOverviewShowSubtasksHint: "当前已隐藏子任务，点击显示全部",
   navActionPrevLane: "看板：移到上一泳道",
   navActionNextCard: "看板：移到下一张卡片",
   navActionPrevCard: "看板：移到上一张卡片",
@@ -371,6 +386,7 @@ const EN: BoardStrings = {
   searchPlaceholder: "Search tasks, workspaces, models, branches… ( / )",
   allProviders: "All Providers",
   allProjects: "All Projects",
+  noProject: "No project",
   allLabels: "All Labels",
   clearFilters: "Clear",
   refresh: "Refresh",
@@ -482,6 +498,8 @@ const EN: BoardStrings = {
   toastBgWorkStopFailed: (err) => `Failed to stop background work: ${err}`,
   toastArchived: "Task archived",
   toastUnarchived: "Task restored",
+  toastUnarchivedWorkspaceArchived:
+    "Task restored inside an archived workspace. Restore its workspace in Command Center → Archived (Cmd/Ctrl+Y) to show it in the sidebar.",
   confirmArchiveRunningTitle: "Archive running task?",
   confirmArchiveRunningDesc: (title) =>
     `"${title}" is still running. Archiving will stop it immediately (Undo or Restore cannot resume a stopped turn).`,
@@ -540,7 +558,12 @@ const EN: BoardStrings = {
   setStyleClassic: "Classic Single Row",
   setStyleOverview: "Grouped Overview Card (Paseo 0.21+)",
   sidebarOverviewTotal: (n) => (n === 1 ? "1 task" : `${n} tasks`),
+  sidebarOverviewUnit: (n) => (n === 1 ? "task" : "tasks"),
   sidebarOverviewSubtasksToggle: "Toggle subtasks visibility",
+  sidebarOverviewHideSubtasks: "Hide subtasks",
+  sidebarOverviewShowSubtasks: "Show subtasks",
+  sidebarOverviewHideSubtasksHint: "Click to hide subtasks",
+  sidebarOverviewShowSubtasksHint: "Subtasks hidden — click to show all",
   navActionPrevLane: "Tasks Board: Previous lane",
   navActionNextCard: "Tasks Board: Next card",
   navActionPrevCard: "Tasks Board: Previous card",

@@ -8,6 +8,7 @@ import {
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef } from "react";
+import { Platform, View } from "react-native";
 import type {
   CacheDisplayMode,
   ContextIconStyle,
@@ -212,11 +213,16 @@ export function DashboardSettingsScreen({ theme, layout }: PluginSurfaceProps) {
     }, 450);
   };
 
+  const webIgnoreProps = (
+    Platform.OS === "web" ? { dataSet: { tsIgnore: "1" } } : {}
+  ) as Record<string, unknown>;
+
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-      contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 16 }}
-    >
+    <View {...webIgnoreProps} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+        contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 16 }}
+      >
       <SettingsSection title={s.secPlacement}>
         <SettingsCard>
           <SettingsSelect<EntryPlacement>
@@ -370,6 +376,7 @@ export function DashboardSettingsScreen({ theme, layout }: PluginSurfaceProps) {
           />
         </SettingsCard>
       </SettingsSection>
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 }

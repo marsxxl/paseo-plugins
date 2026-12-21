@@ -19,6 +19,7 @@ export type CompactOutlineTimelineItem =
       readonly text: string;
       readonly messageId?: string;
       readonly clientMessageId?: string;
+      readonly sourceCallId?: string;
       readonly attachmentSummary?: string;
     }
   | {
@@ -58,6 +59,7 @@ export interface ConversationTurn {
   readonly anchorKey: string;
   readonly turnId?: string;
   readonly userMessageId?: string;
+  readonly clientMessageId?: string;
   readonly promptText: string;
   readonly promptTitle: string;
   readonly promptPreview: string;
@@ -329,6 +331,34 @@ function inferCategoryFromName(normName: string): {
   };
 }
 
+const DELIVERED_TURN_TRIGGER_TOOL_NAMES = new Set<ToolNameKey>([
+  "heartbeat",
+  "agent_message",
+  "agent_finished",
+  "agent_errored",
+  "agent_needs_permission",
+  "agent_closed",
+  "provider_switch",
+]);
+
+/**
+ * Protects incoming inter-agent messages and Paseo timeline-turn trigger tool calls
+ * (`heartbeat`, `agent_message`, `agent_finished`, etc.) from being hidden or compacted.
+ */
+export function isDeliveredTurnTriggerToolCall(item: ToolCallTimelineItem): boolean {
+  if ((item as { agentMessage?: unknown }).agentMessage) {
+    return true;
+  }
+  if (item.mcp) {
+    return false;
+  }
+  const rawLower = item.name.trim().toLowerCase();
+  if (DELIVERED_TURN_TRIGGER_TOOL_NAMES.has(rawLower)) {
+    return true;
+  }
+  return DELIVERED_TURN_TRIGGER_TOOL_NAMES.has(normalizeToolName(item.name));
+}
+
 /**
  * Returns true when a completed tool call should be completely hidden from the timeline
  * (returning `{ items: [] }`), while strictly protecting progress/plan/question/failed/live tools.
@@ -340,6 +370,9 @@ export function shouldHideToolCall(
 ): boolean {
   if (mode !== "hide_read_search" && mode !== "hide_all_completed") return false;
   if (phase !== "complete" || item.status !== "completed") return false;
+  if (isDeliveredTurnTriggerToolCall(item)) {
+    return false;
+  }
   if (
     isProtectedToolName(item.name, item.mcp) ||
     item.detail.type === "plan" ||
@@ -375,6 +408,11 @@ export function buildCompactToolData(
 
   // Never compact active/streaming, failed, canceled, or approval-waiting tools (fast O(1) bailout).
   if (phase !== "complete" || item.status !== "completed") {
+    return null;
+  }
+
+  // Never compact incoming inter-agent messages or delivered turn-trigger tools (e.g. heartbeat).
+  if (isDeliveredTurnTriggerToolCall(item)) {
     return null;
   }
 
@@ -702,6 +740,27 @@ export function compactOutlineItem(item: AgentTimelineItem): CompactOutlineTimel
     };
   }
   if (item.type === "tool_call") {
+    // Paseo projects incoming `agentMessage` (`event === "message"`) tool calls into
+    // `[data-testid="user-message"]` bubbles; mirror that projection here so Outline TOC
+    // turn indexing stays 1:1 synchronized with the DOM.
+    const incomingAgentMsg = item.agentMessage;
+    if (incomingAgentMsg && incomingAgentMsg.event === "message") {
+      const rawText = incomingAgentMsg.text ?? "";
+      const text =
+        rawText.length > MAX_OUTLINE_USER_CHARS
+          ? rawText.slice(0, MAX_OUTLINE_USER_CHARS)
+          : rawText;
+      const senderTitle = incomingAgentMsg.sender?.title?.trim();
+      const attachmentSummary = !text.trim()
+        ? senderTitle || incomingAgentMsg.sender?.id || "Agent"
+        : undefined;
+      return {
+        type: "user_message",
+        text,
+        sourceCallId: item.callId,
+        ...(attachmentSummary ? { attachmentSummary } : {}),
+      };
+    }
     return {
       type: "tool_call",
       callId: item.callId,
@@ -1071,14 +1130,27 @@ export function applyTimelineStreamItem(
 
   if (item.type === "user_message") {
     const incomingMsgId = item.messageId ?? item.clientMessageId;
-    if (incomingMsgId) {
-      const scanStart = Math.max(0, prev.length - 8);
+    const incomingCallId = item.sourceCallId;
+    if (incomingMsgId || incomingCallId) {
+      const scanStart = Math.max(0, prev.length - 12);
       for (let i = prev.length - 1; i >= scanStart; i -= 1) {
         const existingItem = prev[i].item;
         if (existingItem.type === "user_message") {
           const existingMsgId = existingItem.messageId ?? existingItem.clientMessageId;
-          if (existingMsgId && existingMsgId === incomingMsgId) {
+          if (incomingMsgId && existingMsgId && existingMsgId === incomingMsgId) {
             return prev as TimelineEntryLike[];
+          }
+          if (incomingCallId && existingItem.sourceCallId === incomingCallId) {
+            if (existingItem.text === item.text) {
+              return prev as TimelineEntryLike[];
+            }
+            const next = prev.slice();
+            next[i] = {
+              ...prev[i],
+              item,
+              seqEnd: Math.max(prev[i].seqEnd ?? prev[i].seqStart, seq),
+            };
+            return next;
           }
         }
       }
@@ -1214,6 +1286,7 @@ function turnsAreEqual(a: ConversationTurn, b: ConversationTurn): boolean {
     a.anchorKey === b.anchorKey &&
     a.turnId === b.turnId &&
     a.userMessageId === b.userMessageId &&
+    a.clientMessageId === b.clientMessageId &&
     a.promptText === b.promptText &&
     a.promptTitle === b.promptTitle &&
     a.promptPreview === b.promptPreview &&
@@ -1250,6 +1323,7 @@ export function parseTimelineTurns(
     seqStart: number;
     turnId?: string;
     userMessageId?: string;
+    clientMessageId?: string;
     promptText: string;
     attachmentSummary?: string;
     assistantParts: string[];
@@ -1280,6 +1354,7 @@ export function parseTimelineTurns(
       anchorKey,
       ...(current.turnId ? { turnId: current.turnId } : {}),
       ...(current.userMessageId ? { userMessageId: current.userMessageId } : {}),
+      ...(current.clientMessageId ? { clientMessageId: current.clientMessageId } : {}),
       promptText: promptTrimmed,
       promptTitle: extractCleanPromptTitle(promptTrimmed) || current.attachmentSummary || "",
       promptPreview: truncateText(promptTrimmed, 120) || current.attachmentSummary || "",
@@ -1304,6 +1379,7 @@ export function parseTimelineTurns(
         seqStart: entry.seqStart,
         turnId: entry.turnId,
         userMessageId: item.messageId ?? item.clientMessageId,
+        ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         promptText: item.text ?? "",
         ...(item.attachmentSummary ? { attachmentSummary: item.attachmentSummary } : {}),
         assistantParts: [],

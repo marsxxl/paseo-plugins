@@ -72,34 +72,14 @@ const NOOP_UNSUBSCRIBE = () => {};
 
 interface LiveAgentWaitingSelection {
   isActive: boolean;
-  explicitWaitingCount: number | null;
   needsInput: boolean;
-  heartbeatCount: number;
 }
 
 function selectLiveAgentWaiting(a: PluginAgentSnapshot): LiveAgentWaitingSelection {
-  const isActive = a.status === "running" || a.status === "initializing";
-  const needsInput = a.attentionReason === "permission";
-  const bg = a.backgroundWork as { runningCount?: unknown; heartbeatCount?: unknown } | undefined;
-  const heartbeatCount =
-    typeof bg?.heartbeatCount === "number" &&
-    Number.isFinite(bg.heartbeatCount) &&
-    bg.heartbeatCount > 0
-      ? Math.floor(bg.heartbeatCount)
-      : 0;
-  const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
-  if (typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn >= 0) {
-    return { isActive, explicitWaitingCount: Math.floor(rawWaitingOn), needsInput, heartbeatCount };
-  }
-  if (
-    typeof bg?.runningCount === "number" &&
-    Number.isFinite(bg.runningCount) &&
-    bg.runningCount >= 0
-  ) {
-    return { isActive, explicitWaitingCount: Math.floor(bg.runningCount), needsInput, heartbeatCount };
-  }
-  // Never fall back to raw backgroundWork.count on PluginAgentSnapshot (it includes heartbeats).
-  return { isActive, explicitWaitingCount: null, needsInput, heartbeatCount };
+  return {
+    isActive: a.status === "running" || a.status === "initializing",
+    needsInput: a.attentionReason === "permission",
+  };
 }
 
 function sameLiveAgentWaiting(
@@ -108,12 +88,7 @@ function sameLiveAgentWaiting(
 ): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return (
-    a.isActive === b.isActive &&
-    a.explicitWaitingCount === b.explicitWaitingCount &&
-    a.needsInput === b.needsInput &&
-    a.heartbeatCount === b.heartbeatCount
-  );
+  return a.isActive === b.isActive && a.needsInput === b.needsInput;
 }
 
 function selectWorkspaceIndicator(w: PluginWorkspaceSnapshot) {
@@ -433,10 +408,7 @@ export function createProgressPopover({
     const workspaceIndicator = useWorkspace(workspaceId, selectWorkspaceIndicator);
 
     const isRunning = snapshot ? snapshot.isRunning : (liveAgent?.isActive ?? false);
-    const directWaitingCount =
-      liveAgent?.explicitWaitingCount !== null && liveAgent?.explicitWaitingCount !== undefined
-        ? liveAgent.explicitWaitingCount
-        : (snapshot?.waitingCount ?? 0);
+    const directWaitingCount = snapshot?.waitingCount ?? 0;
     const fallbackWorkspaceWaiting =
       !isRunning &&
       !snapshot &&
@@ -452,7 +424,7 @@ export function createProgressPopover({
       (workspaceIndicator === "needs_input" &&
         liveAgent !== null &&
         store.getWorkspaceAgentCount(workspaceId) <= 1);
-    const heartbeatCount = Math.max(snapshot?.heartbeatCount ?? 0, liveAgent?.heartbeatCount ?? 0);
+    const heartbeatCount = snapshot?.heartbeatCount ?? 0;
     const hasExplicitSteps = (snapshot?.steps.length ?? 0) > 0;
     const isTurnFailed =
       snapshot?.agentStatus === "error" || snapshot?.lastTurnOutcome === "failed";

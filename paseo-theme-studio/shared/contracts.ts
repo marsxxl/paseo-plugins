@@ -966,6 +966,7 @@ export function buildStudioPolishCssSlices(
   opacity: 1 !important;
 }
 [data-testid^="sidebar-project-row-"] [dir],
+[data-testid="sidebar-no-project-group-header"] [dir],
 [data-testid="sidebar-pinned-section-header"] [dir],
 [data-testid="workspace-archived-name"],
 [data-cindy-sidebar="1"] [data-cindy-ink="folder"],
@@ -993,6 +994,7 @@ export function buildStudioPolishCssSlices(
   font-weight: 500 !important;
 }
 [data-testid="assistant-message"] [dir],
+[data-testid="provider-subagent-panel"] [dir],
 [data-testid="tool-call-group"] [dir],
 [data-testid="tool-call-badge"] [dir],
 [data-testid="turn-summary"] [dir],
@@ -1017,9 +1019,9 @@ export function buildStudioPolishCssSlices(
     : "";
 
   const MD =
-    ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="workspace-file-pane"]) .enrm-text';
+    ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="workspace-file-pane"], [data-testid="provider-subagent-panel"]) .enrm-text';
   const TABLE_MD =
-    ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="permission-plan-card"], [data-testid="workspace-file-pane"]) .enrm-text';
+    ':is([data-testid="assistant-message"], [data-testid="timeline-plan-card"], [data-testid="permission-plan-card"], [data-testid="workspace-file-pane"], [data-testid="provider-subagent-panel"]) .enrm-text';
   const balancedColRules = Array.from({ length: MAX_BALANCED_TABLE_COLS }, (_, idx) => {
     const col = idx + 1;
     return `${TABLE_MD} table[${TS_TABLE_LAYOUT_ATTR}] > thead > tr:first-child > :is(th, td):nth-child(${col}),
@@ -1071,7 +1073,6 @@ ${balancedColRules}`;
 
   let markdown = "";
   if (polish.markdownVariant !== "paseo") {
-    markdown = tableWrapGuard;
     const isCalm = polish.markdownVariant === "calm";
     const isCompact = polish.markdownVariant === "compact";
     const isTerminal = polish.markdownVariant === "terminal";

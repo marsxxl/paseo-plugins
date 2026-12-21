@@ -100,6 +100,21 @@ export const PNG_SHARE_META_KEYWORD = "paseo-share-meta";
 export const ShareMessageRoleSchema = z.enum(["user", "assistant", "reasoning", "tool"]);
 export type ShareMessageRole = z.infer<typeof ShareMessageRoleSchema>;
 
+export const TodoItemStatusSchema = z.enum([
+  "pending",
+  "in_progress",
+  "completed",
+  "skipped",
+  "failed",
+]);
+export type TodoItemStatus = z.infer<typeof TodoItemStatusSchema>;
+
+export const ShareTodoItemSchema = z.object({
+  text: z.string(),
+  status: TodoItemStatusSchema,
+});
+export type ShareTodoItem = z.infer<typeof ShareTodoItemSchema>;
+
 export const ShareMessageSchema = z.object({
   id: z.string(),
   role: ShareMessageRoleSchema,
@@ -111,8 +126,14 @@ export const ShareMessageSchema = z.object({
   turnKey: z.string().optional(),
   /** Daemon-assigned turnId when available. */
   turnId: z.string().optional(),
+  /** Server-assigned messageId when available. */
+  messageId: z.string().optional(),
+  /** Client-assigned optimistic messageId for live-sent user rows. */
+  clientMessageId: z.string().optional(),
   toolCount: z.number().int().min(0).optional(),
   toolCountsByName: z.record(z.string(), z.number().int().min(0)).optional(),
+  /** Latest deduplicated task/todo checklist snapshot for this turn. */
+  todoItems: z.array(ShareTodoItemSchema).optional(),
 });
 export type ShareMessage = z.infer<typeof ShareMessageSchema>;
 
@@ -120,6 +141,7 @@ export const RenderMessageInputSchema = z.object({
   role: ShareMessageRoleSchema,
   text: z.string(),
   timestamp: z.string().optional(),
+  todoItems: z.array(ShareTodoItemSchema).optional(),
 });
 export type RenderMessageInput = z.infer<typeof RenderMessageInputSchema>;
 

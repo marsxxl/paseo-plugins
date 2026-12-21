@@ -22,10 +22,12 @@ import {
   type WeekdayBucket,
 } from "../shared/contracts.js";
 import {
+  cleanUserPromptLabel,
   computeCacheHitPct,
   estimateTokensFromText,
   forEachJsonlLine,
   iterateJsonlLines,
+  parseAntigravitySubagentMessage,
   parseIsoMs,
   safeStat,
   sanitizeTokPerSec,
@@ -68,6 +70,7 @@ interface IndexedSession {
   primaryModelId: string | null;
   primaryModelLabel: string;
   updatedAtMs: number;
+  isSubagent?: boolean;
   slices: SessionSlice[];
 }
 
@@ -82,7 +85,7 @@ interface DiskIndexPayload {
   entries: Record<string, DiskCacheEntry>;
 }
 
-const INDEX_VERSION = 3;
+const INDEX_VERSION = 4;
 const MAX_STEP_GAP_MS = 180_000;
 const FULL_SCAN_TTL_MS = 60_000;
 const ALL_SESSIONS_IDLE_TTL_MS = 5 * 60_000;
@@ -639,7 +642,9 @@ function shortDateLabel(dateKey: string): string {
 }
 
 function cleanSnippet(raw: string, fallback: string): string {
-  const cleaned = raw
+  if (!raw) return fallback;
+  const extracted = cleanUserPromptLabel(raw, "", 160);
+  const cleaned = extracted
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -742,6 +747,9 @@ async function indexAntigravityFile(
   const sliceMap = new Map<string, SessionSlice>();
   let totalRequests = 0;
   let totalTurns = 0;
+  let sawUserInput = false;
+  let subagentSender: string | null = null;
+  let subagentTitle = "";
 
   interface PendingIdxSpeed {
     ts: number;
@@ -817,6 +825,7 @@ async function indexAntigravityFile(
     }
 
     if (type === "USER_INPUT") {
+      sawUserInput = true;
       totalTurns += 1;
       const sl = getOrCreateSlice(sliceMap, dateKey, modelId ?? "antigravity");
       sl.turns += 1;
@@ -824,6 +833,22 @@ async function indexAntigravityFile(
       if (!title) {
         const txt = extractTextSnippet(obj.content);
         if (txt.trim()) title = cleanSnippet(txt, "");
+      }
+      return;
+    }
+
+    if (type === "SYSTEM_MESSAGE") {
+      const sysTxt = extractTextSnippet(obj.content);
+      const subMsg = parseAntigravitySubagentMessage(obj, sysTxt);
+      if (subMsg && !subagentSender) {
+        subagentSender = subMsg.sender;
+        if (!subagentTitle && subMsg.content) {
+          subagentTitle = cleanSnippet(subMsg.content, "");
+        }
+      }
+      if (stepDuration > 0) {
+        const sl = getOrCreateSlice(sliceMap, dateKey, modelId ?? "antigravity");
+        sl.activeDurationMs += stepDuration;
       }
       return;
     }
@@ -901,14 +926,21 @@ async function indexAntigravityFile(
     return null;
   }
 
+  const isSubagent = !sawUserInput && subagentSender !== null;
+  const resolvedTitle =
+    title ||
+    (subagentTitle ? `[Subagent] ${subagentTitle}` : "") ||
+    (isSubagent ? `Antigravity Subagent ${convId.slice(0, 8)}` : `Antigravity ${convId.slice(0, 8)}`);
+
   const session: IndexedSession = {
     id: `antigravity:${convId}`,
     provider: "antigravity",
-    title: title || `Antigravity ${convId.slice(0, 8)}`,
+    title: resolvedTitle,
     cwd: null,
     primaryModelId: modelId,
     primaryModelLabel: formatModelLabel("antigravity", modelId, null),
     updatedAtMs: maxTs,
+    ...(isSubagent ? { isSubagent: true } : {}),
     slices,
   };
 
@@ -1854,7 +1886,7 @@ export async function buildGlobalInsights(options?: {
         pm.decodeMs += sl.decodeMs;
       }
     }
-    if (sessionTouched) pAgg.sessions.add(s.id);
+    if (sessionTouched && !s.isSubagent) pAgg.sessions.add(s.id);
   }
 
   const providerTotals: ProviderTotals[] = providerOrder.map((p) => {
@@ -1976,7 +2008,9 @@ export async function buildGlobalInsights(options?: {
   const rangedSessions: Array<{
     row: SessionSummaryRow;
     updatedAtMs: number;
+    isSubagent: boolean;
   }> = [];
+  let topLevelSessionCount = 0;
 
   for (const s of scopedSessions) {
     let sTurns = 0;
@@ -2022,7 +2056,7 @@ export async function buildGlobalInsights(options?: {
         };
         dailyAggAll.set(sl.date, dayBucket);
       }
-      dayBucket.sessions.add(s.id);
+      if (!s.isSubagent) dayBucket.sessions.add(s.id);
       dayBucket.turns += sl.turns;
       dayBucket.requests += sl.requests;
       dayBucket.totalTokens += tok;
@@ -2089,7 +2123,7 @@ export async function buildGlobalInsights(options?: {
       const wd = weekdayAgg[dayIndexMon0(sl.date)]!;
       wd.totalTokens += tok;
       wd.estimatedCostUsd += sl.cost;
-      wd.sessions.add(s.id);
+      if (!s.isSubagent) wd.sessions.add(s.id);
 
       if (sl.requests > 0 || tok > 0) {
         const mKey = `${s.provider}::${sl.modelId}`;
@@ -2116,7 +2150,7 @@ export async function buildGlobalInsights(options?: {
           };
           modelAgg.set(mKey, mAgg);
         }
-        mAgg.sessions.add(s.id);
+        if (!s.isSubagent) mAgg.sessions.add(s.id);
         mAgg.requests += sl.requests;
         mAgg.totalTokens += tok;
         mAgg.cacheReadTokens += sl.cacheRead;
@@ -2137,11 +2171,15 @@ export async function buildGlobalInsights(options?: {
     const sTotalTok = sCacheRead + sUncached + sCacheWrite + sOutput;
     if (sDates.size === 0) continue;
 
-    if (sCost > 0) pricedSessions += 1;
-    if (s.updatedAtMs >= recentThreshold) recentActiveSessions += 1;
+    if (!s.isSubagent) {
+      topLevelSessionCount += 1;
+      if (sCost > 0) pricedSessions += 1;
+      if (s.updatedAtMs >= recentThreshold) recentActiveSessions += 1;
+    }
 
     rangedSessions.push({
       updatedAtMs: s.updatedAtMs,
+      isSubagent: s.isSubagent === true,
       row: {
         id: s.id,
         provider: s.provider,
@@ -2263,7 +2301,7 @@ export async function buildGlobalInsights(options?: {
     const hit = agg
       ? computeCacheHitPct(agg.cacheReadTokens, agg.uncachedInputTokens, agg.cacheWriteTokens)
       : null;
-    if (sessions > 0) activeDays += 1;
+    if (sessions > 0 || tokens > 0) activeDays += 1;
     if (sessions > peakDailySessions) peakDailySessions = sessions;
     if (tokens > peakDailyTokens) peakDailyTokens = tokens;
     if (cost > peakDailyCost) peakDailyCost = cost;
@@ -2288,18 +2326,20 @@ export async function buildGlobalInsights(options?: {
   }));
 
   // Compute current active streak & all-time longest streak
+  const hasDayActivity = (agg: DayAgg | undefined): boolean =>
+    Boolean(agg && (agg.sessions.size > 0 || agg.totalTokens > 0));
   let streakDays = 0;
   const cursor = new Date(today);
-  if ((dailyAggAll.get(dateKeyFromParts(cursor))?.sessions.size ?? 0) === 0) {
+  if (!hasDayActivity(dailyAggAll.get(dateKeyFromParts(cursor)))) {
     cursor.setDate(cursor.getDate() - 1);
   }
-  while ((dailyAggAll.get(dateKeyFromParts(cursor))?.sessions.size ?? 0) > 0 && streakDays < 365) {
+  while (hasDayActivity(dailyAggAll.get(dateKeyFromParts(cursor))) && streakDays < 365) {
     streakDays += 1;
     cursor.setDate(cursor.getDate() - 1);
   }
 
   const sortedActiveDates = [...dailyAggAll.entries()]
-    .filter(([, agg]) => agg.sessions.size > 0)
+    .filter(([, agg]) => hasDayActivity(agg))
     .map(([dk]) => dk)
     .sort();
   let longestStreakDays = streakDays;
@@ -2411,7 +2451,7 @@ export async function buildGlobalInsights(options?: {
     rangeStartDate: bounds.startKey,
     rangeEndDate: bounds.endKey,
     summary: {
-      totalSessions: rangedSessions.length,
+      totalSessions: topLevelSessionCount,
       recentActiveSessions,
       totalTurns,
       totalTokens,
@@ -2576,7 +2616,7 @@ export async function buildUsageReceipt(options?: {
       }
       dayRec.tokens += tok;
       dayRec.cost += sl.cost;
-      dayRec.sessions.add(s.id);
+      if (!s.isSubagent) dayRec.sessions.add(s.id);
 
       if (!inRange(sl.date)) continue;
 
@@ -2584,7 +2624,7 @@ export async function buildUsageReceipt(options?: {
         earliestActiveDate = sl.date;
       }
       activeDatesInPeriod.add(sl.date);
-      activeSessionsInPeriod.add(s.id);
+      if (!s.isSubagent) activeSessionsInPeriod.add(s.id);
 
       totalCostUsd += sl.cost;
       cacheSavingsUsd += sl.savings;
@@ -2627,12 +2667,15 @@ export async function buildUsageReceipt(options?: {
   }
 
   // Current streak (all-time, ending today or yesterday)
+  const hasReceiptDayActivity = (
+    agg: { tokens: number; cost: number; sessions: Set<string> } | undefined,
+  ): boolean => Boolean(agg && (agg.sessions.size > 0 || agg.tokens > 0));
   let streakDays = 0;
   const cursor = new Date(today);
-  if ((allDaily.get(dateKeyFromParts(cursor))?.sessions.size ?? 0) === 0) {
+  if (!hasReceiptDayActivity(allDaily.get(dateKeyFromParts(cursor)))) {
     cursor.setDate(cursor.getDate() - 1);
   }
-  while ((allDaily.get(dateKeyFromParts(cursor))?.sessions.size ?? 0) > 0 && streakDays < 365) {
+  while (hasReceiptDayActivity(allDaily.get(dateKeyFromParts(cursor))) && streakDays < 365) {
     streakDays += 1;
     cursor.setDate(cursor.getDate() - 1);
   }

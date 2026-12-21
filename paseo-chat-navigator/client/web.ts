@@ -209,6 +209,10 @@ const BLOCKING_OVERLAY_SELECTOR = [
   '[data-testid="agent-task-list-header-panel"]',
   '[data-testid="workspace-hover-card"]',
   '[data-testid="chat-outline-preview"]',
+  '[data-testid="chat-outline-list"]',
+  '[data-testid="composer-fullscreen"]',
+  '[data-testid="tool-call-group-sheet"]',
+  '[data-testid="workspace-label-manager"]',
   '[data-popover="true"]',
   "#pfd-context-menu",
   "#pfd-file-hover-card",
@@ -256,6 +260,8 @@ export interface StickyBarThemeColors {
 export interface OutlineTurnMatchHint {
   readonly turnIndex: number;
   readonly matchKey: string;
+  readonly userMessageId?: string;
+  readonly clientMessageId?: string;
   readonly promptPreview?: string;
   readonly timestamp?: string;
 }
@@ -399,6 +405,31 @@ function normalizeMatchKey(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+const TOP_PANE_INPUT_EXCLUDED_ANCESTOR_SELECTOR = [
+  `#${STICKY_BAR_ID}`,
+  '[data-testid="message-input-root"]',
+  '[data-testid="question-form-card"]',
+  '[data-testid="workspace-explorer-sidebar"]',
+  '[data-testid^="sidebar-"]',
+  '[data-testid="user-message"]',
+  '[data-testid="assistant-message"]',
+  '[data-testid="tool-call-group"]',
+].join(", ");
+
+const TOP_PANE_FIND_BAR_SELECTOR = [
+  '[data-chat-find-widget="true"]',
+  '[role="search"]',
+  '[data-testid*="find-bar"]',
+  '[data-testid*="find-in-pane"]',
+  '[data-testid*="pane-find"]',
+  '[data-testid*="pane-search"]',
+  '[data-testid*="chat-find"]',
+  '[data-testid*="find-input"]',
+  '[data-testid="app-toast-message"]',
+].join(", ");
+
+const OVERLAY_CACHE_TTL_MS = 250;
+
 function hasBlockingOverlayOpen(doc: WebDocument, win: WebWindow): boolean {
   const overlays = Array.from(doc.querySelectorAll(BLOCKING_OVERLAY_SELECTOR));
   for (const el of overlays) {
@@ -407,6 +438,67 @@ function hasBlockingOverlayOpen(doc: WebDocument, win: WebWindow): boolean {
       return true;
     }
   }
+  return false;
+}
+
+function isElementOrAncestorHidden(el: WebElement, win: WebWindow): boolean {
+  if (el.isConnected === false) return true;
+  const deck = el.closest(DECK_SELECTOR);
+  if (deck && isDeckHiddenFast(deck)) return true;
+  let cur: WebElement | null = el;
+  for (let depth = 0; cur && depth < 8; depth += 1, cur = cur.parentElement) {
+    if (cur.tagName === "BODY" || cur.tagName === "HTML") break;
+    if (cur.getAttribute("hidden") !== null || cur.getAttribute("aria-hidden") === "true") {
+      return true;
+    }
+    const raw = cur.getAttribute("style");
+    if (
+      raw &&
+      (/(?:^|;)\s*display\s*:\s*none\b/i.test(raw) ||
+        /(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(raw) ||
+        /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/i.test(raw))
+    ) {
+      return true;
+    }
+    const cs = win.getComputedStyle?.(cur);
+    if (cs) {
+      if (cs.display === "none" || cs.visibility === "hidden") return true;
+      const op = Number.parseFloat(cs.opacity ?? "1");
+      if (!Number.isNaN(op) && op <= 0.02) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects Paseo's native in-pane Cmd+F find bar (`[data-chat-find-widget="true"]`)
+ * or any explicit top-edge find/toast overlay overlapping the active chat pane's top strip,
+ * without scanning all `<input>` elements on every scroll frame.
+ */
+function hasTopPaneOverlayOpen(
+  containerRect: WebRect,
+  doc: WebDocument,
+  win: WebWindow,
+): boolean {
+  const explicitOverlays = Array.from(doc.querySelectorAll(TOP_PANE_FIND_BAR_SELECTOR));
+  if (explicitOverlays.length === 0) return false;
+
+  const overlapsTopStrip = (rect: WebRect): boolean =>
+    rect.bottom > containerRect.top + 4 &&
+    rect.top < containerRect.top + 64 &&
+    rect.right > containerRect.left + 8 &&
+    rect.left < containerRect.right - 8;
+
+  for (let i = 0; i < explicitOverlays.length; i += 1) {
+    const el = explicitOverlays[i];
+    if (el.id === STICKY_BAR_ID) continue;
+    if (el.closest(TOP_PANE_INPUT_EXCLUDED_ANCESTOR_SELECTOR)) continue;
+    const rect = getVisibleRect(el, win, 16);
+    if (rect && overlapsTopStrip(rect) && !isElementOrAncestorHidden(el, win)) {
+      return true;
+    }
+  }
+
   return false;
 }
 
@@ -475,6 +567,9 @@ const IGNORED_PLUGIN_NODE_IDS = new Set([
   "pfd-copy-toast",
   "pfd-drop-badge",
   "ptb-quick-toast",
+  "pwp-spinner-styles",
+  "pwp-motion-styles",
+  "pwp-hide-native-task-styles",
 ]);
 
 const IGNORED_PLUGIN_ATTRS = new Set([
@@ -510,6 +605,7 @@ function hasIgnoredPluginAttr(node: WebNode): boolean {
 const IGNORED_MUTATION_REGION_SELECTOR = [
   `#${STICKY_BAR_ID}`,
   '[data-testid="composer-track-scroll"]',
+  '[data-testid="plugin-chat-footer-items"]',
   '[data-testid="turn-working-indicator"]',
   '[data-testid="message-input-root"]',
   '[data-testid="status-waiting-ring"]',
@@ -625,6 +721,9 @@ function ensureStylesInjected(doc: WebDocument): void {
   if (!host) return;
   const styleEl = doc.createElement("style");
   styleEl.id = STYLE_TAG_ID;
+  styleEl.setAttribute("data-pcn-ignore", "1");
+  styleEl.setAttribute("data-pfd-ignore", "1");
+  styleEl.setAttribute("data-ts-ignore", "1");
   styleEl.textContent = `
 @keyframes pcnHighlightPulse {
   0% { box-shadow: 0 0 0 2px var(--pcn-accent, #6366f1), 0 0 0 6px rgba(99, 102, 241, 0.24); border-radius: 12px; }
@@ -1188,12 +1287,54 @@ function parseIsoClockMinutes(iso?: string): number | null {
   return d.getHours() * 60 + d.getMinutes();
 }
 
+function escapeCssAttrValue(value: string): string {
+  const cssApi = (globalThis as { CSS?: { escape?: (s: string) => string } }).CSS;
+  if (typeof cssApi?.escape === "function") {
+    return cssApi.escape(value);
+  }
+  return value.replace(/["\\\r\n\f]/g, (ch) => `\\${ch.charCodeAt(0).toString(16)} `);
+}
+
+function getElementMessageId(el: WebElement): string | null {
+  const direct = el.getAttribute("data-message-id");
+  if (direct) return direct;
+  return el.closest("[data-message-id]")?.getAttribute("data-message-id") ?? null;
+}
+
+const outlineMessageIdMapCache = new WeakMap<OutlineSnapshotHint, Map<string, number>>();
+
+function getOutlineMessageIdMap(outline: OutlineSnapshotHint): Map<string, number> {
+  let map = outlineMessageIdMapCache.get(outline);
+  if (map) return map;
+  map = new Map<string, number>();
+  for (let i = 0; i < outline.turns.length; i += 1) {
+    const hint = outline.turns[i];
+    if (hint.clientMessageId && !map.has(hint.clientMessageId)) {
+      map.set(hint.clientMessageId, hint.turnIndex);
+    }
+    if (hint.userMessageId && !map.has(hint.userMessageId)) {
+      map.set(hint.userMessageId, hint.turnIndex);
+    }
+  }
+  outlineMessageIdMapCache.set(outline, map);
+  return map;
+}
+
 function matchMountedMessageToOutlineTurn(
   rawDomText: string,
   mountedIdx: number,
   mountedCount: number,
   outline: OutlineSnapshotHint,
+  domMessageId?: string | null,
 ): number | null {
+  // 0. Exact O(1) match via Paseo v0.22.1+ `[data-message-id]` row attribute.
+  if (domMessageId) {
+    const exactTurn = getOutlineMessageIdMap(outline).get(domMessageId);
+    if (exactTurn !== undefined) {
+      return exactTurn;
+    }
+  }
+
   const elText = normalizeMatchKey(cleanUserPromptText(rawDomText));
   const expectedTurn = outline.totalTurns - (mountedCount - 1 - mountedIdx);
   if (elText) {
@@ -1252,16 +1393,41 @@ function isVirtualizedChatScroll(el: WebElement): boolean {
   return id.includes("virtualized");
 }
 
+function queryTurnByMessageId(chatScroll: WebElement, messageId: string): WebElement | null {
+  try {
+    const row = chatScroll.querySelector(`[data-message-id="${escapeCssAttrValue(messageId)}"]`);
+    if (!row) return null;
+    if (row.getAttribute("data-testid") === "user-message") {
+      return row;
+    }
+    return row.querySelector(USER_MSG_SELECTOR) ?? row;
+  } catch {
+    return null;
+  }
+}
+
 function findMountedTurnElement(
   chatScroll: WebElement,
   options: {
     turnIndex: number;
     totalTurns: number;
     hasOlder?: boolean;
+    userMessageId?: string;
+    clientMessageId?: string;
     promptText?: string;
     turnTimestamp?: string;
   },
 ): WebElement | null {
+  // 0. Exact O(1) DOM lookup via Paseo v0.22.1+ `[data-message-id]`.
+  if (options.clientMessageId) {
+    const exact = queryTurnByMessageId(chatScroll, options.clientMessageId);
+    if (exact) return exact;
+  }
+  if (options.userMessageId && options.userMessageId !== options.clientMessageId) {
+    const exact = queryTurnByMessageId(chatScroll, options.userMessageId);
+    if (exact) return exact;
+  }
+
   const userMessages = Array.from(chatScroll.querySelectorAll(USER_MSG_SELECTOR));
   if (userMessages.length === 0) return null;
 
@@ -1476,6 +1642,7 @@ function resolveSeekDirectionFromMounted(
       i,
       userMessages.length,
       outline,
+      getElementMessageId(userMessages[i]),
     );
     if (turn !== null) {
       matchedAny = true;
@@ -1493,6 +1660,8 @@ export function scrollToTurnInChat(options: {
   turnIndex: number;
   totalTurns: number;
   hasOlder?: boolean;
+  userMessageId?: string;
+  clientMessageId?: string;
   promptText?: string;
   turnTimestamp?: string;
   accentColor?: string;
@@ -1870,6 +2039,11 @@ export function installChatNavigatorWebBridge(
 
   // Strict dirty-check cache so unchanged state never mutates the DOM
   let lastVisible = false;
+  let hiddenByOverlay = false;
+  let overlayCheckDirty = true;
+  let lastOverlayCheckAt = 0;
+  let lastOverlayContainerKey = "";
+  let cachedOverlayBlocked = false;
   let lastRectKey = "";
   let lastBadge = "";
   let lastPrompt = "";
@@ -2131,6 +2305,24 @@ export function installChatNavigatorWebBridge(
       lastVirtualizedStickyTurn = null;
     }
 
+    const isBlockedByOverlay = (): boolean => {
+      const now = Date.now();
+      const containerKey = `${Math.round(containerRect.left)}|${Math.round(containerRect.top)}|${Math.round(containerRect.right)}`;
+      if (
+        !overlayCheckDirty &&
+        containerKey === lastOverlayContainerKey &&
+        now - lastOverlayCheckAt < OVERLAY_CACHE_TTL_MS
+      ) {
+        return cachedOverlayBlocked;
+      }
+      overlayCheckDirty = false;
+      lastOverlayCheckAt = now;
+      lastOverlayContainerKey = containerKey;
+      cachedOverlayBlocked =
+        hasBlockingOverlayOpen(doc, win) || hasTopPaneOverlayOpen(containerRect, doc, win);
+      return cachedOverlayBlocked;
+    };
+
     const renderStickyBar = (params: {
       domIdx: number;
       turnNumber: number | null;
@@ -2140,10 +2332,12 @@ export function installChatNavigatorWebBridge(
       prevDisabled: boolean;
       nextDisabled: boolean;
     }) => {
-      if (hasBlockingOverlayOpen(doc, win)) {
+      if (isBlockedByOverlay()) {
+        hiddenByOverlay = true;
         hideBar();
         return;
       }
+      hiddenByOverlay = false;
       if (dismissedTurnKey && dismissedTurnKey === params.turnKey) {
         hideBar();
         return;
@@ -2311,6 +2505,7 @@ export function installChatNavigatorWebBridge(
           0,
           userMessages.length,
           outline,
+          getElementMessageId(userMessages[0]),
         );
         if (firstMountedTurn !== null && firstMountedTurn > 1 && firstRect.top >= containerRect.top + 72) {
           if (renderVirtualizedFallbackTurn(firstMountedTurn - 1)) {
@@ -2325,6 +2520,7 @@ export function installChatNavigatorWebBridge(
               activeVisibleIdx,
               userMessages.length,
               outline,
+              getElementMessageId(userMessages[activeVisibleIdx]),
             )
           : activeVisibleIdx + 1;
       if (activeTurnNumber !== lastReportedTurn) {
@@ -2342,6 +2538,7 @@ export function installChatNavigatorWebBridge(
             activeVisibleIdx,
             userMessages.length,
             outline,
+            getElementMessageId(userMessages[activeVisibleIdx]),
           )
         : activeVisibleIdx + 1;
     if (activeTurnNumber !== lastReportedTurn) {
@@ -2381,6 +2578,7 @@ export function installChatNavigatorWebBridge(
             lastPassedIdx,
             userMessages.length,
             outline,
+            getElementMessageId(passedUserEl),
           )
         : null;
     const effectiveTurnNumber =
@@ -2488,6 +2686,8 @@ export function installChatNavigatorWebBridge(
         turnIndex: targetTurn,
         totalTurns: outline.totalTurns,
         hasOlder: outline.hasOlder,
+        userMessageId: hint?.userMessageId,
+        clientMessageId: hint?.clientMessageId,
         promptText: hint?.promptPreview ?? hint?.matchKey,
         turnTimestamp: hint?.timestamp,
         outlineSnapshot: outline,
@@ -2570,20 +2770,14 @@ export function installChatNavigatorWebBridge(
     }
     scheduleEvaluate();
   };
-  const onResize = () => scheduleEvaluate();
+  const onResize = () => {
+    overlayCheckDirty = true;
+    scheduleEvaluate();
+  };
   const onFocusIn = (ev?: WebEvent) => {
     if (!isBridgeActive()) return;
+    overlayCheckDirty = true;
     const rawTarget = (ev as unknown as { target?: WebNode | null } | undefined)?.target;
-    const focusedChat = resolveChatScrollFromNode(rawTarget);
-    if (focusedChat) {
-      if (focusedChat !== preferredChatScroll) {
-        preferredChatScroll = focusedChat;
-        lastInteractedChatScroll = focusedChat;
-        scheduleEvaluate();
-      }
-      return;
-    }
-    if (!isBridgeActive()) return;
     const targetEl =
       rawTarget && rawTarget.nodeType === 1
         ? (rawTarget as unknown as WebElement)
@@ -2591,7 +2785,23 @@ export function installChatNavigatorWebBridge(
     if (targetEl && (targetEl === bar || bar.contains?.(targetEl))) {
       return;
     }
-    if (lastVisible || config.outlinePanelOpen || targetEl?.closest?.(POINTER_EVAL_TRIGGER_SELECTOR)) {
+    const isInputFocus = targetEl?.tagName?.toUpperCase() === "INPUT";
+    const focusedChat = resolveChatScrollFromNode(rawTarget);
+    if (focusedChat) {
+      if (focusedChat !== preferredChatScroll || isInputFocus) {
+        preferredChatScroll = focusedChat;
+        lastInteractedChatScroll = focusedChat;
+        scheduleEvaluate();
+      }
+      return;
+    }
+    if (
+      lastVisible ||
+      hiddenByOverlay ||
+      isInputFocus ||
+      config.outlinePanelOpen ||
+      targetEl?.closest?.(POINTER_EVAL_TRIGGER_SELECTOR)
+    ) {
       scheduleEvaluate();
     }
   };
@@ -2600,10 +2810,12 @@ export function installChatNavigatorWebBridge(
     if (!ev) return;
     // Only re-evaluate on navigation/shortcut keys (Cmd/Ctrl/Alt combos, Escape, Tab) — zero typing overhead.
     if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.key === "Escape" || ev.key === "Tab") {
+      overlayCheckDirty = true;
       scheduleEvaluate();
     }
   };
   const onPointerDown = (ev?: WebEvent) => {
+    overlayCheckDirty = true;
     const rawTarget = (ev as unknown as { target?: WebNode | null } | undefined)?.target;
     const clickedChat = resolveChatScrollFromNode(rawTarget);
     if (clickedChat && clickedChat !== preferredChatScroll) {
@@ -2620,7 +2832,7 @@ export function installChatNavigatorWebBridge(
     if (targetEl && (targetEl === bar || bar.contains?.(targetEl))) {
       return;
     }
-    if (!lastVisible && !targetEl?.closest?.(POINTER_EVAL_TRIGGER_SELECTOR)) {
+    if (!lastVisible && !hiddenByOverlay && !targetEl?.closest?.(POINTER_EVAL_TRIGGER_SELECTOR)) {
       return;
     }
     if (pointerDownTimer !== null) {
@@ -2645,6 +2857,7 @@ export function installChatNavigatorWebBridge(
       observer = new MutationObserver((records) => {
         if (disposed || !isBridgeActive()) return;
         if (!hasRelevantMutation(records, bar, doc.body)) return;
+        overlayCheckDirty = true;
         deckObserverDirty = true;
         scheduleMutationEvaluate();
       });
@@ -2748,6 +2961,7 @@ export function installChatNavigatorWebBridge(
   return {
     updateConfig(nextConfig: WebBridgeConfig) {
       if (disposed) return;
+      overlayCheckDirty = true;
       config = nextConfig;
       latestBridgeOutlineSnapshot = nextConfig.outlineSnapshot ?? null;
       if (initialized) {
@@ -2855,6 +3069,9 @@ export function ensureNavigatorMotionStyles(): void {
   if (!host) return;
   const styleEl = doc.createElement("style");
   styleEl.id = PCN_MOTION_STYLE_ID;
+  styleEl.setAttribute("data-pcn-ignore", "1");
+  styleEl.setAttribute("data-pfd-ignore", "1");
+  styleEl.setAttribute("data-ts-ignore", "1");
   styleEl.textContent = PCN_MOTION_CSS;
   host.appendChild(styleEl);
 }

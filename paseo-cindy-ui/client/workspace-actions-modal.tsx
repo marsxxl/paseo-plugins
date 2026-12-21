@@ -18,6 +18,17 @@ const WEB_IGNORE_ATTR = (
   Platform.OS === "web" ? { dataSet: { tsIgnore: "1", pfdIgnore: "1" } } : {}
 ) as Pick<ViewProps, never>;
 
+export interface CindyArchiveWarning {
+  readonly message: string;
+  readonly code?: string;
+  readonly pluginName?: string;
+}
+
+export interface CindyArchiveResult {
+  readonly ok: boolean;
+  readonly warnings?: readonly CindyArchiveWarning[];
+}
+
 export interface CindyWorkspaceActionTarget {
   readonly ref: WorkspaceRef | null;
   readonly workspaceId: string;
@@ -30,6 +41,7 @@ export interface CindyWorkspaceActionTarget {
   readonly projectDisplayName: string;
   readonly directory: string | null;
   readonly kind: string;
+  readonly isManagedDirectory?: boolean;
   readonly indicator: string;
   readonly pinned: boolean;
   readonly isArchived: boolean;
@@ -45,7 +57,10 @@ export interface CindyWorkspaceMenuCallbacks {
   readonly onRename: (target: CindyWorkspaceActionTarget, nextTitle: string | null) => Promise<boolean>;
   readonly onCopyTitle: (target: CindyWorkspaceActionTarget) => void;
   readonly onCopyPath: (target: CindyWorkspaceActionTarget) => void;
-  readonly onArchive: (target: CindyWorkspaceActionTarget) => Promise<boolean>;
+  readonly onArchive: (
+    target: CindyWorkspaceActionTarget,
+    options?: { readonly force?: boolean; readonly confirmedRunning?: boolean },
+  ) => Promise<CindyArchiveResult>;
   readonly onRestore?: (target: CindyWorkspaceActionTarget) => Promise<boolean>;
   readonly onDelete: (target: CindyWorkspaceActionTarget) => Promise<boolean>;
 }
@@ -59,6 +74,7 @@ export type CindyWorkspaceMenuMode =
 interface CindyWorkspaceActionsModalProps {
   readonly target: CindyWorkspaceActionTarget | null;
   readonly initialMode: CindyWorkspaceMenuMode;
+  readonly initialArchiveWarnings?: readonly CindyArchiveWarning[];
   readonly tokens: CindySurfaceTokens;
   readonly strings: CindyStrings;
   readonly callbacks: CindyWorkspaceMenuCallbacks;
@@ -72,12 +88,16 @@ interface CindyWorkspaceActionsModalProps {
 export function CindyWorkspaceActionsModal({
   target,
   initialMode,
+  initialArchiveWarnings,
   tokens,
   strings,
   callbacks,
   onClose,
 }: CindyWorkspaceActionsModalProps) {
   const [mode, setMode] = useState<CindyWorkspaceMenuMode>(initialMode);
+  const [archiveWarnings, setArchiveWarnings] = useState<readonly CindyArchiveWarning[]>(
+    initialArchiveWarnings ?? [],
+  );
   const [draftTitle, setDraftTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [holdingDelete, setHoldingDelete] = useState(false);
@@ -95,9 +115,10 @@ export function CindyWorkspaceActionsModal({
     if (!target) return;
     cancelHoldDelete();
     setMode(initialMode);
+    setArchiveWarnings(initialArchiveWarnings ?? []);
     setDraftTitle(target.title);
     setBusy(false);
-  }, [target, initialMode, cancelHoldDelete]);
+  }, [target, initialMode, initialArchiveWarnings, cancelHoldDelete]);
 
   useEffect(() => cancelHoldDelete, [cancelHoldDelete]);
 
@@ -112,12 +133,18 @@ export function CindyWorkspaceActionsModal({
     .join(" · ");
 
   const deleteDesc = target.isEmptyWorkspace
-    ? strings.confirmDeleteEmptyWorkspaceDesc
+    ? target.isManagedDirectory
+      ? strings.confirmDeleteEmptyManagedDirDesc
+      : strings.confirmDeleteEmptyWorkspaceDesc
     : target.isArchived
-      ? strings.confirmDeleteArchivedDesc
+      ? target.isManagedDirectory
+        ? strings.confirmDeleteArchivedManagedDirDesc
+        : strings.confirmDeleteArchivedDesc
       : target.kind === "worktree"
         ? strings.confirmDeleteWorktreeDesc
-        : strings.confirmDeleteLocalDesc;
+        : target.isManagedDirectory
+          ? strings.confirmDeleteManagedDirDesc
+          : strings.confirmDeleteLocalDesc;
 
   const submitRename = async (resetToDefault: boolean) => {
     if (busy) return;
@@ -132,12 +159,22 @@ export function CindyWorkspaceActionsModal({
     }
   };
 
-  const confirmArchive = async () => {
+  const confirmArchive = async (force: boolean) => {
     if (busy) return;
     setBusy(true);
     try {
-      const ok = await callbacks.onArchive(target);
-      if (ok) onClose();
+      const res = await callbacks.onArchive(target, {
+        force,
+        confirmedRunning: !force && archiveWarnings.length === 0,
+      });
+      if (res.ok) {
+        onClose();
+        return;
+      }
+      if (res.warnings && res.warnings.length > 0) {
+        setArchiveWarnings(res.warnings);
+        setMode("confirm-archive");
+      }
     } finally {
       setBusy(false);
     }
@@ -309,17 +346,18 @@ export function CindyWorkspaceActionsModal({
               {!target.isArchived && target.allowArchive !== false ? (
                 <Pressable
                   accessibilityRole="button"
+                  disabled={busy}
                   onPress={() => {
                     if (
                       target.indicator === "running" ||
                       target.indicator === "waiting" ||
                       target.indicator === "needs_input"
                     ) {
+                      setArchiveWarnings([]);
                       setMode("confirm-archive");
                       return;
                     }
-                    onClose();
-                    void callbacks.onArchive(target);
+                    void confirmArchive(false);
                   }}
                   style={({ pressed }) => [
                     styles.menuRow,
@@ -414,11 +452,34 @@ export function CindyWorkspaceActionsModal({
           ) : mode === "confirm-archive" ? (
             <View style={styles.formBody}>
               <Text style={[styles.headerTitle, { color: tokens.textEmphasis }]}>
-                {strings.confirmArchiveTitle}
+                {archiveWarnings.length > 0
+                  ? strings.confirmArchiveWarningsTitle
+                  : strings.confirmArchiveTitle}
               </Text>
               <Text style={[styles.desc, { color: tokens.textSecondary }]}>
-                {strings.confirmArchiveDesc}
+                {archiveWarnings.length > 0
+                  ? strings.confirmArchiveWarningsDesc
+                  : strings.confirmArchiveDesc}
               </Text>
+              {archiveWarnings.length > 0 ? (
+                <View style={styles.warningList}>
+                  {archiveWarnings.map((w, idx) => (
+                    <Text
+                      key={`${w.code ?? "warn"}-${idx}`}
+                      style={[
+                        styles.warningItem,
+                        {
+                          color: tokens.textPrimary,
+                          backgroundColor: tokens.cardBg,
+                          borderColor: tokens.border,
+                        },
+                      ]}
+                    >
+                      {w.pluginName ? `[${w.pluginName}] ${w.message}` : `• ${w.message}`}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
               <View style={styles.btnRow}>
                 <Pressable
                   accessibilityRole="button"
@@ -433,11 +494,23 @@ export function CindyWorkspaceActionsModal({
                 <Pressable
                   accessibilityRole="button"
                   disabled={busy}
-                  onPress={() => void confirmArchive()}
-                  style={[styles.btnSolid, { backgroundColor: CINDY_COLORS.thinkingOrange }]}
+                  onPress={() => void confirmArchive(archiveWarnings.length > 0)}
+                  style={[
+                    styles.btnSolid,
+                    {
+                      backgroundColor:
+                        archiveWarnings.length > 0
+                          ? CINDY_COLORS.statusError
+                          : CINDY_COLORS.thinkingOrange,
+                    },
+                  ]}
                 >
                   <Text style={[styles.btnText, { color: "#FFFFFF" }]}>
-                    {busy ? strings.confirmArchivingBtn : strings.confirmArchiveBtn}
+                    {busy
+                      ? strings.confirmArchivingBtn
+                      : archiveWarnings.length > 0
+                        ? strings.confirmForceArchiveBtn
+                        : strings.confirmArchiveBtn}
                   </Text>
                 </Pressable>
               </View>
@@ -576,6 +649,17 @@ const styles = StyleSheet.create({
   desc: {
     fontSize: 12,
     lineHeight: 17,
+  },
+  warningList: {
+    gap: 5,
+  },
+  warningItem: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 7,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
   },
   input: {
     borderWidth: StyleSheet.hairlineWidth,

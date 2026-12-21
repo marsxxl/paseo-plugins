@@ -75,6 +75,13 @@ export function activateTitleNamer(): void {
   generationSeq += 1;
 }
 
+export function pruneArchivedWorkspace(workspaceId: string): void {
+  const id = workspaceId.trim();
+  if (!id) return;
+  processed.delete(id);
+  ourTitles.delete(id);
+}
+
 export function resetTitleNamerState(): void {
   namerDisposed = true;
   generationSeq += 1;
@@ -286,6 +293,34 @@ async function completeModel(
   };
 }
 
+function getFallbackProviderPriority(provider: string): number {
+  const normalized = provider.trim().toLowerCase();
+  if (
+    normalized === "claude" ||
+    normalized.startsWith("claude-") ||
+    normalized.startsWith("anthropic")
+  ) {
+    return 0;
+  }
+  if (
+    normalized === "codex" ||
+    normalized.startsWith("codex-") ||
+    normalized === "openai"
+  ) {
+    return 1;
+  }
+  if (
+    normalized === "muse" ||
+    normalized === "hoplite" ||
+    normalized === "hermes" ||
+    normalized === "fx" ||
+    normalized === "goose"
+  ) {
+    return 2;
+  }
+  return 3;
+}
+
 async function resolveSafeNonAntigravityFallbacks(
   paseo: PaseoApi,
   preloadedEntries?: readonly ProviderSnapshotEntry[] | null,
@@ -293,16 +328,21 @@ async function resolveSafeNonAntigravityFallbacks(
   try {
     const entries = preloadedEntries ?? (await paseo.providers.snapshot()).entries;
     // Only pick enabled AND ready non-Antigravity providers for background auto-titling.
+    // Prefer lightweight Claude/Codex fast models before other non-Antigravity builtin providers.
+    const eligibleEntries = entries
+      .filter(
+        (entry) =>
+          entry.enabled &&
+          entry.status === "ready" &&
+          !isAntigravitySnapshotEntry(entry) &&
+          (entry.models?.length ?? 0) > 0,
+      )
+      .sort(
+        (a, b) =>
+          getFallbackProviderPriority(a.provider) - getFallbackProviderPriority(b.provider),
+      );
     const results: ResolvedModel[] = [];
-    for (const entry of entries) {
-      if (
-        !entry.enabled ||
-        entry.status !== "ready" ||
-        isAntigravitySnapshotEntry(entry) ||
-        (entry.models?.length ?? 0) === 0
-      ) {
-        continue;
-      }
+    for (const entry of eligibleEntries) {
       const picked = pickFastestSafeModel(entry.models ?? [], entry.provider);
       if (picked?.id && !isAntigravitySnapshotEntry(entry, picked.id)) {
         results.push({ provider: entry.provider, model: picked.id });

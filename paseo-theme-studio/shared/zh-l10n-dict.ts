@@ -45,7 +45,6 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   Thinking: "思考",
   "Thinking...": "思考中…",
   "Thinking…": "思考中…",
-  Thought: "已思考",
   "Thinking mode": "思考模式",
   Off: "关闭",
   Minimal: "极低",
@@ -76,7 +75,6 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   Plan: "计划",
   "Plan Mode": "计划模式",
   Build: "构建",
-  Implement: "实现",
   "Auto mode": "自动模式",
   "Auto Accept": "自动接受",
   "Auto-accept": "自动接受",
@@ -91,12 +89,8 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   "Allow always": "始终允许",
   "Always allow": "始终允许",
   "Allow All": "全部允许",
-  Deny: "拒绝",
   Reject: "拒绝",
-  Dismiss: "忽略",
   Done: "完成",
-  Error: "错误",
-  Auth: "认证",
   Immediately: "立即",
   "Whole turn": "整轮",
   Yes: "是",
@@ -113,13 +107,24 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   "Copy file path": "复制文件路径",
   "Open in file manager": "在访达中打开",
   "Couldn't open folder": "无法打开文件夹",
-  "Agent ID": "Agent ID",
+  "Agent ID": "智能体 ID",
   "Terminal ID": "终端 ID",
   "File path": "文件路径",
   Diff: "差异",
   base: "基准",
   "Unified diff": "统一视图",
   "Side-by-side diff": "分栏对比",
+
+  // Turn metrics details popover (hardcoded English labels in Paseo v0.22.x)
+  Elapsed: "耗时",
+  "Model time": "模型耗时",
+  "Tool time": "工具耗时",
+  "Average TTFT": "平均首字延迟",
+  TTFT: "首字延迟",
+  Cache: "缓存",
+  "Cache (last reply)": "缓存（上次回复）",
+  "Cache (last turn)": "缓存（上一回合）",
+  Cost: "费用",
 
   // Provider thinking / mode / speed descriptions (from host & built-in providers)
   "No extra reasoning": "无额外推理",
@@ -197,7 +202,6 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   "Workspace actions": "工作区操作",
   "Host actions": "主机操作",
   "Plugin actions": "插件操作",
-  "More actions": "更多操作",
   "Update host": "更新主机",
   "Update plugin": "更新插件",
   Setup: "初始化",
@@ -277,7 +281,6 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
 
   // Settings: Diagnostics & App Info
   "App diagnostic": "应用诊断",
-  Diagnostic: "诊断",
   "Collect connection, daemon, provider, desktop, and log details":
     "收集连接、后台服务、提供方、桌面端与日志详情",
   "Running diagnostic...": "正在运行诊断…",
@@ -312,6 +315,12 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   "Open skills documentation": "打开技能文档",
   "Connect to this host to manage orchestration skills": "连接到此主机以管理编排技能",
   "Update this host to manage orchestration skills": "更新此主机以管理编排技能",
+
+  // Settings: Terminal Agents (v0.22.x untranslated in zh-CN)
+  "Terminal agents": "终端智能体",
+  "Enable terminal agent hooks": "启用终端智能体钩子",
+  "Get notifications and status from terminal agents. This installs hooks in your agent config files.":
+    "接收来自终端智能体的通知与状态更新，这会在你的智能体配置文件中安装钩子。",
 
   // Settings: Terminal Profiles
   "Terminal profiles": "终端配置",
@@ -381,7 +390,6 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   Browse: "浏览市场",
   "Search installed": "搜索已安装插件",
   "Search plugins": "搜索插件",
-  "Clear search": "清空搜索",
   Category: "分类",
   "All categories": "全部分类",
   Sort: "排序",
@@ -416,12 +424,7 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   "Open image": "查看图片",
   "This plugin is not installed or listed": "该插件未安装或未上架",
 
-  // Paseo 0.21.2 Schedules & Host PR auto-archive controls (hardcoded English)
-  "Archive on finish": "完成后归档",
-  "Default mode": "默认模式",
-  "Select mode": "选择模式",
-  "No modes found": "未找到可用模式",
-  "No modes are available for this model.": "当前模型暂无可用模式。",
+  // Paseo 0.21.2+ Host PR auto-archive controls (still untranslated in v0.22.1 zh-CN)
   "Archive merged PR workspaces": "自动归档已合并 PR 的工作区",
   "Automatically archive clean Paseo workspaces after their pull request is merged":
     "在拉取请求合并后，自动归档无未提交更改的 Paseo 工作区",
@@ -430,21 +433,17 @@ export const ZH_UI_EXACT_MAP: Readonly<Record<string, string>> = {
   // Startup / Open Project & Workspace route recovery screens
   "Add a project": "添加项目",
   "Open a folder on your machine": "打开此机器上的文件夹",
-  "Import session": "导入会话",
   "Setup providers": "设置提供方",
   "Pair device": "配对设备",
   "Connect your phone to this daemon": "将手机连接到此后台服务",
   Sponsor: "赞助",
   Community: "社区",
   "Workspace unavailable": "工作区不可用",
-  "Workspace archived": "工作区已归档",
   "Restoring workspace": "正在恢复工作区",
   "Restoring...": "正在恢复…",
   "Couldn't check workspace": "无法检查工作区",
   "Loading workspace": "正在加载工作区",
   "Manage host": "管理主机",
-  Restore: "恢复",
-  Unarchive: "取消归档",
 
   // Common short chrome actions (safe because strictly limited to whitelisted UI chrome)
   Open: "打开",
@@ -536,6 +535,8 @@ const ZH_SAFE_CHROME_PATTERNS: readonly UiPattern[] = [
 // Anchored linear-time templates for mixed zh+en dynamic strings in Paseo 0.20.x zh-CN.
 const ZH_MIXED_SAFE_PATTERNS: readonly UiPattern[] = [
   { re: /^(\d+) 个未 push 的 commit$/, replace: (_, n) => `${n} 个未推送的提交` },
+  { re: /^(\d+)\s*个\s*subagent$/i, replace: (_, n) => `${n} 个子智能体` },
+  { re: /^未\s*commit\s*的变更（([^\r\n]{1,64})）$/, replace: (_, diffStat) => `未提交的变更（${diffStat}）` },
   { re: /^Host 状态：([^\r\n]{1,48})$/, replace: (_, status) => `主机状态：${status}` },
   { re: /^在 ([^\r\n]{1,48}) 中打开 workspace$/, replace: (_, target) => `在 ${target} 中打开工作区` },
   { re: /^为 ([^\r\n]{1,64}) 新建 workspace$/, replace: (_, project) => `为 ${project} 新建工作区` },
@@ -652,15 +653,9 @@ export const ZH_PLACEHOLDER_MAP: Readonly<Record<string, string>> = {
   "Run a command, or leave empty for a blank terminal": "输入要运行的命令，或留空以启动空白终端",
   Prompt: "提示词",
   "Terminal prompt": "终端提示词",
-  "Find in pane": "在当前窗格中查找",
-  "Search...": "搜索…",
   "Search workspaces, files, and actions...": "搜索工作区、文件与操作…",
-  "Search workspaces and actions...": "搜索工作区与操作…",
-  "Search files...": "搜索文件…",
-  "Search workspaces...": "搜索工作区…",
-  "Search actions...": "搜索操作…",
 
-  // Mixed zh+en placeholders from Paseo 0.20.x native zh-CN pack
+  // Mixed zh+en placeholders from Paseo 0.20.x–0.22.x native zh-CN pack
   "搜索 Hosts...": "搜索主机…",
   "搜索 issues 和 PRs...": "搜索 Issue 和 PR…",
   "搜索 issues 和 MRs...": "搜索 Issue 和 MR…",
@@ -679,19 +674,13 @@ export const ZH_PLACEHOLDER_MAP: Readonly<Record<string, string>> = {
 export const ZH_MIXED_EXACT_MAP: Readonly<Record<string, string>> = {
   // Route recovery / startup / common
   "添加 project": "添加项目",
-  "设置 providers": "设置提供方",
-  "将手机连接到此 daemon": "将手机连接到此后台服务",
   "正在打开 project...": "正在打开项目…",
   "正在加载 workspace": "正在加载工作区",
-  "更新你的 Host 以恢复此 workspace": "更新你的主机以恢复此工作区",
   "更新你的 Host 以取消归档此 workspace": "更新你的主机以取消归档此工作区",
   "管理 Host": "管理主机",
   "Workspace 不可用": "工作区不可用",
-  "Workspace 已归档": "工作区已归档",
-  "正在恢复 workspace": "正在恢复工作区",
   "无法检查 workspace": "无法检查工作区",
   "Host 不可用": "主机不可用",
-  "Host 已离线": "主机已离线",
   "Host 离线": "主机离线",
   "Host 未连接": "主机未连接",
   "Host 未找到": "未找到主机",
@@ -825,6 +814,10 @@ export const ZH_MIXED_EXACT_MAP: Readonly<Record<string, string>> = {
 
   // Workspace, project, worktree, terminal & scripts
   "新建 workspace": "新建工作区",
+  "新建无项目的 workspace": "新建无项目的工作区",
+  "更新 host 以新建无项目的 workspace。": "更新主机以新建无项目的工作区。",
+  "停止 Agent 进程，但保留对话。发送消息即可继续。\n\n进行中的工作、待处理的通知和 Provider 安全检查会阻止清理。":
+    "停止智能体进程，但保留对话。发送消息即可继续。\n\n进行中的工作、待处理的通知和提供方安全检查会阻止清理。",
   "创建 workspace": "创建工作区",
   "重命名 workspace": "重命名工作区",
   "隐藏 workspace？": "隐藏工作区？",
@@ -889,7 +882,6 @@ export const ZH_MIXED_EXACT_MAP: Readonly<Record<string, string>> = {
   "打开 project 失败": "打开项目失败",
   "更新 host 以移除 projects。": "更新主机以移除项目。",
   "还没有 projects": "还没有项目",
-  "添加 project 以开始": "添加项目以开始",
   "编辑 Project": "编辑项目",
   "Project 名称": "项目名称",
   "Project 已更新": "项目已更新",

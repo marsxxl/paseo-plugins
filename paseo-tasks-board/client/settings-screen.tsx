@@ -13,7 +13,7 @@ import {
   type ToastApi,
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Text, View } from "react-native";
+import { Platform, Text, View, type ViewProps } from "react-native";
 import {
   DEFAULT_TASKS_SETTINGS,
   tasksBoardSettings,
@@ -28,6 +28,10 @@ import {
 } from "../shared/contracts";
 import { useTasksBoardSnapshot, type TasksBoardStore } from "./tasks-store";
 import { showBoardCenterToast } from "./web";
+
+const WEB_TS_IGNORE = (
+  Platform.OS === "web" ? { dataSet: { tsIgnore: "1", pfdIgnore: "1" } } : {}
+) as Pick<ViewProps, never>;
 
 function ShortcutBadgeWithFallback({
   action,
@@ -86,98 +90,77 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
       }),
       [nativeToast],
     );
-    const pendingRef = useRef<TasksBoardSettings | null>(null);
-    const inFlightRef = useRef(false);
-    const retriesRef = useRef(0);
+    const resetInFlightRef = useRef(false);
     const mountedRef = useRef(true);
-    const [tick, setTick] = useState(0);
+    const reloadFnRef = useRef(settings.reload);
+    reloadFnRef.current = settings.reload;
+    const [mountReloaded, setMountReloaded] = useState(false);
+    const lastSyncedRevRef = useRef<string | null>(null);
 
     const readyRev = settings.status === "ready" ? settings.revision : null;
     const readyVals = settings.status === "ready" ? settings.values : null;
 
     useEffect(() => {
       mountedRef.current = true;
+      let active = true;
+      void reloadFnRef
+        .current()
+        .catch(() => undefined)
+        .finally(() => {
+          if (active) setMountReloaded(true);
+        });
       return () => {
+        active = false;
         mountedRef.current = false;
       };
     }, []);
 
     useEffect(() => {
       if (
-        settings.status === "ready" &&
-        !pendingRef.current &&
-        !inFlightRef.current &&
-        !settings.saving
-      ) {
-        store.updateSettingsLocal(settings.values, settings.revision);
-      }
-    }, [settings.status, settings.saving, readyRev, readyVals, tick]);
-
-    useEffect(() => {
-      if (
+        !mountReloaded ||
         settings.status !== "ready" ||
         settings.saving ||
-        inFlightRef.current ||
-        !pendingRef.current
+        resetInFlightRef.current ||
+        store.hasPendingSettingsSave()
       ) {
         return;
       }
-      const next = pendingRef.current;
-      pendingRef.current = null;
-      inFlightRef.current = true;
-      const rev = settings.revision;
-      void settings
-        .save(next, rev)
-        .then(async (ok) => {
-          if (ok) {
-            retriesRef.current = 0;
-            return;
-          }
-          if (retriesRef.current < 2) {
-            retriesRef.current += 1;
-            pendingRef.current = pendingRef.current ?? next;
-          } else {
-            retriesRef.current = 0;
-          }
-          await settings.reload();
-        })
-        .finally(() => {
-          inFlightRef.current = false;
-          if (mountedRef.current && pendingRef.current) {
-            setTick((n) => n + 1);
-          }
-        });
-    }, [settings.status, settings.saving, readyRev, tick]);
+      if (!readyRev || readyRev === lastSyncedRevRef.current) return;
+      if (store.getSettingsRevision() === readyRev) {
+        lastSyncedRevRef.current = readyRev;
+        return;
+      }
+      lastSyncedRevRef.current = readyRev;
+      store.updateSettingsLocal(settings.values, readyRev);
+    }, [mountReloaded, settings.status, settings.saving, readyRev, readyVals]);
 
-    const busy = Boolean(pendingRef.current || inFlightRef.current || settings.saving);
-    const values: TasksBoardSettings =
-      settings.status === "ready" && !busy ? settings.values : snap.settings;
+    const values: TasksBoardSettings = snap.settings;
     const strings = store.getStrings();
     const isWeb = Platform.OS === "web";
 
     const handleReset = () => {
-      if (inFlightRef.current || (settings.status === "ready" && settings.saving)) return;
-      pendingRef.current = null;
-      inFlightRef.current = true;
+      if (resetInFlightRef.current || (settings.status === "ready" && settings.saving)) return;
+      resetInFlightRef.current = true;
+      store.clearDirtySettingsForReset();
       void settings
         .reset()
-        .then((ok) => {
+        .then(async (ok) => {
           if (ok) {
+            lastSyncedRevRef.current = null;
             store.updateSettingsLocal(DEFAULT_TASKS_SETTINGS, null);
             toast.show(strings.toastSettingsSaved, { variant: "success" });
+            await settings.reload();
           }
         })
         .finally(() => {
-          inFlightRef.current = false;
-          if (mountedRef.current) {
-            setTick((n) => n + 1);
-          }
+          resetInFlightRef.current = false;
         });
     };
 
     if (settings.status === "loading") {
       return (
         <View
+          {...WEB_TS_IGNORE}
           style={{
             flex: 1,
             alignItems: "center",
@@ -192,7 +175,10 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
 
     if (settings.status === "error" || settings.status === "invalid") {
       return (
-        <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0, gap: 12 }}>
+        <View
+          {...WEB_TS_IGNORE}
+          style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0, gap: 12 }}
+        >
           <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{settings.error}</Text>
           <SettingsAction
             label={strings.setResetLabel}
@@ -204,23 +190,22 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
       );
     }
 
+    // Route all edits through TasksBoardStore's single conflict-safe serialized writer so board
+    // toolbar edits and settings screen edits never race across two independent save queues.
     const patch = (partial: Partial<TasksBoardSettings>) => {
-      const base = pendingRef.current ?? values;
-      const next: TasksBoardSettings = { ...base, ...partial };
-      store.updateSettingsLocal(next);
-      pendingRef.current = next;
-      setTick((n) => n + 1);
+      store.patchSettings(partial);
     };
 
     return (
-      <ScrollView
-        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-        contentContainerStyle={{
-          padding: layout.compact ? 14 : 24,
-          gap: 18,
-          maxWidth: 740,
-        }}
-      >
+      <View {...WEB_TS_IGNORE} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{
+            padding: layout.compact ? 14 : 24,
+            gap: 18,
+            maxWidth: 740,
+          }}
+        >
         <SettingsSection title={strings.setDisplaySection} info={strings.setDisplayHint}>
           <SettingsCard>
             <SettingsSelect<CardDensity>
@@ -379,7 +364,8 @@ export function createTasksSettingsScreen(store: TasksBoardStore) {
             />
           </SettingsCard>
         </SettingsSection>
-      </ScrollView>
+        </ScrollView>
+      </View>
     );
   };
 }

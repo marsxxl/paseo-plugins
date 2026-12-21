@@ -10,14 +10,14 @@
 
 ---
 
-## 最新版本亮点（Paseo 0.21.6 SDK）
+## 最新版本亮点（Paseo 0.22.1 SDK）
 
-- **全员工程升级**：8 款插件全部升级至 `@getpaseo/plugin@0.21.6`，统一新增 `gitFiles` 精准文件白名单、补齐 8/8 简体中文 `OVERVIEW.zh-CN.md`、统一 V5 光学 UI 视觉精修与居中轻量 Toast，并新增根目录 npm workspaces（支持一键 `npm run typecheck`）。
-- **用量看板（`paseo-context-dashboard`）**：彻底移除全渠道账号/套餐额度采集、探测与展示逻辑，全面回归零风控纯本地只读上下文、Token、速度统计、全局洞察与 @2× 用量账单小票。
-- **文件与效率工作台（`paseo-file-dock`）**：新增文件链接悬停快捷卡、本地外置 IDE/编辑器自动探测与行号直开（Cursor / VS Code / Zed / Sublime Text / Xcode / JetBrains / Neovim / Vim）、代码直开 Paseo 分屏编辑器、原生 PDF 文件预览面板、自定义 OpenAI 兼容端点流式划词翻译（API Key 以 `0600` 仅存本机守护进程，硬屏蔽 Google/Antigravity 域名）以及工作区自动命名安全模型分组快选。
-- **任务看板（`paseo-tasks-board`）**：新增侧边栏「分组总览卡片」样式、看板内不改未读状态的对话预览，以及可在 Paseo **设置 → 快捷键** 中自定义的 `H`/`J`/`K`/`L` 看板导航快捷键。
-- **Cindy 风格界面（`paseo-cindy-ui`）**：新增已归档空工作区残留追踪与设置页一键物理清理（含运行中任务保护与退出/重启自动清零），并优化模型面板折叠分组。
-- **工作进度条（`paseo-work-progress`）**：新增停靠在输入框上方的可折叠底部任务进度栏（遇问答表单或权限确认自动避让隐藏），侧边栏工作区角标新增等待输入状态提示。
+- **全员适配 Paseo 0.22.1**：8 款插件及各自 `package-lock.json` 全部升级至 `@getpaseo/plugin@0.22.1`，补齐英文默认 `1600×1000` 展示配图并通过 `translations["zh-CN"].media` 保留中文展示图，全面修复 0.22 界面与运行时变化带来的兼容细节。
+- **工作进度条（`paseo-work-progress`）**：在保留增强版多渠道进度胶囊、时间线里程碑卡片与输入框上方可折叠进度栏的同时，默认自动隐藏 Paseo 0.22 原生重复的任务胶囊（支持在设置页关闭），并完善 `skipped` / `failed` 状态解析。
+- **Cindy 风格界面（`paseo-cindy-ui`）**：修复开启统一模型面板后 Paseo 0.22 原生模型/思考按钮未能一并隐藏的问题；新增「无项目（No Project）」独立工作区分组、归档前安全检查与强制归档确认、托管目录删除二次确认，并兼容 `workspaces.v2.json`。
+- **任务看板（`paseo-tasks-board`）**：新增独立工作区「无项目」筛选胶囊与 Paseo 0.22 归档态同步，保留分组总览侧边栏卡片、无痕对话预览与可自定义 `H`/`J`/`K`/`L` 导航。
+- **用量看板（`paseo-context-dashboard`）**：坚持全渠道零账号/套餐额度采集、探测与展示，聚焦纯本地只读上下文浅水瓶、8 分类语义拆解、输出速率、缓存命中率、48 周热力图与 @2× 用量账单小票。
+- **文件工作台 / 对话导航 / 分享为图片 / 主题工坊**：全面核对 Paseo 0.22.1 选择器与原生行为（去重 0.22 已原生补全的中文化词条、优化分屏预览与外置 IDE 直达、流式划词翻译与 2× 高清长图导出）。
 
 ---
 
@@ -73,42 +73,42 @@ paseo plugin update --all --yes
 ### 主题工坊（`paseo-theme-studio`）
 | 主题画廊 | 14 色调色工坊 |
 | --- | --- |
-| ![主题工坊封面](./paseo-theme-studio/assets/cover.png) | ![主题工坊详情](./paseo-theme-studio/assets/detail.png) |
+| ![主题工坊封面](./paseo-theme-studio/assets/cover.zh-CN.png) | ![主题工坊详情](./paseo-theme-studio/assets/detail.zh-CN.png) |
 
 ### Cindy 风格界面（`paseo-cindy-ui`）
 | 统一模型面板与绝对档位滑块 | 极简双态侧边栏与右键永久删除 |
 | --- | --- |
-| ![Cindy UI 封面](./paseo-cindy-ui/assets/cover.png) | ![Cindy UI 详情](./paseo-cindy-ui/assets/detail.png) |
+| ![Cindy UI 封面](./paseo-cindy-ui/assets/cover.zh-CN.png) | ![Cindy UI 详情](./paseo-cindy-ui/assets/detail.zh-CN.png) |
 
 ### 任务看板（`paseo-tasks-board`）
 | 多泳道看板与 1/2/3 键盘审批 | 可拖拽右侧详情面板 |
 | --- | --- |
-| ![任务看板封面](./paseo-tasks-board/assets/cover.png) | ![任务看板详情](./paseo-tasks-board/assets/detail.png) |
+| ![任务看板封面](./paseo-tasks-board/assets/cover.zh-CN.png) | ![任务看板详情](./paseo-tasks-board/assets/detail.zh-CN.png) |
 
 ### 用量看板（`paseo-context-dashboard`）
 | 1M 光学浅水瓶与 8 分类语义拆解 | 全局洞察与多渠道分布 |
 | --- | --- |
-| ![用量看板封面](./paseo-context-dashboard/assets/cover.png) | ![用量看板详情](./paseo-context-dashboard/assets/detail.png) |
+| ![用量看板封面](./paseo-context-dashboard/assets/cover.zh-CN.png) | ![用量看板详情](./paseo-context-dashboard/assets/detail.zh-CN.png) |
 
 ### 对话导航与检索（`paseo-chat-navigator`）
 | 置顶 Prompt 浮条与右侧 TOC 大纲 | 跨 Provider 全文秒搜 |
 | --- | --- |
-| ![对话导航封面](./paseo-chat-navigator/assets/cover.png) | ![对话导航详情](./paseo-chat-navigator/assets/detail.png) |
+| ![对话导航封面](./paseo-chat-navigator/assets/cover.zh-CN.png) | ![对话导航详情](./paseo-chat-navigator/assets/detail.zh-CN.png) |
 
 ### 文件与效率工作台（`paseo-file-dock`）
 | 多标签分屏预览与划词翻译 | 中文自动命名预设与多格式工具 |
 | --- | --- |
-| ![文件工作台封面](./paseo-file-dock/assets/cover.png) | ![文件工作台详情](./paseo-file-dock/assets/detail.png) |
+| ![文件工作台封面](./paseo-file-dock/assets/cover.zh-CN.png) | ![文件工作台详情](./paseo-file-dock/assets/detail.zh-CN.png) |
 
 ### 分享为图片（`paseo-share-image`）
 | 实时预览导出弹窗与 2× PNG 成品 | 回合精细勾选与本地路径脱敏 |
 | --- | --- |
-| ![分享为图片封面](./paseo-share-image/assets/cover.png) | ![分享为图片详情](./paseo-share-image/assets/detail.png) |
+| ![分享为图片封面](./paseo-share-image/assets/cover.zh-CN.png) | ![分享为图片详情](./paseo-share-image/assets/detail.zh-CN.png) |
 
 ### 工作进度条（`paseo-work-progress`）
 | 实时时间线进度、浮层与输入框胶囊 | 已完成清单与跨渠道协议解析 |
 | --- | --- |
-| ![工作进度条封面](./paseo-work-progress/assets/cover.png) | ![工作进度条详情](./paseo-work-progress/assets/detail.png) |
+| ![工作进度条封面](./paseo-work-progress/assets/cover.zh-CN.png) | ![工作进度条详情](./paseo-work-progress/assets/detail.zh-CN.png) |
 
 ---
 

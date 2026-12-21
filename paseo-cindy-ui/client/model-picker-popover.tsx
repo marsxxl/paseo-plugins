@@ -1267,6 +1267,7 @@ export function createCindyModelPickerPopover(options: {
     const handleResetInspected = useCallback(
       (row: FlattenedModelRow, isRowActive: boolean) => {
         if (isRowActive) {
+          if (!composer) return;
           const needEffortReset = Boolean(
             row.model.defaultThinkingOptionId &&
               activeThinkingId !== row.model.defaultThinkingOptionId,
@@ -1740,6 +1741,23 @@ export function createCindyModelPickerPopover(options: {
 
     const railOffsetsRef = useRef<Record<string, { x: number; y: number }>>({});
     const [railPillPos, setRailPillPos] = useState<{ x: number; y: number } | null>(null);
+
+    // Reset railFilter when the filtered provider disappears or is disabled,
+    // and prune stale railOffsetsRef entries so removed providers never linger in memory.
+    useEffect(() => {
+      const activeKeys = new Set<string>(["all"]);
+      for (const entry of providers) {
+        activeKeys.add(entry.provider);
+      }
+      for (const key of Object.keys(railOffsetsRef.current)) {
+        if (!activeKeys.has(key)) {
+          delete railOffsetsRef.current[key];
+        }
+      }
+      if (railFilter !== "all" && !activeKeys.has(railFilter)) {
+        setRailFilter("all");
+      }
+    }, [providers, railFilter]);
 
     const recordRailPos = useCallback(
       (key: string, x: number, y: number) => {

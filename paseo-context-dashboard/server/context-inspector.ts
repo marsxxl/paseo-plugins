@@ -512,6 +512,9 @@ async function inspectAntigravityFile(
       rawCat.tool_io += tok;
       const callId = typeof obj.call_id === "string" ? obj.call_id : typeof obj.tool_call_id === "string" ? obj.tool_call_id : null;
       const matched = (callId ? pendingTools.get(callId) : null) ?? pendingToolQueue.shift() ?? null;
+      if (callId && matched) {
+        pendingTools.delete(callId);
+      }
       const hasToolSignal = Boolean(matched) || src === "TOOL" || typeof obj.tool_name === "string";
       if (!hasToolSignal) return;
 

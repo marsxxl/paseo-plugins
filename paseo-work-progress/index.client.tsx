@@ -13,12 +13,19 @@ import { createMilestoneRenderer } from "./client/milestone-card";
 import {
   buildMilestoneDataFromTodoItem,
   buildMilestoneDataFromToolCall,
+  parseToolCallProgress,
+  stableTodoCallId,
 } from "./client/progress-parser";
 import { createProgressPillItem } from "./client/progress-pill";
 import { disposePopoverTickTimers } from "./client/progress-popover";
 import { WorkProgressStore } from "./client/progress-store";
 import { createSettingsScreen } from "./client/settings-screen";
-import { disposeCenterWebToast, removeSpinnerStyles } from "./client/web";
+import {
+  disposeCenterWebToast,
+  disposeHideNativeTaskPillStyle,
+  removeSpinnerStyles,
+  syncHideNativeTaskPillStyle,
+} from "./client/web";
 import { createWorkspaceProgressBadge } from "./client/workspace-badge";
 
 type TransformerKind = "original" | "hidden" | "rendered";
@@ -54,6 +61,8 @@ export default function contribute(client: PluginClientContext) {
 
   let removeToolTransformer: PluginCleanup | null = null;
   let removeTodoTransformer: PluginCleanup | null = null;
+  let removeUserBoundaryTransformer: PluginCleanup | null = null;
+  let removeAssistantBoundaryTransformer: PluginCleanup | null = null;
   let registeredKind: TransformerKind | null = null;
 
   const unregisterTransformer = () => {
@@ -65,6 +74,16 @@ export default function contribute(client: PluginClientContext) {
     if (removeTodoTransformer) {
       const cleanup = removeTodoTransformer;
       removeTodoTransformer = null;
+      runSafeCleanup(cleanup);
+    }
+    if (removeUserBoundaryTransformer) {
+      const cleanup = removeUserBoundaryTransformer;
+      removeUserBoundaryTransformer = null;
+      runSafeCleanup(cleanup);
+    }
+    if (removeAssistantBoundaryTransformer) {
+      const cleanup = removeAssistantBoundaryTransformer;
+      removeAssistantBoundaryTransformer = null;
       runSafeCleanup(cleanup);
     }
   };
@@ -87,12 +106,60 @@ export default function contribute(client: PluginClientContext) {
       return;
     }
 
+    // Deduplicate Paseo v0.22.1's N-tuplicated consecutive `todo_list` stream items emitted when
+    // a single `update_steps` call changes multiple step statuses at once (all carrying the exact
+    // same `items` snapshot). Paseo's `projectPluginTimelineItems` WeakMap-caches each stream
+    // item's transformed result, so suppressing duplicates 2..N in the synchronous projection pass
+    // stays 100% stable across all subsequent re-renders without ever hiding legitimate cards.
+    let lastTodoSigInPass: string | null = null;
+    let knownDuplicatedTodoSig: string | null = null;
+    let passResetScheduled = false;
+
+    const clearTodoDedupState = () => {
+      lastTodoSigInPass = null;
+      knownDuplicatedTodoSig = null;
+    };
+
+    const schedulePassReset = () => {
+      if (passResetScheduled) return;
+      passResetScheduled = true;
+      void Promise.resolve().then(() => {
+        passResetScheduled = false;
+        lastTodoSigInPass = null;
+      });
+    };
+
+    if (kind === "rendered") {
+      removeUserBoundaryTransformer = client.addTimelineTransformer({
+        id: "work-progress-todo-boundary-user",
+        query: { itemType: "user_message" },
+        transform() {
+          clearTodoDedupState();
+          return undefined;
+        },
+      });
+
+      removeAssistantBoundaryTransformer = client.addTimelineTransformer({
+        id: "work-progress-todo-boundary-assistant",
+        query: { itemType: "assistant_message" },
+        transform() {
+          clearTodoDedupState();
+          return undefined;
+        },
+      });
+    }
+
     removeToolTransformer = client.addTimelineTransformer({
       id: "work-progress-steps",
       query: { itemType: "tool_call" },
       transform({ item, phase }) {
+        clearTodoDedupState();
         const data = buildMilestoneDataFromToolCall(item, phase);
         if (!data) {
+          const parsed = parseToolCallProgress(item);
+          if (parsed && parsed.kind === "replace" && parsed.steps && parsed.steps.length === 0) {
+            return { items: [] };
+          }
           return undefined;
         }
 
@@ -118,14 +185,39 @@ export default function contribute(client: PluginClientContext) {
       id: "work-progress-todos",
       query: { itemType: "todo" },
       transform({ item, phase }) {
-        const data = buildMilestoneDataFromTodoItem(item, phase);
-        if (!data) {
-          return undefined;
-        }
-
         if (kind === "hidden") {
+          clearTodoDedupState();
           return { items: [] };
         }
+
+        // Suppress empty `todo` items (e.g. `update_steps({ steps: [] })`) so Paseo does not
+        // fall back to rendering an empty native "No tasks" card.
+        if (item.items.length === 0) {
+          clearTodoDedupState();
+          return { items: [] };
+        }
+
+        const data = buildMilestoneDataFromTodoItem(item, phase);
+        if (!data) {
+          clearTodoDedupState();
+          return { items: [] };
+        }
+
+        const sig = stableTodoCallId(data.steps);
+        if (sig === lastTodoSigInPass) {
+          knownDuplicatedTodoSig = sig;
+          return { items: [] };
+        }
+        if (sig === knownDuplicatedTodoSig && store.hasMountedTodoSignature(sig)) {
+          lastTodoSigInPass = sig;
+          schedulePassReset();
+          return { items: [] };
+        }
+        if (knownDuplicatedTodoSig !== sig) {
+          knownDuplicatedTodoSig = null;
+        }
+        lastTodoSigInPass = sig;
+        schedulePassReset();
 
         return {
           items: [
@@ -143,8 +235,10 @@ export default function contribute(client: PluginClientContext) {
   };
 
   syncTransformer();
+  syncHideNativeTaskPillStyle(store.getSettings().hideNativeTaskPill);
   const unsubSettings = store.subscribeSettings(() => {
     syncTransformer();
+    syncHideNativeTaskPillStyle(store.getSettings().hideNativeTaskPill);
   });
 
   const removeComposerPill = client.addComposerPillItem({
@@ -197,6 +291,7 @@ export default function contribute(client: PluginClientContext) {
     runSafeCleanup(disposePopoverTickTimers);
     runSafeCleanup(() => store.dispose());
     runSafeCleanup(() => removeSpinnerStyles(true));
+    runSafeCleanup(disposeHideNativeTaskPillStyle);
     runSafeCleanup(disposeCenterWebToast);
     runSafeCleanup(clearIconCache);
     runSafeCleanup(removeRenderer);

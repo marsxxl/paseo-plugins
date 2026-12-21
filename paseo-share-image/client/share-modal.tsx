@@ -145,6 +145,9 @@ function estimateExportHeightPx(messages: readonly ShareMessage[], mode: ShareMo
     const wrappedLines = Math.ceil(text.length / charsPerLine);
     const lines = Math.max(1, explicitBreaks + Math.ceil(wrappedLines * 0.72));
     est += 44 + lines * 26;
+    if (msg.todoItems && msg.todoItems.length > 0) {
+      est += 48 + msg.todoItems.length * 24;
+    }
   }
   return est;
 }
@@ -981,6 +984,7 @@ function ShareModalBody({
         role: m.role,
         text: m.text,
         timestamp: m.timestamp,
+        ...(m.todoItems && m.todoItems.length > 0 ? { todoItems: m.todoItems } : {}),
       })),
       mode: s.mode,
       theme: s.cardTheme,

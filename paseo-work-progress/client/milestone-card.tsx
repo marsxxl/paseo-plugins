@@ -9,7 +9,7 @@ import {
   makeFailedRingSvg,
   makeProgressRingSvg,
 } from "./icons";
-import { buildMilestoneHeadline, computeStepStats } from "./progress-parser";
+import { buildMilestoneHeadline, computeStepStats, stableTodoCallId } from "./progress-parser";
 import type { WorkProgressStore } from "./progress-store";
 import {
   getOpticalCardStyle,
@@ -45,6 +45,19 @@ export function createMilestoneRenderer(store: WorkProgressStore) {
         store.seedFromMilestone(agentId, item.data, timestamp);
       }
     }, [agentId, item.data, timestamp]);
+
+    const todoSignature = useMemo(
+      () =>
+        item.data.toolName === "todo" && item.data.steps.length > 0
+          ? stableTodoCallId(item.data.steps)
+          : null,
+      [item.data.toolName, item.data.steps],
+    );
+
+    useEffect(() => {
+      if (!todoSignature) return;
+      return store.registerMountedTodoSignature(todoSignature);
+    }, [todoSignature]);
 
     const subscribeSettings = useCallback(
       (onChange: () => void) => store.subscribeSettings(onChange),
@@ -82,60 +95,62 @@ export function createMilestoneRenderer(store: WorkProgressStore) {
     const canExpand = data.steps.length > 0;
 
     const delta = data.deltaAction;
+    const isToolFailed = data.status === "failed";
     const isSkippedTone =
-      (Boolean(delta) &&
+      !isToolFailed &&
+      ((Boolean(delta) &&
         stats.total === 0 &&
         (delta?.status === "skipped" || delta?.kind === "delete")) ||
-      stats.allSkipped;
+        stats.allSkipped);
     const tone =
       delta && stats.total === 0
-        ? delta.kind === "delete"
-          ? {
-              color: withAlpha(theme.colors.foregroundMuted, 0.72),
-              stripColor: null,
-              icon: makeProgressRingSvg(0, withAlpha(theme.colors.foregroundMuted, 0.5)),
-              countText: "−",
-            }
-          : delta.status === "failed"
+        ? isToolFailed || delta.status === "failed"
           ? {
               color: palette.danger,
               stripColor: palette.danger,
               icon: makeFailedRingSvg(palette.danger),
               countText: "!",
             }
-          : delta.status === "done"
+          : delta.kind === "delete"
             ? {
-                color: palette.success,
+                color: withAlpha(theme.colors.foregroundMuted, 0.72),
                 stripColor: null,
-                icon: makeCompletedRingSvg(palette.success),
-                countText: "✓",
+                icon: makeProgressRingSvg(0, withAlpha(theme.colors.foregroundMuted, 0.5)),
+                countText: "−",
               }
-            : delta.status === "in_progress"
+            : delta.status === "done"
               ? {
-                  color: palette.accent,
-                  stripColor: palette.accent,
-                  icon: makeProgressRingSvg(50, palette.accent),
-                  countText: "●",
+                  color: palette.success,
+                  stripColor: null,
+                  icon: makeCompletedRingSvg(palette.success),
+                  countText: "✓",
                 }
-              : delta.status === "skipped"
+              : delta.status === "in_progress"
                 ? {
-                    color: withAlpha(theme.colors.foregroundMuted, 0.72),
-                    stripColor: null,
-                    icon: makeProgressRingSvg(0, withAlpha(theme.colors.foregroundMuted, 0.5)),
-                    countText: "−",
+                    color: palette.accent,
+                    stripColor: palette.accent,
+                    icon: makeProgressRingSvg(50, palette.accent),
+                    countText: "●",
                   }
-                : {
-                    color: theme.colors.foregroundMuted,
-                    stripColor: null,
-                    icon: makeProgressRingSvg(0, theme.colors.foregroundMuted),
-                    countText: delta.kind === "create" ? "+" : "•",
-                  }
-        : stats.failed > 0
+                : delta.status === "skipped"
+                  ? {
+                      color: withAlpha(theme.colors.foregroundMuted, 0.72),
+                      stripColor: null,
+                      icon: makeProgressRingSvg(0, withAlpha(theme.colors.foregroundMuted, 0.5)),
+                      countText: "−",
+                    }
+                  : {
+                      color: theme.colors.foregroundMuted,
+                      stripColor: null,
+                      icon: makeProgressRingSvg(0, theme.colors.foregroundMuted),
+                      countText: delta.kind === "create" ? "+" : "•",
+                    }
+        : stats.failed > 0 || isToolFailed
           ? {
               color: palette.danger,
               stripColor: palette.danger,
               icon: makeFailedRingSvg(palette.danger),
-              countText: `${stats.done}/${stats.total}`,
+              countText: stats.total > 0 ? `${stats.done}/${stats.total}` : "!",
             }
           : stats.allDone
             ? {

@@ -17,7 +17,7 @@ import {
   type ToastApi,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet, Text, View, type ViewProps } from "react-native";
 import { purgeDeletedWorkspacesRpc } from "../shared/contracts";
 import {
   type CindyUiSettings,
@@ -31,6 +31,10 @@ import { deriveCindySurfaceTokens } from "./palette";
 import type { CindyRuntimeStore } from "./runtime-store";
 import { useQueuedSettingsPatch } from "./use-queued-settings";
 import { showCindyCenterWebToast } from "./web";
+
+const WEB_TS_IGNORE = (
+  Platform.OS === "web" ? { dataSet: { tsIgnore: "1", pfdIgnore: "1" } } : {}
+) as Pick<ViewProps, never>;
 
 export function createCindySettingsScreen(options: {
   store: CindyRuntimeStore;
@@ -195,13 +199,14 @@ export function createCindySettingsScreen(options: {
     }, [host.id, purgeBusy, purgeableDeletedCount, purgeDeletedWorkspaces, store, strings, toast]);
 
     return (
-      <ScrollView
-        style={[styles.screen, { backgroundColor: theme.colors.surface0 }]}
-        contentContainerStyle={[
-          styles.content,
-          layout.compact ? styles.contentCompact : null,
-        ]}
-      >
+      <View style={[styles.screen, { backgroundColor: theme.colors.surface0 }]} {...WEB_TS_IGNORE}>
+        <ScrollView
+          style={styles.screen}
+          contentContainerStyle={[
+            styles.content,
+            layout.compact ? styles.contentCompact : null,
+          ]}
+        >
         <View style={styles.header}>
           <Text style={[styles.title, { color: tokens.textEmphasis }]}>
             {strings.settingsPageTitle}
@@ -410,7 +415,8 @@ export function createCindySettingsScreen(options: {
             />
           </SettingsCard>
         </SettingsSection>
-      </ScrollView>
+        </ScrollView>
+      </View>
     );
   };
 }

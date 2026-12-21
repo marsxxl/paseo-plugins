@@ -5,7 +5,11 @@
   "translations": {
     "zh-CN": {
       "name": "工作进度条",
-      "description": "实时追踪智能体当前轮次的计划步骤与执行进度，纯本地解析并在时间线、输入框上方与侧边栏清晰展示任务完成度。"
+      "description": "实时追踪智能体当前轮次的计划步骤与执行进度，纯本地解析并在时间线、输入框上方与侧边栏清晰展示任务完成度。",
+      "media": [
+        "assets/cover.zh-CN.png",
+        "assets/detail.zh-CN.png"
+      ]
     }
   },
   "icon": "assets/icon.png",

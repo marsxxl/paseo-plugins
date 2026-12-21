@@ -3,6 +3,7 @@ import { Platform } from "react-native";
 import type { CindyStrings } from "./i18n";
 import { CINDY_COLORS, type CindySurfaceTokens } from "./palette";
 import type {
+  CindyArchiveWarning,
   CindyWorkspaceActionTarget,
   CindyWorkspaceMenuCallbacks,
   CindyWorkspaceMenuMode,
@@ -137,8 +138,16 @@ interface WebElementLike {
   click?(): void;
   focus?(): void;
   select?(): void;
-  addEventListener(type: string, listener: (event: WebEventLike) => void, capture?: boolean): void;
-  removeEventListener(type: string, listener: (event: WebEventLike) => void, capture?: boolean): void;
+  addEventListener(
+    type: string,
+    listener: (event: WebEventLike) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: (event: WebEventLike) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void;
 }
 
 interface WebDocumentLike {
@@ -161,8 +170,16 @@ interface WebDocumentLike {
   querySelectorAll?(selector: string): ArrayLike<WebElementLike>;
   createElement(tag: string): WebElementLike;
   execCommand?(commandId: string): boolean;
-  addEventListener(type: string, listener: (event: WebEventLike) => void, capture?: boolean): void;
-  removeEventListener(type: string, listener: (event: WebEventLike) => void, capture?: boolean): void;
+  addEventListener(
+    type: string,
+    listener: (event: WebEventLike) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: (event: WebEventLike) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void;
 }
 
 interface WebNavigatorLike {
@@ -211,6 +228,7 @@ export interface CindyFloatingMenuSpec {
   readonly strings: CindyStrings;
   readonly callbacks: CindyWorkspaceMenuCallbacks;
   readonly initialMode?: CindyWorkspaceMenuMode;
+  readonly initialArchiveWarnings?: readonly CindyArchiveWarning[];
 }
 
 function getWebWindow(): WebWindowLike | null {
@@ -247,20 +265,27 @@ function isImeComposing(ev: WebEventLike): boolean {
 
 const CINDY_WEB_CSS = `
 /* 1. Fail-safe scoped hiding of duplicate native model/thinking buttons on Desktop/Web.
-   Requires BOTH:
-   - data-cindy-agent-input="1" (official useComposer().context === "agent" — never New Workspace/Draft)
-   - data-cindy-pill-present="1" (live Cindy model pill is actually mounted above this exact composer)
-   So if a pill is ever absent on any tab, Paseo's native selectors stay visible as a fail-safe,
-   and "+" / mode-control (Auto) always stay visible. High specificity beats Theme Studio inline-flex. */
+   Applies via BOTH:
+   a) JS-stamped interlock attributes (data-cindy-pill-present="1" + optional data-cindy-agent-input="1")
+   b) Pure-CSS :has() fallback matching Paseo's ComposerDock adjacent-sibling pair:
+      <div (content w/ composer-track-scroll + live Cindy pill)> + <div (message-input-root)>
+   Never matches New Workspace (guarded by :not(:has([data-testid="workspace-create-submit"])))
+   or Draft composers (no AgentTracks / Cindy model pill), never leaks across split panes, and
+   beats Theme Studio's [data-testid="agent-thinking-selector"][data-ts-thinking-label]. */
 [data-cindy-agent-composer="1"],
 [${HIDDEN_SLOT_ATTR}="composer"] {
   display: none !important;
 }
-:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${AGENT_INPUT_ATTR}="1"][${PILL_PRESENT_ATTR}="1"]:not([${NATIVE_REVEAL_ATTR}="1"]) [data-testid="combined-model-selector"],
-:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${AGENT_INPUT_ATTR}="1"][${PILL_PRESENT_ATTR}="1"] [data-testid="agent-thinking-selector"],
-:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${AGENT_INPUT_ATTR}="1"][${PILL_PRESENT_ATTR}="1"] [data-testid="agent-thinking-selector"][data-ts-thinking-label],
-:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${AGENT_INPUT_ATTR}="1"][${PILL_PRESENT_ATTR}="1"]:not([${NATIVE_REVEAL_ATTR}="1"]) div:has(> [data-testid="combined-model-selector"]:only-child),
-:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${AGENT_INPUT_ATTR}="1"][${PILL_PRESENT_ATTR}="1"] div:has(> [data-testid="agent-thinking-selector"]:only-child) {
+:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${PILL_PRESENT_ATTR}="1"]:not(:has([data-testid="workspace-create-submit"])):not([${NATIVE_REVEAL_ATTR}="1"]) [data-testid="combined-model-selector"],
+:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${PILL_PRESENT_ATTR}="1"]:not(:has([data-testid="workspace-create-submit"])) [data-testid="agent-thinking-selector"],
+:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${PILL_PRESENT_ATTR}="1"]:not(:has([data-testid="workspace-create-submit"])) [data-testid="agent-thinking-selector"][data-ts-thinking-label],
+:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${PILL_PRESENT_ATTR}="1"]:not(:has([data-testid="workspace-create-submit"])):not([${NATIVE_REVEAL_ATTR}="1"]) div:has(> [data-testid="combined-model-selector"]:only-child),
+:root[${HIDE_NATIVE_ATTR}="true"] [data-testid="message-input-root"][${PILL_PRESENT_ATTR}="1"]:not(:has([data-testid="workspace-create-submit"])) div:has(> [data-testid="agent-thinking-selector"]:only-child),
+:root[${HIDE_NATIVE_ATTR}="true"] div:has([data-testid="composer-track-scroll"] :is(${CINDY_MODEL_PILL_SELECTOR})) + div [data-testid="message-input-root"]:not(:has([data-testid="workspace-create-submit"])):not([${NATIVE_REVEAL_ATTR}="1"]) [data-testid="combined-model-selector"],
+:root[${HIDE_NATIVE_ATTR}="true"] div:has([data-testid="composer-track-scroll"] :is(${CINDY_MODEL_PILL_SELECTOR})) + div [data-testid="message-input-root"]:not(:has([data-testid="workspace-create-submit"])) [data-testid="agent-thinking-selector"],
+:root[${HIDE_NATIVE_ATTR}="true"] div:has([data-testid="composer-track-scroll"] :is(${CINDY_MODEL_PILL_SELECTOR})) + div [data-testid="message-input-root"]:not(:has([data-testid="workspace-create-submit"])) [data-testid="agent-thinking-selector"][data-ts-thinking-label],
+:root[${HIDE_NATIVE_ATTR}="true"] div:has([data-testid="composer-track-scroll"] :is(${CINDY_MODEL_PILL_SELECTOR})) + div [data-testid="message-input-root"]:not(:has([data-testid="workspace-create-submit"])):not([${NATIVE_REVEAL_ATTR}="1"]) div:has(> [data-testid="combined-model-selector"]:only-child),
+:root[${HIDE_NATIVE_ATTR}="true"] div:has([data-testid="composer-track-scroll"] :is(${CINDY_MODEL_PILL_SELECTOR})) + div [data-testid="message-input-root"]:not(:has([data-testid="workspace-create-submit"])) div:has(> [data-testid="agent-thinking-selector"]:only-child) {
   display: none !important;
 }
 
@@ -763,6 +788,7 @@ function openCindyFloatingMenuAt(
     spec.initialMode === "confirm-delete" && target.allowDelete === false
       ? "menu"
       : (spec.initialMode ?? "menu");
+  let archiveWarnings: readonly CindyArchiveWarning[] = spec.initialArchiveWarnings ?? [];
   let busy = false;
   let closed = false;
 
@@ -1046,12 +1072,30 @@ function openCindyFloatingMenuAt(
               target.indicator === "waiting" ||
               target.indicator === "needs_input"
             ) {
+              archiveWarnings = [];
               mode = "confirm-archive";
               render();
               return;
             }
-            close();
-            void callbacks.onArchive(target);
+            if (busy || closed) return;
+            busy = true;
+            void callbacks
+              .onArchive(target, { force: false })
+              .then((res) => {
+                if (closed) return;
+                if (res.ok) {
+                  close();
+                } else if (res.warnings && res.warnings.length > 0) {
+                  archiveWarnings = res.warnings;
+                  mode = "confirm-archive";
+                  render();
+                } else {
+                  close();
+                }
+              })
+              .finally(() => {
+                busy = false;
+              });
           }),
         );
       }
@@ -1166,7 +1210,13 @@ function openCindyFloatingMenuAt(
       input.focus?.();
       input.select?.();
     } else if (mode === "confirm-archive") {
-      menu.appendChild(makeHeader(strings.confirmArchiveTitle, target.title));
+      const hasWarnings = archiveWarnings.length > 0;
+      menu.appendChild(
+        makeHeader(
+          hasWarnings ? strings.confirmArchiveWarningsTitle : strings.confirmArchiveTitle,
+          target.title,
+        ),
+      );
       const box = doc.createElement("div");
       box.style.padding = "4px 8px 6px";
       box.style.display = "flex";
@@ -1174,11 +1224,36 @@ function openCindyFloatingMenuAt(
       box.style.gap = "9px";
 
       const desc = doc.createElement("div");
-      desc.textContent = strings.confirmArchiveDesc;
+      desc.textContent = hasWarnings
+        ? strings.confirmArchiveWarningsDesc
+        : strings.confirmArchiveDesc;
       desc.style.fontSize = "11.5px";
       desc.style.lineHeight = "16px";
       desc.style.color = tokens.textSecondary;
       box.appendChild(desc);
+
+      if (hasWarnings) {
+        const list = doc.createElement("div");
+        list.style.display = "flex";
+        list.style.flexDirection = "column";
+        list.style.gap = "5px";
+        for (const warning of archiveWarnings) {
+          const itemEl = doc.createElement("div");
+          itemEl.textContent = warning.pluginName
+            ? `[${warning.pluginName}] ${warning.message}`
+            : `• ${warning.message}`;
+          itemEl.style.fontSize = "11px";
+          itemEl.style.lineHeight = "15px";
+          itemEl.style.color = tokens.textPrimary;
+          itemEl.style.backgroundColor = tokens.cardBg;
+          itemEl.style.border = `1px solid ${tokens.border}`;
+          itemEl.style.borderRadius = "7px";
+          itemEl.style.padding = "5px 7px";
+          itemEl.style.boxSizing = "border-box";
+          list.appendChild(itemEl);
+        }
+        box.appendChild(list);
+      }
 
       const actions = doc.createElement("div");
       actions.style.display = "flex";
@@ -1197,9 +1272,12 @@ function openCindyFloatingMenuAt(
         close();
       });
 
+      const idleConfirmLabel = hasWarnings
+        ? strings.confirmForceArchiveBtn
+        : strings.confirmArchiveBtn;
       const confirmBtn = makeButton(
-        strings.confirmArchiveBtn,
-        CINDY_COLORS.thinkingOrange,
+        idleConfirmLabel,
+        hasWarnings ? CINDY_COLORS.statusError : CINDY_COLORS.thinkingOrange,
         "#FFFFFF",
       );
       confirmBtn.addEventListener("click", (ev) => {
@@ -1209,15 +1287,27 @@ function openCindyFloatingMenuAt(
         busy = true;
         confirmBtn.textContent = strings.confirmArchivingBtn;
         confirmBtn.style.opacity = "0.75";
+        const forceNow = archiveWarnings.length > 0;
         void callbacks
-          .onArchive(target)
-          .then((ok) => {
-            if (ok && !closed) close();
+          .onArchive(target, { force: forceNow, confirmedRunning: !forceNow })
+          .then((res) => {
+            if (closed) return;
+            if (res.ok) {
+              close();
+            } else if (res.warnings && res.warnings.length > 0) {
+              archiveWarnings = res.warnings;
+              mode = "confirm-archive";
+              busy = false;
+              render();
+            }
           })
           .finally(() => {
             busy = false;
-            if (!closed) {
-              confirmBtn.textContent = strings.confirmArchiveBtn;
+            if (!closed && confirmBtn.isConnected !== false) {
+              confirmBtn.textContent =
+                archiveWarnings.length > 0
+                  ? strings.confirmForceArchiveBtn
+                  : strings.confirmArchiveBtn;
               confirmBtn.style.opacity = "1";
             }
           });
@@ -1237,12 +1327,18 @@ function openCindyFloatingMenuAt(
 
       const desc = doc.createElement("div");
       desc.textContent = target.isEmptyWorkspace
-        ? strings.confirmDeleteEmptyWorkspaceDesc
+        ? target.isManagedDirectory
+          ? strings.confirmDeleteEmptyManagedDirDesc
+          : strings.confirmDeleteEmptyWorkspaceDesc
         : target.isArchived
-          ? strings.confirmDeleteArchivedDesc
+          ? target.isManagedDirectory
+            ? strings.confirmDeleteArchivedManagedDirDesc
+            : strings.confirmDeleteArchivedDesc
           : target.kind === "worktree"
             ? strings.confirmDeleteWorktreeDesc
-            : strings.confirmDeleteLocalDesc;
+            : target.isManagedDirectory
+              ? strings.confirmDeleteManagedDirDesc
+              : strings.confirmDeleteLocalDesc;
       desc.style.fontSize = "11.5px";
       desc.style.lineHeight = "16px";
       desc.style.color = tokens.textSecondary;
@@ -1701,9 +1797,16 @@ const agentInputRefCounts = new Map<WebElementLike, number>();
 const pillPresentRefCounts = new Map<WebElementLike, number>();
 const scopeDetectedPillInputs = new Set<WebElementLike>();
 const pendingPillPresentRetries = new Set<() => void>();
+let pendingRetryEventsAttached = false;
+let pendingRetryEventHandler: ((ev: WebEventLike) => void) | null = null;
 
 function isDraftOrCreateComposer(el: WebElementLike): boolean {
   return Boolean(el.querySelector?.('[data-testid="workspace-create-submit"]'));
+}
+
+function isWorkspaceDeckBoundary(el: WebElementLike): boolean {
+  const tid = el.getAttribute("data-testid");
+  return Boolean(tid && tid.startsWith("workspace-deck-entry-"));
 }
 
 function hasCindyModelPillInScope(inputEl: WebElementLike, doc: WebDocumentLike): boolean {
@@ -1712,7 +1815,8 @@ function hasCindyModelPillInScope(inputEl: WebElementLike, doc: WebDocumentLike)
   }
   let cur = inputEl.parentElement;
   let depth = 0;
-  while (cur && cur !== doc.body && depth < 5) {
+  // ComposerDock sits ~6-7 levels above message-input-root in Paseo v0.22+.
+  while (cur && cur !== doc.body && depth < 12) {
     depth += 1;
     if (
       cur.getAttribute("role") === "dialog" ||
@@ -1728,15 +1832,45 @@ function hasCindyModelPillInScope(inputEl: WebElementLike, doc: WebDocumentLike)
     if (cur.querySelector?.(CINDY_MODEL_PILL_SELECTOR)) {
       return true;
     }
+    if (isWorkspaceDeckBoundary(cur)) {
+      break;
+    }
     cur = cur.parentElement;
   }
   return false;
+}
+
+function detachPendingRetryEvents(doc: WebDocumentLike | null): void {
+  if (!pendingRetryEventsAttached) return;
+  pendingRetryEventsAttached = false;
+  if (doc && pendingRetryEventHandler) {
+    doc.removeEventListener("visibilitychange", pendingRetryEventHandler);
+    doc.removeEventListener("focusin", pendingRetryEventHandler, { capture: true, passive: true });
+  }
+  pendingRetryEventHandler = null;
+}
+
+function syncPendingRetryEvents(): void {
+  const doc = getWebDocument();
+  if (pendingPillPresentRetries.size === 0) {
+    detachPendingRetryEvents(doc);
+    return;
+  }
+  if (!doc || pendingRetryEventsAttached) return;
+  pendingRetryEventHandler = () => {
+    if (doc.hidden) return;
+    flushPendingPillPresentRetries();
+  };
+  doc.addEventListener("visibilitychange", pendingRetryEventHandler, { passive: true });
+  doc.addEventListener("focusin", pendingRetryEventHandler, { capture: true, passive: true });
+  pendingRetryEventsAttached = true;
 }
 
 function flushPendingPillPresentRetries(): void {
   for (const retry of Array.from(pendingPillPresentRetries)) {
     retry();
   }
+  syncPendingRetryEvents();
 }
 
 function findScopedComposerInput(
@@ -1749,7 +1883,7 @@ function findScopedComposerInput(
     : fallbackId
       ? doc.getElementById(fallbackId)
       : null;
-  if (!marker) return null;
+  if (!marker || marker.isConnected === false) return null;
 
   if (typeof marker.closest === "function") {
     const direct = marker.closest('[data-testid="message-input-root"]');
@@ -1812,7 +1946,7 @@ function findScopedComposerInput(
 
   let cur = anchorEl.parentElement;
   let depth = 0;
-  const maxDepth = trackEl ? 12 : 8;
+  const maxDepth = trackEl ? 14 : 10;
   while (cur && cur !== doc.body && depth < maxDepth) {
     depth += 1;
     if (cur.getAttribute("data-testid") === "message-input-root") {
@@ -1836,6 +1970,9 @@ function findScopedComposerInput(
         const matched = pickBestVisibleInput(inputs);
         if (matched) return matched;
       }
+    }
+    if (isWorkspaceDeckBoundary(cur)) {
+      break;
     }
     cur = cur.parentElement;
   }
@@ -1886,6 +2023,7 @@ function attachScopedInputAttr(
     if (!found) return;
     taggedEl = found;
     pendingPillPresentRetries.delete(tagOnce);
+    syncPendingRetryEvents();
     const prevCount = refCounts.get(found) ?? 0;
     refCounts.set(found, prevCount + 1);
     found.setAttribute(attrName, "1");
@@ -1896,6 +2034,7 @@ function attachScopedInputAttr(
   if (!taggedEl) {
     if (options?.registerPendingRetry) {
       pendingPillPresentRetries.add(tagOnce);
+      syncPendingRetryEvents();
     }
     if (win.requestAnimationFrame) {
       rafId = win.requestAnimationFrame(() => {
@@ -1919,6 +2058,7 @@ function attachScopedInputAttr(
   return () => {
     disposed = true;
     pendingPillPresentRetries.delete(tagOnce);
+    syncPendingRetryEvents();
     if (rafId !== null && win.cancelAnimationFrame) {
       win.cancelAnimationFrame(rafId);
       rafId = null;
@@ -1958,14 +2098,17 @@ export function attachCindyAgentComposerScope(
   fallbackId: string,
 ): () => void {
   return attachScopedInputAttr(markerOrNull, fallbackId, AGENT_INPUT_ATTR, agentInputRefCounts, {
+    registerPendingRetry: true,
     onAnchor: (anchorEl) => {
       const parent = anchorEl.parentElement;
+      const parentTestId = parent?.getAttribute("data-testid") ?? "";
       if (
         parent &&
         (parent.tagName ?? "").toUpperCase() === "DIV" &&
         (parent.children?.length ?? 0) === 1 &&
-        parent.getAttribute("data-testid") !== "message-input-root" &&
-        parent.getAttribute("data-testid") !== "composer-track-scroll"
+        parentTestId !== "message-input-root" &&
+        parentTestId !== "composer-track-scroll" &&
+        parentTestId !== "plugin-toolbar-items"
       ) {
         parent.setAttribute(HIDDEN_SLOT_ATTR, "composer");
         return () => {
@@ -2009,6 +2152,7 @@ export function attachCindyPillPresentScope(
     },
     onTagged: (el) => {
       scopeDetectedPillInputs.delete(el);
+      flushPendingPillPresentRetries();
     },
     onUntagged: (el) => {
       if ((pillPresentRefCounts.get(el) ?? 0) === 0) {
@@ -2139,7 +2283,13 @@ export function openNativeModelPickerForActiveComposer(
 
   disposeNativeModelPickerReveal();
 
-  const inputs = doc.querySelectorAll?.(`[${AGENT_INPUT_ATTR}="1"]`);
+  let inputs = doc.querySelectorAll?.(`[${AGENT_INPUT_ATTR}="1"]`);
+  if (!inputs || inputs.length === 0) {
+    inputs = doc.querySelectorAll?.(`[${PILL_PRESENT_ATTR}="1"]`);
+  }
+  if (!inputs || inputs.length === 0) {
+    inputs = doc.querySelectorAll?.('[data-testid="message-input-root"]');
+  }
   if (!inputs || inputs.length === 0) return false;
 
   const vw = win.innerWidth && win.innerWidth > 0 ? win.innerWidth : 1440;
@@ -2156,7 +2306,7 @@ export function openNativeModelPickerForActiveComposer(
   const candidates: Candidate[] = [];
   for (let i = 0; i < inputs.length; i += 1) {
     const container = inputs[i];
-    if (!container || container.isConnected === false) continue;
+    if (!container || container.isConnected === false || isDraftOrCreateComposer(container)) continue;
     const rect = container.getBoundingClientRect();
     if (
       rect.width <= 0 ||
@@ -2759,6 +2909,7 @@ export function disposeAllCindyWebResources(): void {
   disposeCindyContextMenu();
   disposeNativeModelPickerReveal();
   pendingPillPresentRetries.clear();
+  detachPendingRetryEvents(getWebDocument());
   for (const el of Array.from(agentInputRefCounts.keys())) {
     el.removeAttribute(AGENT_INPUT_ATTR);
   }

@@ -484,6 +484,9 @@ export class FileService {
 
   dispose(): void {
     this.inFlightSuffixLookups.clear();
+    this.inFlightShellActions.clear();
+    this.recentFiles.clear();
+    nestedGitReposCache.clear();
     clearInstalledEditorsCache();
   }
 

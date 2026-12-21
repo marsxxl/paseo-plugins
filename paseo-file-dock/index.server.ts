@@ -1,4 +1,4 @@
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import {
   createQuotePreviewRpc,
   DEFAULT_FILE_DOCK_SETTINGS,
@@ -32,6 +32,7 @@ import {
   activateTitleNamer,
   listSafeTitleModelGroups,
   nameWorkspace,
+  pruneArchivedWorkspace,
   resetTitleNamerState,
   retitleWorkspace,
 } from "./server/title-namer";
@@ -52,33 +53,45 @@ export default function contribute(server: PluginServerContext) {
     return DEFAULT_FILE_DOCK_SETTINGS;
   };
 
+  type PaseoApi = PluginHandlerContext["paseo"];
+
   const getRegisteredProjectRoots = async (
-    paseo: { projects?: { list?: () => Promise<{ projects?: ReadonlyArray<{ projectRootPath?: string }> }> } } | undefined,
+    paseo: PaseoApi | undefined,
   ): Promise<readonly string[]> => {
     const now = Date.now();
     if (projectRootsCache && projectRootsCache.expiresAt > now) {
       return projectRootsCache.roots;
     }
-    if (!paseo?.projects?.list) return [];
-    try {
-      const res = await paseo.projects.list();
-      const roots = Array.from(
-        new Set(
-          (res.projects ?? [])
-            .map((p) => p.projectRootPath?.trim() ?? "")
-            .filter((p) => p.length > 0),
-        ),
-      );
-      projectRootsCache = { expiresAt: now + 10_000, roots };
-      return roots;
-    } catch {
-      return [];
+    if (!paseo) return [];
+    const rootSet = new Set<string>();
+    const [projectsResult, workspacesResult] = await Promise.allSettled([
+      paseo.projects?.list ? paseo.projects.list() : Promise.resolve(null),
+      paseo.workspaces?.list ? paseo.workspaces.list({ page: { limit: 100 } }) : Promise.resolve(null),
+    ]);
+    if (projectsResult.status === "fulfilled" && projectsResult.value?.projects) {
+      for (const project of projectsResult.value.projects) {
+        const root = project.projectRootPath?.trim() ?? "";
+        if (root) rootSet.add(root);
+      }
     }
+    if (workspacesResult.status === "fulfilled" && workspacesResult.value?.entries) {
+      for (const ws of workspacesResult.value.entries) {
+        const wsRecord = ws as {
+          workspaceDirectory?: string | null;
+          archivingAt?: string | null;
+          archivedAt?: string | null;
+        };
+        if (wsRecord.archivingAt || wsRecord.archivedAt) continue;
+        const dir = wsRecord.workspaceDirectory?.trim() ?? "";
+        if (dir) rootSet.add(dir);
+      }
+    }
+    const roots = Array.from(rootSet);
+    projectRootsCache = { expiresAt: now + 10_000, roots };
+    return roots;
   };
 
-  let latestPaseoRef:
-    | { projects?: { list?: () => Promise<{ projects?: ReadonlyArray<{ projectRootPath?: string }> }> } }
-    | undefined;
+  let latestPaseoRef: PaseoApi | undefined;
   const previewServer = new LocalPreviewServer();
   const fileService = new FileService(previewServer, {
     getProjectRoots: () => getRegisteredProjectRoots(latestPaseoRef),
@@ -208,12 +221,20 @@ export default function contribute(server: PluginServerContext) {
     void nameWorkspace(paseo, titleSettingsStore, agent, Date.now());
   });
 
+  const removeArchivedHook = server.addHook("workspace.archive.after", async ({ workspace }) => {
+    if (workspace?.id) {
+      pruneArchivedWorkspace(workspace.id);
+    }
+    projectRootsCache = null;
+  });
+
   server.handle(retitleWorkspaceRpc, async (input, { paseo }) => {
     return await retitleWorkspace(paseo, titleSettingsStore, input);
   });
 
   return async () => {
     removeCreatedHook();
+    removeArchivedHook();
     resetTitleNamerState();
     resetTranslatorState();
     fileService.dispose();

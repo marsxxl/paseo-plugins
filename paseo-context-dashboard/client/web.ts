@@ -1731,3 +1731,28 @@ export function disposeCenterWebToast(): void {
   g.document?.getElementById?.(PCD_TOAST_ID)?.remove?.();
   g.document?.getElementById?.(PCD_TOAST_STYLE_ID)?.remove?.();
 }
+
+interface VisibilityWebDocument {
+  hidden?: boolean;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+export function isWebDocumentHidden(): boolean {
+  if (Platform.OS !== "web") return false;
+  const doc = (globalThis as unknown as { document?: VisibilityWebDocument }).document;
+  return doc?.hidden === true;
+}
+
+export function subscribeWebVisibilityChange(onChange: (hidden: boolean) => void): () => void {
+  if (Platform.OS !== "web") return () => {};
+  const doc = (globalThis as unknown as { document?: VisibilityWebDocument }).document;
+  if (!doc?.addEventListener || !doc?.removeEventListener) return () => {};
+  const handler = () => {
+    onChange(doc.hidden === true);
+  };
+  doc.addEventListener("visibilitychange", handler);
+  return () => {
+    doc.removeEventListener?.("visibilitychange", handler);
+  };
+}

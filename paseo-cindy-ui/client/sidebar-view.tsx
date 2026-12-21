@@ -57,7 +57,11 @@ import {
   cindyUiSettings,
 } from "../shared/settings";
 import { type CindyStrings, getStrings, resolveLocale } from "./i18n";
-import { getEngineSvgIcon, hasCustomCindyIcon } from "./icons";
+import {
+  getEngineSvgIcon,
+  getRemoteSignalOverlaySvgIcon,
+  hasCustomCindyIcon,
+} from "./icons";
 import {
   CINDY_COLORS,
   type CindySurfaceTokens,
@@ -86,6 +90,8 @@ import {
   syncCindySidebarRowHoverBg,
 } from "./web";
 import {
+  type CindyArchiveResult,
+  type CindyArchiveWarning,
   type CindyWorkspaceActionTarget,
   CindyWorkspaceActionsModal,
   type CindyWorkspaceMenuCallbacks,
@@ -142,6 +148,7 @@ interface ArchivedAgentItem {
   readonly secondaryTitle: string | null;
   readonly projectName: string;
   readonly directory: string | null;
+  readonly isManagedDirectory: boolean;
   readonly provider: string | null;
   readonly model: string | null;
   readonly archivedMs: number;
@@ -169,6 +176,17 @@ function extractFolderName(cwd: string | null | undefined): string {
   if (!clean) return cwd;
   const parts = clean.split(/[\\/]/);
   return parts[parts.length - 1] || clean;
+}
+
+const GENERATED_WORKSPACE_FOLDER_RE = /^wks_[0-9a-f]{8,}$/i;
+const MANAGED_STANDALONE_PATH_RE = /(?:^|[\\/])\.paseo[\\/]workspaces[\\/]wks_[0-9a-f]+(?:[\\/]|$)/i;
+
+function isGeneratedWorkspaceFolderName(name: string | null | undefined): boolean {
+  return Boolean(name && GENERATED_WORKSPACE_FOLDER_RE.test(name.trim()));
+}
+
+function isManagedStandalonePath(dir: string | null | undefined): boolean {
+  return Boolean(dir && MANAGED_STANDALONE_PATH_RE.test(dir));
 }
 
 const BREATHING_ATTR = (
@@ -415,6 +433,27 @@ interface PrimaryAgentRowSlice {
   readonly idleActivityMs: number;
 }
 
+function extractAgentBackgroundWorkCount(a: PluginAgentSnapshot): number {
+  const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
+  if (typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn)) {
+    return Math.max(0, Math.floor(rawWaitingOn));
+  }
+  const bg = a.backgroundWork as
+    | { count?: unknown; runningCount?: unknown; heartbeatCount?: unknown }
+    | undefined;
+  if (typeof bg?.runningCount === "number" && Number.isFinite(bg.runningCount)) {
+    return Math.max(0, Math.floor(bg.runningCount));
+  }
+  if (typeof bg?.count === "number" && Number.isFinite(bg.count)) {
+    const hb =
+      typeof bg.heartbeatCount === "number" && Number.isFinite(bg.heartbeatCount)
+        ? Math.floor(bg.heartbeatCount)
+        : 0;
+    return Math.max(0, Math.floor(bg.count) - hb);
+  }
+  return 0;
+}
+
 function selectPrimaryAgent(a: PluginAgentSnapshot): PrimaryAgentRowSlice {
   const isStreaming = a.status === "running" || a.status === "initializing";
   return {
@@ -423,27 +462,7 @@ function selectPrimaryAgent(a: PluginAgentSnapshot): PrimaryAgentRowSlice {
     model: a.model,
     thinkingOptionId: a.thinkingOptionId,
     status: a.status,
-    backgroundWorkCount: (() => {
-      const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
-      if (typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn)) {
-        return Math.max(0, Math.floor(rawWaitingOn));
-      }
-      const bg = a.backgroundWork as
-        | { count?: unknown; runningCount?: unknown; heartbeatCount?: unknown }
-        | undefined;
-      if (typeof bg?.runningCount === "number" && Number.isFinite(bg.runningCount)) {
-        return Math.max(0, Math.floor(bg.runningCount));
-      }
-      if (
-        typeof bg?.heartbeatCount === "number" &&
-        Number.isFinite(bg.heartbeatCount) &&
-        typeof bg?.count === "number" &&
-        Number.isFinite(bg.count)
-      ) {
-        return Math.max(0, Math.floor(bg.count) - Math.floor(bg.heartbeatCount));
-      }
-      return 0;
-    })(),
+    backgroundWorkCount: extractAgentBackgroundWorkCount(a),
     runningFallbackStartMs: isStreaming ? parseMs(a.createdAt) : 0,
     idleActivityMs: isStreaming ? 0 : agentActivityMs(a),
   };
@@ -499,21 +518,7 @@ function rankPrimaryAgent(agent: PluginAgentSnapshot): number {
     case "initializing":
       return 5;
     case "idle": {
-      const rawWaitingOn = (agent as { waitingOn?: unknown }).waitingOn;
-      const bg = agent.backgroundWork as
-        | { count?: unknown; runningCount?: unknown; heartbeatCount?: unknown }
-        | undefined;
-      const waiting =
-        typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn)
-          ? rawWaitingOn
-          : typeof bg?.runningCount === "number" && Number.isFinite(bg.runningCount)
-            ? bg.runningCount
-            : typeof bg?.heartbeatCount === "number" &&
-                Number.isFinite(bg.heartbeatCount) &&
-                typeof bg?.count === "number" &&
-                Number.isFinite(bg.count)
-              ? Math.max(0, bg.count - bg.heartbeatCount)
-              : 0;
+      const waiting = extractAgentBackgroundWorkCount(agent);
       return waiting > 0 ? 4.5 : 4;
     }
     case "error":
@@ -870,7 +875,21 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
   const moreBtnDomId = `${rowMenuKey}-more`;
   const rowWebAttrs = useMemo(() => buildRowWebAttrs(rowMenuKey, isActive), [rowMenuKey, isActive]);
 
-  const title = (ws.title || primaryAgent?.title || ws.name || ws.projectDisplayName || ws.id).trim();
+  const isProjectless = ws.projectKey === PROJECTLESS_GROUP_KEY;
+  const isManagedDirectory =
+    ws.kind === "directory" && (isProjectless || isManagedStandalonePath(ws.directory));
+  const safeWsName = isGeneratedWorkspaceFolderName(ws.name) ? "" : ws.name;
+  const safeProjectDisplay = isProjectless
+    ? strings.sectionNoProject
+    : ws.projectDisplayName || safeWsName || strings.sectionNoProject;
+  const title = (
+    ws.title ||
+    primaryAgent?.title ||
+    safeWsName ||
+    ws.projectDisplayName ||
+    strings.sectionNoProject ||
+    ws.id
+  ).trim();
   const provider = primaryAgent?.provider ?? null;
   const modelId = primaryAgent?.model ?? null;
   const modelMeta = store.findModelInfo(provider, modelId);
@@ -897,18 +916,33 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
       hostId: ws.hostId,
       projectKey: ws.projectKey,
       title,
-      defaultName: ws.name || ws.projectDisplayName,
+      defaultName: safeWsName || ws.projectDisplayName || strings.sectionNoProject,
       hasCustomTitle: Boolean(ws.title && ws.title.trim().length > 0),
-      projectDisplayName: ws.projectDisplayName || ws.name,
+      projectDisplayName: safeProjectDisplay,
       directory: ws.directory || null,
       kind: ws.kind,
+      isManagedDirectory,
       indicator: effectiveIndicator,
       pinned: ws.pinnedAt !== null,
       isArchived: false,
       modelLabel,
       allowDelete: !isRemoteHost,
     };
-  }, [wsRef, ws, primaryAgentRef, title, compactModel, effortShort, isRunning, backgroundWorkCount, isRemoteHost]);
+  }, [
+    wsRef,
+    ws,
+    primaryAgentRef,
+    title,
+    safeWsName,
+    safeProjectDisplay,
+    isManagedDirectory,
+    strings.sectionNoProject,
+    compactModel,
+    effortShort,
+    isRunning,
+    backgroundWorkCount,
+    isRemoteHost,
+  ]);
 
   const buildMenuSpec = useCallback(
     (initialMode?: CindyWorkspaceMenuMode): CindyFloatingMenuSpec => ({
@@ -993,7 +1027,6 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
         : tokens.textSecondary;
   const useNativeProviderIcon =
     Boolean(provider) &&
-    !showRemoteArc &&
     !hasCustomCindyIcon(provider, modelId) &&
     typeof ProviderIcon === "function";
   const engineIcon = useNativeProviderIcon
@@ -1004,6 +1037,8 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
         multicolor: showBrandColor,
         gradientKey: `sb-${iconUid}`,
       });
+  const remoteOverlayIcon =
+    useNativeProviderIcon && showRemoteArc ? getRemoteSignalOverlaySvgIcon(iconColor) : null;
 
   const subtitleParts: string[] = [];
   if (displayConfig.sidebarShowModelSubtitle && (isRunning || isWaiting || isActive)) {
@@ -1153,7 +1188,21 @@ const CindyWorkspaceRowView = memo(function CindyWorkspaceRowView({
       >
         <View style={styles.iconSlot} {...breathingProps}>
           {useNativeProviderIcon && provider ? (
-            <ProviderIcon provider={provider} hostId={ws.hostId} size={14} color={iconColor} />
+            <View style={styles.nativeIconComposite}>
+              <View style={showRemoteArc ? styles.nativeIconRemoteShift : undefined}>
+                <ProviderIcon
+                  provider={provider}
+                  hostId={ws.hostId}
+                  size={showRemoteArc ? 12.5 : 14}
+                  color={iconColor}
+                />
+              </View>
+              {remoteOverlayIcon ? (
+                <View pointerEvents="none" style={styles.remoteSignalOverlay}>
+                  <Icon icon={remoteOverlayIcon} size={14} color={iconColor} />
+                </View>
+              ) : null}
+            </View>
           ) : engineIcon ? (
             <Icon icon={engineIcon} size={14} color={iconColor} />
           ) : null}
@@ -1782,7 +1831,8 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
       hasCustomTitle: false,
       projectDisplayName: item.projectName,
       directory: item.directory,
-      kind: "local",
+      kind: item.isManagedDirectory ? "directory" : "local",
+      isManagedDirectory: item.isManagedDirectory,
       indicator: "idle",
       pinned: false,
       isArchived: true,
@@ -1831,7 +1881,6 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
   const useNativeProviderIcon =
     !isEmptyWorkspace &&
     Boolean(item.provider) &&
-    !showRemoteArc &&
     !hasCustomCindyIcon(item.provider, item.model) &&
     typeof ProviderIcon === "function";
   const engineIcon =
@@ -1842,6 +1891,11 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
           remote: showRemoteArc,
           multicolor: false,
         });
+  const archivedIconColor = isActive ? tokens.textPrimary : tokens.textTertiary;
+  const archivedRemoteOverlay =
+    useNativeProviderIcon && showRemoteArc
+      ? getRemoteSignalOverlaySvgIcon(archivedIconColor)
+      : null;
 
   const subtitleParts: string[] = [];
   if (isRemoteHost && hostLabel) subtitleParts.push(hostLabel);
@@ -1902,12 +1956,21 @@ const CindyArchivedRow = memo(function CindyArchivedRow({
               color={isActive ? tokens.textPrimary : tokens.textTertiary}
             />
           ) : useNativeProviderIcon && item.provider ? (
-            <ProviderIcon
-              provider={item.provider}
-              hostId={item.hostId || undefined}
-              size={13.5}
-              color={isActive ? tokens.textPrimary : tokens.textTertiary}
-            />
+            <View style={styles.nativeIconComposite}>
+              <View style={showRemoteArc ? styles.nativeIconRemoteShift : undefined}>
+                <ProviderIcon
+                  provider={item.provider}
+                  hostId={item.hostId || undefined}
+                  size={showRemoteArc ? 12 : 13.5}
+                  color={archivedIconColor}
+                />
+              </View>
+              {archivedRemoteOverlay ? (
+                <View pointerEvents="none" style={styles.remoteSignalOverlay}>
+                  <Icon icon={archivedRemoteOverlay} size={13.5} color={archivedIconColor} />
+                </View>
+              ) : null}
+            </View>
           ) : engineIcon ? (
             <Icon
               icon={engineIcon}
@@ -2431,6 +2494,7 @@ export function createCindySidebarView(options: {
     const [fallbackModal, setFallbackModal] = useState<{
       target: CindyWorkspaceActionTarget;
       mode: CindyWorkspaceMenuMode;
+      archiveWarnings?: readonly CindyArchiveWarning[];
     } | null>(null);
 
     // Single delegated contextmenu registry for all rows (zero per-row DOM listeners)
@@ -2800,10 +2864,16 @@ export function createCindySidebarView(options: {
               if (seenIds.has(agent.id)) continue;
               seenIds.add(agent.id);
 
-              const wsName = (entry.project?.workspaceName ?? "").trim();
+              const wsNameRaw = (entry.project?.workspaceName ?? "").trim();
+              const wsName = isGeneratedWorkspaceFolderName(wsNameRaw) ? "" : wsNameRaw;
               const agentTitle = (agent.title ?? "").trim();
+              const rawFolder = extractFolderName(agent.cwd);
+              const isManagedStandalone =
+                isManagedStandalonePath(agent.cwd) || isGeneratedWorkspaceFolderName(rawFolder);
+              const explicitProjectName = (entry.project?.projectName ?? "").trim();
               const projectName =
-                (entry.project?.projectName ?? "").trim() || extractFolderName(agent.cwd);
+                explicitProjectName ||
+                (isManagedStandalone ? strings.sectionNoProject : rawFolder);
               const hasDistinctWs = Boolean(wsName && agentTitle && wsName !== agentTitle);
               const title = hasDistinctWs
                 ? wsName
@@ -2823,6 +2893,7 @@ export function createCindySidebarView(options: {
                 secondaryTitle,
                 projectName,
                 directory: agent.cwd || null,
+                isManagedDirectory: isManagedStandalone,
                 provider: agent.provider,
                 model: agent.model ?? null,
                 archivedMs,
@@ -2883,8 +2954,18 @@ export function createCindySidebarView(options: {
         const orphanShells = store.getOrphanEmptyWorkspaces();
         for (const ws of orphanShells) {
           if (wsWithArchivedAgent.has(ws.workspaceId)) continue;
-          const folderName = extractFolderName(ws.cwd) || ws.displayName;
-          const title = (ws.title || ws.displayName || folderName || ws.workspaceId).trim();
+          const rawFolder = extractFolderName(ws.cwd);
+          const isManagedStandalone =
+            isManagedStandalonePath(ws.cwd) ||
+            isGeneratedWorkspaceFolderName(rawFolder) ||
+            isGeneratedWorkspaceFolderName(ws.displayName);
+          const safeDisplayName = isGeneratedWorkspaceFolderName(ws.displayName)
+            ? ""
+            : ws.displayName;
+          const projectName = isManagedStandalone
+            ? strings.sectionNoProject
+            : rawFolder || safeDisplayName || strings.sectionNoProject;
+          const title = (ws.title || safeDisplayName || projectName || ws.workspaceId).trim();
           const key = `empty-workspace::${localHostForOrphans}::${ws.workspaceId}`;
           if (!collected.has(key)) {
             collected.set(key, {
@@ -2894,8 +2975,9 @@ export function createCindySidebarView(options: {
               workspaceId: ws.workspaceId,
               title,
               secondaryTitle: strings.archivedEmptyWorkspaceTag,
-              projectName: folderName,
+              projectName,
               directory: ws.cwd,
+              isManagedDirectory: isManagedStandalone,
               provider: null,
               model: null,
               archivedMs: parseMs(ws.archivedAt),
@@ -2929,7 +3011,13 @@ export function createCindySidebarView(options: {
           setArchivedLoading(false);
         }
       }
-    }, [paseo, store, strings.archivedEmptyWorkspaceTag, strings.archivedLoadFailed]);
+    }, [
+      paseo,
+      store,
+      strings.archivedEmptyWorkspaceTag,
+      strings.archivedLoadFailed,
+      strings.sectionNoProject,
+    ]);
 
     const handleToggleArchivedExpanded = useCallback(() => {
       setArchivedExpanded((prev) => {
@@ -3081,13 +3169,16 @@ export function createCindySidebarView(options: {
     );
 
     const handleArchive = useCallback(
-      async (target: CindyWorkspaceActionTarget): Promise<boolean> => {
+      async (
+        target: CindyWorkspaceActionTarget,
+        options?: { readonly force?: boolean; readonly confirmedRunning?: boolean },
+      ): Promise<CindyArchiveResult> => {
         if (!target.ref) {
-          if (!target.agentId) return false;
+          if (!target.agentId) return { ok: false };
           const resolved = resolveHostApi(target.hostId);
           if (!resolved.ok) {
             toast.error(strings.toastArchiveFailed);
-            return false;
+            return { ok: false };
           }
           try {
             await resolved.api.agents.ref(target.agentId).archive();
@@ -3097,17 +3188,75 @@ export function createCindySidebarView(options: {
               archivedDirtyRef.current = true;
             }
             toast.show(strings.toastArchived, { variant: "success", durationMs: 1800 });
-            return true;
+            return { ok: true };
           } catch {
             toast.error(strings.toastArchiveFailed);
-            return false;
+            return { ok: false };
           }
         }
+        const wsHandle = paseo.workspaces.ref(target.ref);
+        const normalizeWarnings = (
+          raw:
+            | ReadonlyArray<{
+                message?: unknown;
+                code?: unknown;
+                plugin?: { name?: unknown; id?: unknown };
+              }>
+            | undefined,
+        ): CindyArchiveWarning[] => {
+          if (!Array.isArray(raw)) return [];
+          const out: CindyArchiveWarning[] = [];
+          for (const w of raw) {
+            const msg = typeof w?.message === "string" ? w.message.trim() : "";
+            if (!msg) continue;
+            const code = typeof w?.code === "string" ? w.code.trim() : undefined;
+            const pluginName =
+              typeof w?.plugin?.name === "string" && w.plugin.name.trim()
+                ? w.plugin.name.trim()
+                : typeof w?.plugin?.id === "string" && w.plugin.id.trim()
+                  ? w.plugin.id.trim()
+                  : undefined;
+            out.push({
+              message: msg,
+              ...(code ? { code } : {}),
+              ...(pluginName ? { pluginName } : {}),
+            });
+          }
+          return out;
+        };
+
         try {
-          const result = await paseo.workspaces.ref(target.ref).archive();
+          let result = await wsHandle.archive(options?.force ? { force: true } : undefined);
           if (result.error) {
             toast.error(result.error);
-            return false;
+            return { ok: false };
+          }
+          if (!result.archivedAt) {
+            const warnings = normalizeWarnings(result.warnings);
+            // If the user ALREADY confirmed the running-agent prompt and the ONLY warning
+            // returned by Paseo v0.22+ is `agents.running`, proceed with `{ force: true }`
+            // immediately without asking twice. Any additional warning (dirty worktree,
+            // non-empty standalone folder, plugin hook) is surfaced for explicit Force Archive.
+            if (
+              !options?.force &&
+              options?.confirmedRunning &&
+              warnings.length > 0 &&
+              warnings.every((w) => w.code === "agents.running")
+            ) {
+              result = await wsHandle.archive({ force: true });
+              if (result.error) {
+                toast.error(result.error);
+                return { ok: false };
+              }
+            }
+          }
+          if (!result.archivedAt) {
+            const warnings = normalizeWarnings(result.warnings);
+            if (warnings.length > 0) {
+              return { ok: false, warnings };
+            }
+            toast.error(strings.toastArchiveFailed);
+            return { ok: false };
           }
           leaveWorkspaceIfActive(target.ref, target.projectKey);
           if (archivedExpandedRef.current) {
@@ -3116,10 +3265,10 @@ export function createCindySidebarView(options: {
             archivedDirtyRef.current = true;
           }
           toast.show(strings.toastArchived, { variant: "success", durationMs: 1800 });
-          return true;
+          return { ok: true };
         } catch {
           toast.error(strings.toastArchiveFailed);
-          return false;
+          return { ok: false };
         }
       },
       [leaveWorkspaceIfActive, loadArchived, paseo, resolveHostApi, toast, strings],
@@ -3368,17 +3517,16 @@ export function createCindySidebarView(options: {
 
     const handleQuickArchive = useCallback(
       (target: CindyWorkspaceActionTarget, anchorEl: unknown, anchorDomId: string) => {
-        if (
-          target.indicator === "running" ||
-          target.indicator === "waiting" ||
-          target.indicator === "needs_input"
-        ) {
+        const openArchiveConfirm = (archiveWarnings?: readonly CindyArchiveWarning[]) => {
           const spec: CindyFloatingMenuSpec = {
             target,
             tokens,
             strings,
             callbacks: menuCallbacks,
             initialMode: "confirm-archive",
+            ...(archiveWarnings && archiveWarnings.length > 0
+              ? { initialArchiveWarnings: archiveWarnings }
+              : {}),
           };
           if (
             isWebFloatingMenuSupported() &&
@@ -3386,10 +3534,22 @@ export function createCindySidebarView(options: {
           ) {
             return;
           }
-          setFallbackModal({ target, mode: "confirm-archive" });
+          setFallbackModal({ target, mode: "confirm-archive", archiveWarnings });
+        };
+
+        if (
+          target.indicator === "running" ||
+          target.indicator === "waiting" ||
+          target.indicator === "needs_input"
+        ) {
+          openArchiveConfirm();
           return;
         }
-        void handleArchive(target);
+        void handleArchive(target, { force: false }).then((res) => {
+          if (!res.ok && res.warnings && res.warnings.length > 0) {
+            openArchiveConfirm(res.warnings);
+          }
+        });
       },
       [tokens, strings, menuCallbacks, handleArchive],
     );
@@ -3709,6 +3869,7 @@ export function createCindySidebarView(options: {
         <CindyWorkspaceActionsModal
           target={fallbackModal?.target ?? null}
           initialMode={fallbackModal?.mode ?? "menu"}
+          initialArchiveWarnings={fallbackModal?.archiveWarnings}
           tokens={tokens}
           strings={strings}
           callbacks={menuCallbacks}
@@ -3862,6 +4023,25 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+  },
+  nativeIconComposite: {
+    width: 16,
+    height: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  nativeIconRemoteShift: {
+    transform: [{ translateX: -1 }, { translateY: 1.5 }],
+  },
+  remoteSignalOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   rowTextCol: {
     flex: 1,

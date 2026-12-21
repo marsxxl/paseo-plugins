@@ -10,7 +10,7 @@ import {
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Platform, Text, View } from "react-native";
+import { Platform, Text, View, type ViewProps } from "react-native";
 import {
   PROGRESS_GUIDANCE_EN,
   PROGRESS_GUIDANCE_ZH,
@@ -22,6 +22,11 @@ import {
 import { getCopy, resolveLocale } from "./i18n";
 import type { WorkProgressStore } from "./progress-store";
 import { copyWorkProgressText } from "./web";
+
+const WEB_TS_IGNORE_PROPS: Partial<ViewProps> =
+  Platform.OS === "web"
+    ? ({ dataSet: { tsIgnore: "1" } } as unknown as Partial<ViewProps>)
+    : {};
 
 export function useHydrateWorkProgressSettings(store: WorkProgressStore): void {
   const state = useSettings(workProgressSettings);
@@ -154,42 +159,44 @@ export function createSettingsScreen(store: WorkProgressStore) {
 
     if (state.status === "error" || state.status === "invalid") {
       return (
-        <ScrollView
-          style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-          contentContainerStyle={{
-            padding: layout.compact ? 16 : 24,
-            gap: 16,
-          }}
-        >
-          <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>
-            {state.error}
-          </Text>
-          <SettingsCard>
-            {state.status === "invalid" ? (
-              <SettingsAction
-                label={copy.settingsResetLabel}
-                hint={copy.settingsResetHint}
-                actionLabel={copy.settingsResetAction}
-                disabled={state.saving}
-                onPress={() => {
-                  pendingRef.current = null;
-                  void state.reset();
-                }}
-              />
-            ) : (
-              <SettingsAction
-                label={copy.settingsReloadLabel}
-                hint={copy.settingsReloadHint}
-                actionLabel={copy.settingsReloadAction}
-                disabled={state.saving}
-                onPress={() => {
-                  pendingRef.current = null;
-                  void state.reload();
-                }}
-              />
-            )}
-          </SettingsCard>
-        </ScrollView>
+        <View {...WEB_TS_IGNORE_PROPS} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+          <ScrollView
+            style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+            contentContainerStyle={{
+              padding: layout.compact ? 16 : 24,
+              gap: 16,
+            }}
+          >
+            <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>
+              {state.error}
+            </Text>
+            <SettingsCard>
+              {state.status === "invalid" ? (
+                <SettingsAction
+                  label={copy.settingsResetLabel}
+                  hint={copy.settingsResetHint}
+                  actionLabel={copy.settingsResetAction}
+                  disabled={state.saving}
+                  onPress={() => {
+                    pendingRef.current = null;
+                    void state.reset();
+                  }}
+                />
+              ) : (
+                <SettingsAction
+                  label={copy.settingsReloadLabel}
+                  hint={copy.settingsReloadHint}
+                  actionLabel={copy.settingsReloadAction}
+                  disabled={state.saving}
+                  onPress={() => {
+                    pendingRef.current = null;
+                    void state.reload();
+                  }}
+                />
+              )}
+            </SettingsCard>
+          </ScrollView>
+        </View>
       );
     }
 
@@ -205,13 +212,14 @@ export function createSettingsScreen(store: WorkProgressStore) {
     };
 
     return (
-      <ScrollView
-        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-        contentContainerStyle={{
-          padding: layout.compact ? 16 : 24,
-          gap: 16,
-        }}
-      >
+      <View {...WEB_TS_IGNORE_PROPS} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+        <ScrollView
+          style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+          contentContainerStyle={{
+            padding: layout.compact ? 16 : 24,
+            gap: 16,
+          }}
+        >
         {saveError ? (
           <View
             style={{
@@ -268,6 +276,13 @@ export function createSettingsScreen(store: WorkProgressStore) {
               hint={copy.settingsShowChatFooterHint}
               value={values.showChatFooter}
               onValueChange={(showChatFooter) => patch({ showChatFooter })}
+            />
+
+            <SettingsSwitch
+              label={copy.settingsHideNativeTaskPillLabel}
+              hint={copy.settingsHideNativeTaskPillHint}
+              value={values.hideNativeTaskPill}
+              onValueChange={(hideNativeTaskPill) => patch({ hideNativeTaskPill })}
             />
 
             <SettingsSelect<LanguageMode>
@@ -337,7 +352,8 @@ export function createSettingsScreen(store: WorkProgressStore) {
             )}
           </SettingsCard>
         </SettingsSection>
-      </ScrollView>
+        </ScrollView>
+      </View>
     );
   };
 }

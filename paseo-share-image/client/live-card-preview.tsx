@@ -6,6 +6,7 @@ import {
   type CardTheme,
   type ShareMessage,
   type ShareMode,
+  type ShareTodoItem,
 } from "../shared/contracts";
 import {
   formatLatexToUnicode,
@@ -46,6 +47,14 @@ interface CardPalette {
   mcpBadgeBg: string;
   mcpBadgeBorder: string;
   mcpBadgeFg: string;
+  todoBg: string;
+  todoBorder: string;
+  todoDoneBg: string;
+  todoDoneBorder: string;
+  todoDoneFg: string;
+  todoFailBg: string;
+  todoFailBorder: string;
+  todoFailFg: string;
 }
 
 function getCardPalette(theme: CardTheme, isTransparent: boolean): CardPalette {
@@ -75,6 +84,14 @@ function getCardPalette(theme: CardTheme, isTransparent: boolean): CardPalette {
       mcpBadgeBg: "rgba(59,130,246,0.16)",
       mcpBadgeBorder: "rgba(96,165,250,0.34)",
       mcpBadgeFg: "#93c5fd",
+      todoBg: "rgba(255,255,255,0.03)",
+      todoBorder: "rgba(255,255,255,0.09)",
+      todoDoneBg: "rgba(34,197,94,0.18)",
+      todoDoneBorder: "rgba(74,222,128,0.48)",
+      todoDoneFg: "#4ade80",
+      todoFailBg: "rgba(248,113,113,0.16)",
+      todoFailBorder: "rgba(248,113,113,0.48)",
+      todoFailFg: "#f87171",
     };
   }
   return {
@@ -102,6 +119,14 @@ function getCardPalette(theme: CardTheme, isTransparent: boolean): CardPalette {
     mcpBadgeBg: "#eff6ff",
     mcpBadgeBorder: "#bfdbfe",
     mcpBadgeFg: "#1d4ed8",
+    todoBg: "#f8fafc",
+    todoBorder: "#e2e8f0",
+    todoDoneBg: "#ecfdf5",
+    todoDoneBorder: "#86efac",
+    todoDoneFg: "#16a34a",
+    todoFailBg: "#fef2f2",
+    todoFailBorder: "#fca5a5",
+    todoFailFg: "#dc2626",
   };
 }
 
@@ -1293,6 +1318,140 @@ function buildPreviewMessageSlice(messages: readonly ShareMessage[]): {
  * Isolated memoized message tree so dragging the padding slider, editing the card title,
  * or switching backdrop presets never re-parses or reconciles Markdown blocks.
  */
+const LiveTodoChecklist = memo(function LiveTodoChecklist({
+  items,
+  maskPaths,
+  palette,
+  fontSize,
+}: {
+  items: readonly ShareTodoItem[];
+  maskPaths: boolean;
+  palette: CardPalette;
+  fontSize: number;
+}) {
+  const completedCount = items.filter((item) => item.status === "completed").length;
+  const itemFontSize = Math.max(11, fontSize - 1);
+  const itemLineHeight = Math.round(itemFontSize * 1.5);
+
+  return (
+    <View
+      style={{
+        backgroundColor: palette.todoBg,
+        borderWidth: 1,
+        borderColor: palette.todoBorder,
+        borderRadius: 10,
+        paddingHorizontal: 11,
+        paddingVertical: 9,
+        gap: 6,
+      }}
+    >
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+        }}
+      >
+        <Text style={{ fontSize: 10.5, fontWeight: "600", color: palette.textMuted }}>
+          任务清单
+        </Text>
+        <Text style={{ fontSize: 10.5, color: palette.textMuted }}>
+          {completedCount}/{items.length}
+        </Text>
+      </View>
+      <View style={{ gap: 5 }}>
+        {items.map((item, idx) => {
+          const text = maskPaths ? maskLocalPaths(item.text) : item.text;
+          const isDone = item.status === "completed";
+          const isSkipped = item.status === "skipped";
+          const isFailed = item.status === "failed";
+          const isInProgress = item.status === "in_progress";
+          const badgeBg = isDone
+            ? palette.todoDoneBg
+            : isFailed
+              ? palette.todoFailBg
+              : isInProgress
+                ? palette.mcpBadgeBg
+                : "transparent";
+          const badgeBorder = isDone
+            ? palette.todoDoneBorder
+            : isFailed
+              ? palette.todoFailBorder
+              : isInProgress
+                ? palette.mcpBadgeBorder
+                : palette.divider;
+          const badgeGlyph = isDone
+            ? "✓"
+            : isFailed
+              ? "!"
+              : isSkipped
+                ? "−"
+                : isInProgress
+                  ? "•"
+                  : "";
+          const badgeFg = isDone
+            ? palette.todoDoneFg
+            : isFailed
+              ? palette.todoFailFg
+              : isInProgress
+                ? palette.mcpBadgeFg
+                : palette.textMuted;
+
+          return (
+            <View
+              key={`${idx}:${item.text.slice(0, 24)}`}
+              style={{ flexDirection: "row", alignItems: "flex-start", gap: 7 }}
+            >
+              <View
+                style={{
+                  width: 14,
+                  height: 14,
+                  marginTop: Math.max(1, Math.round((itemLineHeight - 14) / 2)),
+                  borderRadius: 4,
+                  borderWidth: 1,
+                  borderColor: badgeBorder,
+                  backgroundColor: badgeBg,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                {badgeGlyph ? (
+                  <Text
+                    style={{
+                      fontSize: 9.5,
+                      fontWeight: "700",
+                      lineHeight: 11,
+                      color: badgeFg,
+                    }}
+                  >
+                    {badgeGlyph}
+                  </Text>
+                ) : null}
+              </View>
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: itemFontSize,
+                  lineHeight: itemLineHeight,
+                  color: isFailed
+                    ? palette.todoFailFg
+                    : isDone || isSkipped
+                      ? palette.textMuted
+                      : palette.textBody,
+                  textDecorationLine: isSkipped ? "line-through" : "none",
+                }}
+              >
+                {text}
+                {isSkipped ? " (skipped)" : isFailed ? " (failed)" : ""}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+});
+
 const PreviewMessageFlow = memo(function PreviewMessageFlow({
   messages,
   maskPaths,
@@ -1486,13 +1645,23 @@ const PreviewMessageFlow = memo(function PreviewMessageFlow({
         }
 
         return (
-          <View key={msg.id} style={{ marginTop: isNewTurn ? 8 : 0, gap: 6 }}>
-            <LiveMarkdownBody
-              text={previewText}
-              maskPaths={maskPaths}
-              palette={palette}
-              fontSize={fontSize}
-            />
+          <View key={msg.id} style={{ marginTop: isNewTurn ? 8 : 0, gap: 8 }}>
+            {msg.todoItems && msg.todoItems.length > 0 ? (
+              <LiveTodoChecklist
+                items={msg.todoItems}
+                maskPaths={maskPaths}
+                palette={palette}
+                fontSize={fontSize}
+              />
+            ) : null}
+            {previewText.trim().length > 0 ? (
+              <LiveMarkdownBody
+                text={previewText}
+                maskPaths={maskPaths}
+                palette={palette}
+                fontSize={fontSize}
+              />
+            ) : null}
             {truncatedChars > 0 ? (
               <Text style={{ fontSize: 10.5, color: palette.textMuted }}>
                 … 预览省略约 {truncatedChars.toLocaleString()} 字（导出 PNG 时完整渲染）

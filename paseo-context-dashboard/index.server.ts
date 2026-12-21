@@ -42,6 +42,7 @@ import {
   removeAgentSnapshot,
   seedAgentSnapshot,
   subscribeAgentTelemetry,
+  triggerSubscribersRefresh,
 } from "./server/telemetry-service.js";
 
 type ReceiptExportModule = typeof import("./server/receipt-export.js");
@@ -125,9 +126,11 @@ export default function contribute(server: PluginServerContext) {
       syncAgentLiveProvider(agent.id, refreshed?.agent?.provider ?? agent.provider);
       const outTok = refreshed?.agent?.lastUsage?.outputTokens ?? null;
       recordTurnEnd(agent.id, outTok, endedAtMs);
+      triggerSubscribersRefresh(agent.id, 250);
     } catch {
       syncAgentLiveProvider(agent.id, agent.provider);
       recordTurnEnd(agent.id, null, endedAtMs);
+      triggerSubscribersRefresh(agent.id, 250);
     }
   });
 

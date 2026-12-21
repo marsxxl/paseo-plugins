@@ -53,13 +53,19 @@ export interface CindyStrings {
   actionSave: string;
   confirmArchiveTitle: string;
   confirmArchiveDesc: string;
+  confirmArchiveWarningsTitle: string;
+  confirmArchiveWarningsDesc: string;
   confirmArchiveBtn: string;
+  confirmForceArchiveBtn: string;
   confirmArchivingBtn: string;
   confirmDeleteTitle: string;
   confirmDeleteWorktreeDesc: string;
   confirmDeleteLocalDesc: string;
+  confirmDeleteManagedDirDesc: string;
   confirmDeleteArchivedDesc: string;
+  confirmDeleteArchivedManagedDirDesc: string;
   confirmDeleteEmptyWorkspaceDesc: string;
+  confirmDeleteEmptyManagedDirDesc: string;
   confirmDeleteBtn: string;
   confirmDeletingBtn: string;
   toastPinned: string;
@@ -73,6 +79,7 @@ export interface CindyStrings {
   toastCopyFailed: string;
   toastNoPath: string;
   toastArchived: string;
+  toastArchiveBlocked: string;
   toastArchiveFailed: string;
   toastRestored: string;
   toastRestoredWorkspaceArchived: string;
@@ -263,17 +270,27 @@ const ZH: CindyStrings = {
   confirmArchiveTitle: "确认归档运行中的对话？",
   confirmArchiveDesc:
     "归档会立即停止正在运行的智能体（撤销或恢复归档无法续接已中断的轮次），历史记录仍会保留。",
+  confirmArchiveWarningsTitle: "归档前请确认以下提示",
+  confirmArchiveWarningsDesc:
+    "归档已被安全检查拦截。若选择「强制归档」，将继续执行并可能停止任务或清理对应工作区目录：",
   confirmArchiveBtn: "确认归档",
+  confirmForceArchiveBtn: "强制归档",
   confirmArchivingBtn: "归档中…",
   confirmDeleteTitle: "确认永久删除此对话？",
   confirmDeleteWorktreeDesc:
     "将彻底清除此工作区下所有对话记录（不可恢复），并移除对应的 Git worktree 临时目录。",
   confirmDeleteLocalDesc:
     "将彻底清除此工作区下所有对话记录（不可恢复），不会删除本地项目文件夹。",
+  confirmDeleteManagedDirDesc:
+    "将彻底清除此独立工作区下所有对话记录（不可恢复），且 Paseo 会删除其托管的独立文件夹（~/.paseo/workspaces/…）及其中文件。",
   confirmDeleteArchivedDesc:
     "将从 Paseo 历史记录中永久删除此已归档会话（不可恢复），不会删除本地项目文件夹。",
+  confirmDeleteArchivedManagedDirDesc:
+    "将从 Paseo 历史记录中永久删除此已归档独立会话（不可恢复）；若归档时已清理托管文件夹，对应文件无法找回。",
   confirmDeleteEmptyWorkspaceDesc:
     "将永久移除此已归档的空工作区残留记录（内部无对话内容），不会删除本地项目文件夹。",
+  confirmDeleteEmptyManagedDirDesc:
+    "将永久移除此已归档的独立空工作区残留记录（内部无对话内容）。",
   confirmDeleteBtn: "确认删除",
   confirmDeletingBtn: "删除中…",
   toastPinned: "已置顶到顶部",
@@ -287,6 +304,7 @@ const ZH: CindyStrings = {
   toastCopyFailed: "复制失败",
   toastNoPath: "该工作区没有本地路径",
   toastArchived: "已归档该对话",
+  toastArchiveBlocked: "归档已被安全检查拦截，请确认提示后再强制归档",
   toastArchiveFailed: "归档失败",
   toastRestored: "已恢复该对话",
   toastRestoredWorkspaceArchived:
@@ -414,9 +432,9 @@ const ZH: CindyStrings = {
   settingsLanguageAuto: "跟随 Paseo",
   settingsPurgeDeletedLabel: "物理清理已归档空工作区残留",
   settingsPurgeDeletedHint: (count) =>
-    `当前检测到 ${count} 条无对话内容的已归档空工作区壳子；已删除项会在下次退出/重启 Paseo 时自动物理清零，也可在无运行中对话时点击此按钮立刻全部物理清除（将短暂重启本地服务，终端不受影响，绝不碰本地文件夹）。`,
+    `当前检测到 ${count} 条无对话内容的已归档空工作区壳子（已在命令中心隐藏）。在无运行中对话时点击此按钮即可立刻从磁盘物理清除（将短暂重启本地服务，终端不受影响，绝不碰本地项目文件夹）。`,
   settingsPurgeDeletedEmptyHint:
-    "当前没有残留的无对话空工作区壳子；今后永久删除对话时会自动隐藏空壳，并在退出/重启 Paseo 时自动物理清零。",
+    "当前没有残留的无对话空工作区壳子；今后永久删除对话时会自动在命令中心隐藏空壳，可随时回到此处在无运行任务时点击「立即清理」物理清零。",
   settingsPurgeDeletedActionLabel: (count) => `立即清理 (${count})`,
   settingsPurgeDeletedEmptyActionLabel: "无残留",
   settingsPurgeDeletedBusyLabel: "清理中…",
@@ -482,17 +500,27 @@ const EN: CindyStrings = {
   confirmArchiveTitle: "Archive active conversation?",
   confirmArchiveDesc:
     "Archiving will stop any running agent (Undo or Restore cannot resume a stopped turn). Conversation history is preserved.",
+  confirmArchiveWarningsTitle: "Review warnings before archiving",
+  confirmArchiveWarningsDesc:
+    "Archiving was blocked by the checks below. Choosing Force Archive will proceed anyway and may stop active work or remove workspace files:",
   confirmArchiveBtn: "Archive",
+  confirmForceArchiveBtn: "Force Archive",
   confirmArchivingBtn: "Archiving…",
   confirmDeleteTitle: "Delete permanently?",
   confirmDeleteWorktreeDesc:
     "Permanently deletes all sessions and removes the Git worktree directory. This cannot be undone.",
   confirmDeleteLocalDesc:
     "Permanently deletes all sessions in this workspace from Paseo history. Your local directory is untouched.",
+  confirmDeleteManagedDirDesc:
+    "Permanently deletes all sessions in this standalone workspace and removes Paseo's managed folder (~/.paseo/workspaces/…) along with its files. This cannot be undone.",
   confirmDeleteArchivedDesc:
     "Permanently deletes this archived session from Paseo history. Your local directory is untouched.",
+  confirmDeleteArchivedManagedDirDesc:
+    "Permanently deletes this archived standalone session from Paseo history. Files in Paseo-managed folders removed during archive cannot be recovered.",
   confirmDeleteEmptyWorkspaceDesc:
     "Permanently removes this empty archived workspace shell (no conversations inside). Your local directory is untouched.",
+  confirmDeleteEmptyManagedDirDesc:
+    "Permanently removes this empty archived standalone workspace shell (no conversations inside).",
   confirmDeleteBtn: "Delete",
   confirmDeletingBtn: "Deleting…",
   toastPinned: "Pinned to top",
@@ -506,6 +534,7 @@ const EN: CindyStrings = {
   toastCopyFailed: "Failed to copy",
   toastNoPath: "No local directory path available",
   toastArchived: "Conversation archived",
+  toastArchiveBlocked: "Archive blocked by safety checks — review warnings to force archive",
   toastArchiveFailed: "Failed to archive conversation",
   toastRestored: "Conversation restored",
   toastRestoredWorkspaceArchived:
@@ -637,9 +666,9 @@ const EN: CindyStrings = {
   settingsLanguageAuto: "Follow Paseo",
   settingsPurgeDeletedLabel: "Purge empty archived workspace shells",
   settingsPurgeDeletedHint: (count) =>
-    `${count} empty archived workspace shell(s) on disk (no conversations inside). Deleted shells auto-purge on next Paseo quit/restart, or click to physically remove all of them now when no conversations are running (briefly restarts local daemon; terminals & local files are untouched).`,
+    `${count} empty archived workspace shell(s) on disk (already hidden in Command Center). Click to physically remove them when no conversations are running (briefly restarts local daemon; terminals & local project folders are untouched).`,
   settingsPurgeDeletedEmptyHint:
-    "No empty archived workspace shells on disk. Newly deleted conversations are auto-hidden in Command Center and physically purged on next Paseo quit/restart.",
+    "No empty archived workspace shells on disk. Newly deleted conversations are auto-hidden in Command Center and can be physically purged here anytime when idle.",
   settingsPurgeDeletedActionLabel: (count) => `Purge now (${count})`,
   settingsPurgeDeletedEmptyActionLabel: "Clean",
   settingsPurgeDeletedBusyLabel: "Purging…",

@@ -567,7 +567,7 @@ const SELECTED_WORKSPACE_TAB_SELECTOR = [
 const AGENT_TAB_EXACT_PREFIX = "workspace-tab-agent_";
 const WORKSPACE_TAB_PREFIX = "workspace-tab-";
 const NON_AGENT_TAB_PREFIX_RE =
-  /^(?:terminal|file|panel|plugin|diff|browser|preview|settings|search|git|explorer)(?:[_:-]|$)/i;
+  /^(?:terminal|file|files|panel|plugin|diff|browser|preview|settings|search|git|explorer|changes_tree|working_diff|commit_diff|pull_request|setup|provider_subagent)(?:[_:-]|$)/i;
 const DECK_PREFIX = "workspace-deck-entry-";
 const SCAN_THROTTLE_MS = 200;
 const COPIED_RESET_MS = 1_500;
@@ -1121,6 +1121,9 @@ const SKIP_TEXT_TESTIDS = new Set([
   "turn-working-indicator",
   "code-copy-button",
   "copy-button",
+  "attachment-line",
+  "attachment-summary",
+  "attachment-list",
 ]);
 
 const DEFAULT_SNIPPET_NON_WS_BUDGET = 420;
@@ -1789,7 +1792,7 @@ export function installTurnFooterActionsBridge(
       // Catch RetainedPanel workspace/tab switches that toggle visibility via inline style without mutating aria-hidden.
       if (
         el?.closest?.(
-          '[data-testid^="workspace-tab-"], [data-testid^="sidebar-workspace-row-"], [data-testid^="sidebar-agent-row-"]',
+          '[data-testid^="workspace-tab-"], [data-testid^="sidebar-workspace-row-"]',
         )
       ) {
         scheduleScan();

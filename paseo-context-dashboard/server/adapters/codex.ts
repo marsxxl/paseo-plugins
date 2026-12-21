@@ -31,6 +31,7 @@ import {
   setBoundedCache,
   shortFileName,
   summarizeSpeedSamples,
+  summarizeTrendCompactions,
   truncateLabel,
   type AgentMatchHint,
   type ParsedSessionLog,
@@ -46,6 +47,7 @@ const MAX_ACTIVE_HOGS = 32;
 const KEEP_TOP_HOGS = 14;
 
 const parsedCache = new Map<string, { mtimeMs: number; size: number; parsed: ParsedSessionLog }>();
+const parsedInFlight = new Map<string, Promise<ParsedSessionLog | null>>();
 
 interface CodexFileEntry {
   path: string;
@@ -90,6 +92,7 @@ export function invalidateCodexPathCaches(): void {
   codexFilesInFlight = null;
   agentPathCache.clear();
   parsedCache.clear();
+  parsedInFlight.clear();
 }
 
 function codexHomeDir(): string {
@@ -208,12 +211,13 @@ export async function resolveCodexSessionPath(hint: AgentMatchHint): Promise<str
       for (const sid of directIds) {
         const match = codexFilesCache.files.find((f) => basename(f.path).includes(sid));
         if (match && (await safeStat(match.path))) {
-          setBoundedCache(
-            agentPathCache,
-            hint.agentId,
-            { path: match.path, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-            256,
-          );
+          cacheAgentPath({
+            path: match.path,
+            exact: true,
+            checkedAtMs: Date.now(),
+            sessionKey,
+            updatedAt: hint.updatedAt,
+          });
           return match.path;
         }
       }
@@ -421,6 +425,29 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
     return cached.parsed;
   }
+
+  const inFlightKey = `${startEpoch}\0${filePath}:${st.mtimeMs}:${st.size}`;
+  const existingJob = parsedInFlight.get(inFlightKey);
+  if (existingJob) {
+    return existingJob;
+  }
+
+  const job = parseCodexSessionFileUncached(filePath, st, startEpoch);
+  parsedInFlight.set(inFlightKey, job);
+  try {
+    return await job;
+  } finally {
+    if (parsedInFlight.get(inFlightKey) === job) {
+      parsedInFlight.delete(inFlightKey);
+    }
+  }
+}
+
+async function parseCodexSessionFileUncached(
+  filePath: string,
+  st: { mtimeMs: number; size: number },
+  startEpoch: number,
+): Promise<ParsedSessionLog | null> {
 
   let modelId: string | null = null;
   let reportedContextWindow: number | null = null;
@@ -851,6 +878,8 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
       pct: latestContextTokens > 0 ? Math.round((h.tokens / latestContextTokens) * 1000) / 10 : 0,
     }));
 
+  const fullCompactions = summarizeTrendCompactions(trend);
+
   const parsed: ParsedSessionLog = {
     provider: "codex",
     logPath: filePath,
@@ -875,8 +904,8 @@ export async function parseCodexSessionFile(filePath: string): Promise<ParsedSes
     estimatedTurnsRemaining: null,
     avgGrowthPerTurn: null,
     lastStepDeltaTokens: trend.length > 0 ? (trend[trend.length - 1]?.deltaTokens ?? 0) : 0,
-    compactionCount: trend.filter((pt) => pt.isCompaction).length,
-    lastCompactionDropPct: null,
+    compactionCount: fullCompactions.compactionCount,
+    lastCompactionDropPct: fullCompactions.lastCompactionDropPct,
     topHogs,
     ...speedSummary,
   };

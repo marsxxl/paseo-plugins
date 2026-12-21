@@ -15,44 +15,96 @@ export interface EditorLaunchCommand {
   readonly detached?: boolean;
 }
 
+type LineJumpMode = "goto" | "colon" | "jetbrains" | "none";
+
 interface EditorSpec {
   readonly macApps: readonly string[];
   readonly macBundledClis?: readonly string[];
+  /** Explicit extra macOS CLI relative paths under /Applications & ~/Applications (e.g. legacy bundle rename). */
+  readonly macExtraBundledClis?: readonly string[];
   readonly commands: readonly string[];
   readonly kind: "gui" | "electron" | "terminal";
-  readonly supportsGoto?: boolean;
+  readonly lineJumpMode: LineJumpMode;
   readonly windowsFolders?: readonly (readonly string[])[];
   readonly windowsExes?: readonly string[];
 }
 
 const EDITOR_SPECS: Readonly<Record<NonSystemEditorId, EditorSpec>> = {
+  // On macOS, Antigravity IDE ships `Antigravity IDE.app` and `antigravity-ide`.
+  // NEVER probe or invoke the standalone `agy` CLI agent binary.
+  antigravity: {
+    macApps: ["Antigravity IDE"],
+    macBundledClis: ["Contents/Resources/app/bin/antigravity-ide"],
+    macExtraBundledClis: ["Antigravity.app/Contents/Resources/app/bin/antigravity"],
+    commands: ["antigravity-ide", "antigravity"],
+    kind: "electron",
+    lineJumpMode: "goto",
+    windowsFolders: [["Antigravity IDE"], ["Antigravity"]],
+    windowsExes: ["Antigravity IDE.exe", "antigravity-ide.cmd", "Antigravity.exe", "antigravity.cmd"],
+  },
   cursor: {
     macApps: ["Cursor"],
     macBundledClis: ["Contents/Resources/app/bin/cursor"],
     commands: ["cursor"],
     kind: "electron",
-    supportsGoto: true,
+    lineJumpMode: "goto",
     windowsFolders: [["Cursor"]],
     windowsExes: ["Cursor.exe", "cursor.cmd"],
   },
   vscode: {
-    macApps: ["Visual Studio Code", "Visual Studio Code - Insiders"],
+    macApps: ["Visual Studio Code"],
+    macBundledClis: ["Contents/Resources/app/bin/code"],
+    commands: ["code"],
+    kind: "electron",
+    lineJumpMode: "goto",
+    windowsFolders: [["Microsoft VS Code"]],
+    windowsExes: ["Code.exe", "code.cmd"],
+  },
+  "vscode-insiders": {
+    macApps: ["Visual Studio Code - Insiders"],
     macBundledClis: [
       "Contents/Resources/app/bin/code",
       "Contents/Resources/app/bin/code-insiders",
     ],
-    commands: ["code", "code-insiders"],
+    commands: ["code-insiders"],
     kind: "electron",
-    supportsGoto: true,
-    windowsFolders: [["Microsoft VS Code"]],
-    windowsExes: ["Code.exe", "code.cmd"],
+    lineJumpMode: "goto",
+    windowsFolders: [["Microsoft VS Code Insiders"]],
+    windowsExes: ["Code - Insiders.exe", "code-insiders.cmd"],
+  },
+  vscodium: {
+    macApps: ["VSCodium"],
+    macBundledClis: ["Contents/Resources/app/bin/codium"],
+    commands: ["codium"],
+    kind: "electron",
+    lineJumpMode: "goto",
+    windowsFolders: [["VSCodium"]],
+    windowsExes: ["VSCodium.exe", "codium.cmd"],
+  },
+  kiro: {
+    macApps: ["Kiro"],
+    macBundledClis: ["Contents/Resources/app/bin/kiro"],
+    commands: ["kiro"],
+    kind: "electron",
+    lineJumpMode: "goto",
+    windowsFolders: [["Kiro"]],
+    windowsExes: ["Kiro.exe", "kiro.cmd"],
+  },
+  trae: {
+    macApps: ["Trae"],
+    macBundledClis: ["Contents/Resources/app/bin/trae"],
+    commands: ["trae"],
+    kind: "electron",
+    lineJumpMode: "goto",
+    windowsFolders: [["Trae"]],
+    windowsExes: ["Trae.exe", "trae.cmd"],
   },
   zed: {
     macApps: ["Zed", "Zed Preview"],
     macBundledClis: ["Contents/MacOS/cli"],
     commands: ["zed", "zeditor"],
     kind: "gui",
-    supportsGoto: true,
+    lineJumpMode: "colon",
     windowsFolders: [["Zed"]],
     windowsExes: ["Zed.exe", "zed.exe"],
   },
@@ -61,7 +113,7 @@ const EDITOR_SPECS: Readonly<Record<NonSystemEditorId, EditorSpec>> = {
     macBundledClis: ["Contents/SharedSupport/bin/subl"],
     commands: ["subl"],
     kind: "gui",
-    supportsGoto: true,
+    lineJumpMode: "colon",
     windowsFolders: [["Sublime Text"]],
     windowsExes: ["subl.exe", "sublime_text.exe"],
   },
@@ -69,54 +121,81 @@ const EDITOR_SPECS: Readonly<Record<NonSystemEditorId, EditorSpec>> = {
     macApps: ["Xcode"],
     commands: ["xed"],
     kind: "gui",
-    supportsGoto: false,
+    lineJumpMode: "none",
+  },
+  "android-studio": {
+    macApps: ["Android Studio"],
+    macBundledClis: ["Contents/MacOS/studio"],
+    commands: ["studio", "studio64"],
+    kind: "gui",
+    lineJumpMode: "jetbrains",
+    windowsFolders: [["Android", "Android Studio"]],
+    windowsExes: ["studio64.exe", "studio.exe"],
   },
   webstorm: {
     macApps: ["WebStorm"],
-    commands: ["webstorm"],
+    macBundledClis: ["Contents/MacOS/webstorm"],
+    commands: ["webstorm", "webstorm64"],
     kind: "gui",
-    supportsGoto: false,
+    lineJumpMode: "jetbrains",
+    windowsFolders: [["JetBrains", "WebStorm"]],
+    windowsExes: ["webstorm64.exe", "webstorm.exe"],
   },
   idea: {
     macApps: ["IntelliJ IDEA", "IntelliJ IDEA CE", "IntelliJ IDEA Ultimate"],
-    commands: ["idea"],
+    macBundledClis: ["Contents/MacOS/idea"],
+    commands: ["idea", "idea64"],
     kind: "gui",
-    supportsGoto: false,
+    lineJumpMode: "jetbrains",
+    windowsFolders: [["JetBrains", "IntelliJ IDEA"]],
+    windowsExes: ["idea64.exe", "idea.exe"],
   },
   pycharm: {
     macApps: ["PyCharm", "PyCharm CE", "PyCharm Professional"],
-    commands: ["pycharm"],
+    macBundledClis: ["Contents/MacOS/pycharm"],
+    commands: ["pycharm", "pycharm64"],
     kind: "gui",
-    supportsGoto: false,
+    lineJumpMode: "jetbrains",
+    windowsFolders: [["JetBrains", "PyCharm"]],
+    windowsExes: ["pycharm64.exe", "pycharm.exe"],
   },
   goland: {
     macApps: ["GoLand"],
-    commands: ["goland"],
+    macBundledClis: ["Contents/MacOS/goland"],
+    commands: ["goland", "goland64"],
     kind: "gui",
-    supportsGoto: false,
+    lineJumpMode: "jetbrains",
+    windowsFolders: [["JetBrains", "GoLand"]],
+    windowsExes: ["goland64.exe", "goland.exe"],
   },
   nvim: {
     macApps: [],
     commands: ["nvim"],
     kind: "terminal",
-    supportsGoto: true,
+    lineJumpMode: "colon",
     windowsExes: ["nvim.exe"],
   },
   vim: {
     macApps: [],
     commands: ["vim"],
     kind: "terminal",
-    supportsGoto: true,
+    lineJumpMode: "colon",
     windowsExes: ["vim.exe"],
   },
 };
 
 export const NON_SYSTEM_EDITORS: readonly NonSystemEditorId[] = [
+  "antigravity",
   "cursor",
   "vscode",
+  "vscode-insiders",
+  "vscodium",
+  "kiro",
+  "trae",
   "zed",
   "sublime",
   "xcode",
+  "android-studio",
   "webstorm",
   "idea",
   "pycharm",
@@ -189,19 +268,53 @@ function findMacAppBundle(appNames: readonly string[]): string | null {
 }
 
 function findMacBundledCli(spec: EditorSpec): string | null {
-  if (!spec.macBundledClis || spec.macBundledClis.length === 0) return null;
   const roots = ["/Applications", join(homedir(), "Applications")];
-  for (const appName of spec.macApps) {
+  if (spec.macBundledClis && spec.macBundledClis.length > 0) {
+    for (const appName of spec.macApps) {
+      for (const root of roots) {
+        const bundle = join(root, `${appName}.app`);
+        if (!existsSync(bundle)) continue;
+        for (const rel of spec.macBundledClis) {
+          const candidate = join(bundle, rel);
+          if (isExecutableFile(candidate)) return candidate;
+        }
+      }
+    }
+  }
+  if (spec.macExtraBundledClis && spec.macExtraBundledClis.length > 0) {
     for (const root of roots) {
-      const bundle = join(root, `${appName}.app`);
-      if (!existsSync(bundle)) continue;
-      for (const rel of spec.macBundledClis) {
-        const candidate = join(bundle, rel);
+      for (const rel of spec.macExtraBundledClis) {
+        const candidate = join(root, rel);
         if (isExecutableFile(candidate)) return candidate;
       }
     }
   }
   return null;
+}
+
+function isTrustedMacCli(cli: string, editor: NonSystemEditorId, spec: EditorSpec): boolean {
+  try {
+    const real = realpathSync(cli);
+    if (real.includes(".app/")) return true;
+    if (spec.lineJumpMode === "jetbrains" && real.includes("JetBrains/Toolbox/")) return true;
+    const base = basename(cli).toLowerCase();
+    return (
+      editor === "zed" ||
+      base === "antigravity-ide" ||
+      base === "code-insiders" ||
+      base === "codium" ||
+      base === "kiro" ||
+      base === "trae" ||
+      base === "studio" ||
+      base === "studio64" ||
+      base === "webstorm" ||
+      base === "pycharm" ||
+      base === "goland" ||
+      base === "idea"
+    );
+  } catch {
+    return false;
+  }
 }
 
 function findWindowsExecutable(spec: EditorSpec): string | null {
@@ -289,39 +402,37 @@ export function resolveEditorLaunch(
     return buildTerminalCommand(resolvedBin, targetPath, lineStart, platform);
   }
 
-  // Prefer CLI when line jump is requested on editors that support `--goto` / `path:line`.
-  if (lineStart && lineStart > 0 && spec.supportsGoto) {
+  // Prefer CLI when line jump is requested on editors that support `--goto`, `path:line`, or `--line`.
+  if (lineStart && lineStart > 0 && spec.lineJumpMode !== "none") {
     const cli =
       platform === "win32"
         ? findWindowsExecutable(spec)
-        : (findCommandOnPath(spec.commands, platform) ??
-          (platform === "darwin" ? findMacBundledCli(spec) : null));
-    if (cli) {
-      const validMacCli =
-        platform !== "darwin" ||
-        (() => {
-          try {
-            return realpathSync(cli).includes(".app/") || basename(cli) === "zed";
-          } catch {
-            return true;
-          }
-        })();
-      if (validMacCli) {
-        if (editor === "cursor" || editor === "vscode") {
-          return {
-            command: cli,
-            args: ["--goto", `${targetPath}:${lineStart}`],
-            supportsGoto: true,
-            detached: true,
-          };
-        }
+        : platform === "darwin"
+          ? (findMacBundledCli(spec) ?? findCommandOnPath(spec.commands, platform))
+          : findCommandOnPath(spec.commands, platform);
+    if (cli && (platform !== "darwin" || isTrustedMacCli(cli, editor, spec))) {
+      if (spec.lineJumpMode === "goto") {
         return {
           command: cli,
-          args: [`${targetPath}:${lineStart}`],
+          args: ["--goto", `${targetPath}:${lineStart}`],
           supportsGoto: true,
           detached: true,
         };
       }
+      if (spec.lineJumpMode === "jetbrains") {
+        return {
+          command: cli,
+          args: ["--line", String(lineStart), targetPath],
+          supportsGoto: true,
+          detached: true,
+        };
+      }
+      return {
+        command: cli,
+        args: [`${targetPath}:${lineStart}`],
+        supportsGoto: true,
+        detached: true,
+      };
     }
   }
 
@@ -330,16 +441,13 @@ export function resolveEditorLaunch(
     if (bundle) {
       return { command: "open", args: ["-a", bundle, targetPath] };
     }
+    const bundledCli = findMacBundledCli(spec);
+    if (bundledCli) {
+      return { command: bundledCli, args: [targetPath], detached: true };
+    }
     const cli = findCommandOnPath(spec.commands, platform);
-    if (cli) {
-      try {
-        const real = realpathSync(cli);
-        if (real.includes(".app/") || editor === "zed") {
-          return { command: cli, args: [targetPath], detached: true };
-        }
-      } catch {
-        // Ignore invalid shim
-      }
+    if (cli && isTrustedMacCli(cli, editor, spec)) {
+      return { command: cli, args: [targetPath], detached: true };
     }
     return null;
   }

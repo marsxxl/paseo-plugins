@@ -245,6 +245,35 @@ function collectSecondarySessionIds(
   }
 }
 
+function resolveHomeExpandedPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return os.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return path.resolve(trimmed);
+}
+
+function resolveAttributedProvider(rawProvider: string | null | undefined): string {
+  const norm = (rawProvider ?? "").trim().toLowerCase();
+  if (!norm) return "paseo";
+  if (norm === "claude" || norm.startsWith("claude")) return "claude";
+  if (norm === "codex" || norm.startsWith("codex")) return "codex";
+  if (norm === "antigravity" || norm.startsWith("antigravity") || norm === "agy") {
+    return "antigravity";
+  }
+  return norm;
+}
+
+function isKnownProviderSource(provider: string): provider is ChatProviderSource {
+  return (
+    provider === "paseo" ||
+    provider === "claude" ||
+    provider === "codex" ||
+    provider === "antigravity"
+  );
+}
+
 function isMatchingTranscriptProvider(
   transcriptProvider: ChatProviderSource,
   agentProvider: string,
@@ -2029,7 +2058,11 @@ export class SearchService {
   }
 
   private async discoverAntigravityFiles(deadlineMs?: number): Promise<DiscoveryOutcome> {
-    const brainRoot = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
+    const rawAgyHome = process.env.ANTIGRAVITY_HOME?.trim();
+    const agyHome = rawAgyHome
+      ? resolveHomeExpandedPath(rawAgyHome)
+      : path.join(os.homedir(), ".gemini", "antigravity-cli");
+    const brainRoot = path.join(agyHome, "brain");
     let dirs;
     try {
       dirs = await fs.readdir(brainRoot, { withFileTypes: true });
@@ -2988,7 +3021,8 @@ export class SearchService {
     const collectCap = Math.min(effectiveLimit * 3, 450);
 
     const scanMessages = (params: {
-      provider: ChatProviderSource;
+      provider: string;
+      statsProvider?: ChatProviderSource;
       sessionId: string;
       sessionTitle: string;
       workspaceName: string;
@@ -2998,6 +3032,9 @@ export class SearchService {
       sourceFile?: string;
       messages: readonly IndexedMessage[];
     }) => {
+      const statsKey: ChatProviderSource =
+        params.statsProvider ??
+        (isKnownProviderSource(params.provider) ? params.provider : "paseo");
       let sessionHits = 0;
       for (let i = params.messages.length - 1; i >= 0; i -= 1) {
         const msg = params.messages[i];
@@ -3036,7 +3073,7 @@ export class SearchService {
         }
 
         totalMatches += 1;
-        statsMap[params.provider].hitsFound += 1;
+        statsMap[statsKey].hitsFound += 1;
 
         if (sessionHits >= MAX_HITS_PER_SESSION) {
           truncated = true;
@@ -3101,7 +3138,8 @@ export class SearchService {
           linkedAgent?.title ||
           makeTitleFromMessages(session.messages, workspaceName, session.firstUserText);
         scanMessages({
-          provider: "paseo",
+          provider: resolveAttributedProvider(linkedAgent?.provider),
+          statsProvider: "paseo",
           sessionId: session.agentId,
           sessionTitle,
           workspaceName,
@@ -3243,7 +3281,8 @@ export class SearchService {
             scannedSessions += 1;
             statsMap.paseo.filesScanned += 1;
             scanMessages({
-              provider: "paseo",
+              provider: resolveAttributedProvider(agent.provider),
+              statsProvider: "paseo",
               sessionId: agent.agentId,
               sessionTitle: agent.title,
               workspaceName: agent.workspaceName,

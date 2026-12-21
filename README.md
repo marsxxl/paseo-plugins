@@ -10,14 +10,14 @@ A curated monorepo of 8 lightweight, productivity-focused plugins for [Paseo](ht
 
 ---
 
-## What's New (Paseo 0.21.6 SDK)
+## What's New (Paseo 0.22.1 SDK)
 
-- **All 8 plugins**: Upgraded to `@getpaseo/plugin@0.21.6`, added explicit `gitFiles` packaging allowlists, completed bilingual `OVERVIEW.zh-CN.md` documentation for all 8 plugins, unified calibrated optical UI & centered toast polish, and added root npm workspaces (`npm run typecheck`).
-- **Context Dashboard**: Fully removed all account/plan quota collection, probing, and display across all providers for strict account safety, focusing purely on local read-only context, token, speed, global analytics, and shareable receipts.
-- **File & Chat Dock**: Added file-chip hover preview cards, auto-detected external IDE/editor launch (Cursor, VS Code, Zed, Sublime Text, Xcode, JetBrains, Neovim, Vim) with line-number jump, split-editor open action, native PDF file preview panel, streaming OpenAI-compatible selection translation (with daemon-local `0600` API key storage & Google/Antigravity host blocking), and grouped safe model presets for workspace auto-naming.
-- **Tasks Board**: Added Grouped Overview sidebar card style, non-marking in-board conversation preview, and customizable Paseo-scoped `H`/`J`/`K`/`L` navigation keybindings.
-- **Cindy UI**: Added empty archived workspace tombstone tracking & one-click physical purge (with running-agent safety guard and daemon-shutdown auto-flush) plus cleaner collapsible model groups.
-- **Work Progress**: Added a docked collapsible chat-footer progress bar (auto-yielding for permission/question prompts) and waiting-for-input sidebar badges.
+- **All 8 plugins**: Upgraded to `@getpaseo/plugin@0.22.1` (including per-plugin lockfiles), added English default `1600×1000` showcase screenshots paired with localized `zh-CN` showcase media in `translations["zh-CN"].media`, refined `OVERVIEW.md` / `OVERVIEW.zh-CN.md`, and audited compatibility across all Paseo 0.22 UI & runtime changes.
+- **Work Progress**: Keeps the enhanced multi-provider progress pill, live timeline milestone card, and docked chat-footer progress bar while automatically hiding Paseo 0.22's duplicate built-in task pill (with an option in Settings to keep native visible), plus full structured `skipped` / `failed` status parsing.
+- **Cindy UI**: Fixed hiding of Paseo 0.22's native model & thinking buttons when the unified model picker is active, added standalone `No Project` workspace grouping, pre-archive safety warning checks / Force Archive confirmation, managed folder delete confirmation, and `workspaces.v2.json` compatibility.
+- **Tasks Board**: Added a dedicated `No project` filter pill for standalone workspaces, refreshed task archive/unarchive handling for Paseo 0.22, and preserved Grouped Overview sidebar cards, non-marking in-board preview, and customizable `H`/`J`/`K`/`L` navigation.
+- **Context Dashboard**: Strictly local read-only telemetry with zero account/plan quota collection, probing, or display across all providers — focusing on 1M optical context vial, 8-category breakdown, decode speed, cache savings, global analytics, and shareable @2× PNG receipts.
+- **File & Chat Dock, Chat Navigator, Share as Image, Theme Studio**: Audited and tuned for Paseo 0.22.1 (updated DOM selectors, markdown/table alignment, native localization deduping, external IDE/editor launch, streaming selection translation, and 2× PNG card exports).
 
 ---
 

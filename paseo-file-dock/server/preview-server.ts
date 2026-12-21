@@ -55,12 +55,16 @@ const MAX_QUOTE_FILES = 100;
 const MAX_QUOTE_TOTAL_BYTES = 10 * 1024 * 1024;
 const QUOTE_TMP_PREFIX = "paseo-file-dock-quotes-";
 const STALE_QUOTE_DIR_MS = 60 * 60 * 1000;
+const MAX_ROOT_TOKENS = 128;
+const ROOT_TOKEN_TTL_MS = 30 * 60 * 1000;
+const IDLE_SHUTDOWN_MS = 5 * 60 * 1000;
 const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
 
 interface RegisteredPreviewRoot {
   readonly realRoot: string;
   /** When set, only this exact real file path may be served under this token (never sibling files). */
   readonly allowedSingleFile: string | null;
+  expiresAt: number;
 }
 
 const SENSITIVE_EXACT_SEGMENTS = new Set([
@@ -386,7 +390,71 @@ export class LocalPreviewServer {
   private server: Server | null = null;
   private port: number | null = null;
   private startingPromise: Promise<number> | null = null;
+  private closingServerPromise: Promise<void> | null = null;
+  private idleShutdownTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightRequests = 0;
   private disposed = false;
+
+  private clearIdleTimer(): void {
+    if (this.idleShutdownTimer !== null) {
+      clearTimeout(this.idleShutdownTimer);
+      this.idleShutdownTimer = null;
+    }
+  }
+
+  private touchIdleTimer(): void {
+    this.clearIdleTimer();
+    if (this.disposed || !this.server) return;
+    const timer = setTimeout(() => {
+      if (this.idleShutdownTimer === timer) {
+        this.idleShutdownTimer = null;
+      }
+      void this.shutdownIfIdle();
+    }, IDLE_SHUTDOWN_MS);
+    timer.unref?.();
+    this.idleShutdownTimer = timer;
+  }
+
+  private async shutdownIfIdle(): Promise<void> {
+    if (this.disposed || !this.server) return;
+    if (this.inFlightRequests > 0) {
+      this.touchIdleTimer();
+      return;
+    }
+    this.pruneExpiredRoots();
+    const serverToClose = this.server;
+    this.server = null;
+    this.port = null;
+    this.startingPromise = null;
+    const closeTask = closeHttpServer(serverToClose).finally(() => {
+      if (this.closingServerPromise === closeTask) {
+        this.closingServerPromise = null;
+      }
+    });
+    this.closingServerPromise = closeTask;
+    await closeTask;
+  }
+
+  private removeRootToken(token: string, entry?: RegisteredPreviewRoot): void {
+    const target = entry ?? this.rootsByToken.get(token);
+    this.rootsByToken.delete(token);
+    if (target) {
+      const rootKey = target.allowedSingleFile
+        ? `file:${target.allowedSingleFile}`
+        : `dir:${target.realRoot}`;
+      if (this.tokenByRootKey.get(rootKey) === token) {
+        this.tokenByRootKey.delete(rootKey);
+      }
+    }
+  }
+
+  private pruneExpiredRoots(now = Date.now()): void {
+    for (const [token, entry] of this.rootsByToken) {
+      if (entry.expiresAt <= now) {
+        this.removeRootToken(token, entry);
+      }
+    }
+  }
 
   private pruneStaleQuoteDirsOnce(): void {
     if (this.staleCleaned) return;
@@ -531,15 +599,18 @@ export class LocalPreviewServer {
       isUnsafeDirectoryRoot(realParentDir) ||
       isSensitivePathSegment(baseName) ||
       hasSensitiveDirectorySegment(realParentDir);
+    const now = Date.now();
+    this.pruneExpiredRoots(now);
     const rootKey = singleFileOnly ? `file:${realFile}` : `dir:${realParentDir}`;
     const rootEntry: RegisteredPreviewRoot = {
       realRoot: realParentDir,
       allowedSingleFile: singleFileOnly ? realFile : null,
+      expiresAt: now + ROOT_TOKEN_TTL_MS,
     };
 
     let rootToken = this.tokenByRootKey.get(rootKey);
     if (rootToken) {
-      // Refresh LRU position
+      // Refresh LRU position and TTL
       this.rootsByToken.delete(rootToken);
       this.rootsByToken.set(rootToken, rootEntry);
     } else {
@@ -547,23 +618,14 @@ export class LocalPreviewServer {
       this.rootsByToken.set(rootToken, rootEntry);
       this.tokenByRootKey.set(rootKey, rootToken);
       // Cap tracked roots to avoid unbounded growth over long daemon uptime.
-      if (this.rootsByToken.size > 128) {
+      while (this.rootsByToken.size > MAX_ROOT_TOKENS) {
         const oldestToken = this.rootsByToken.keys().next().value;
-        if (oldestToken) {
-          const oldestEntry = this.rootsByToken.get(oldestToken);
-          this.rootsByToken.delete(oldestToken);
-          if (oldestEntry) {
-            const oldestKey = oldestEntry.allowedSingleFile
-              ? `file:${oldestEntry.allowedSingleFile}`
-              : `dir:${oldestEntry.realRoot}`;
-            if (this.tokenByRootKey.get(oldestKey) === oldestToken) {
-              this.tokenByRootKey.delete(oldestKey);
-            }
-          }
-        }
+        if (!oldestToken) break;
+        this.removeRootToken(oldestToken);
       }
     }
 
+    this.touchIdleTimer();
     return `http://127.0.0.1:${port}/p/${rootToken}/${encodeURIComponent(baseName)}`;
   }
 
@@ -571,7 +633,10 @@ export class LocalPreviewServer {
     if (this.disposed) {
       throw new Error("LocalPreviewServer disposed");
     }
-    if (this.port !== null) return this.port;
+    if (this.port !== null && this.server !== null) {
+      this.touchIdleTimer();
+      return this.port;
+    }
     if (this.startingPromise) return this.startingPromise;
 
     this.startingPromise = new Promise<number>((resolve, reject) => {
@@ -608,6 +673,8 @@ export class LocalPreviewServer {
           return;
         }
         this.port = addr.port;
+        this.startingPromise = null;
+        this.touchIdleTimer();
         resolve(addr.port);
       });
     });
@@ -616,6 +683,18 @@ export class LocalPreviewServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    this.inFlightRequests += 1;
+    let decremented = false;
+    const finishInFlight = () => {
+      if (decremented) return;
+      decremented = true;
+      this.inFlightRequests = Math.max(0, this.inFlightRequests - 1);
+      this.touchIdleTimer();
+    };
+    res.once("finish", finishInFlight);
+    res.once("close", finishInFlight);
+    this.touchIdleTimer();
+
     try {
       // Reject DNS-rebinding Host headers; only allow exact loopback host:port.
       const hostHeader = (req.headers.host ?? "").trim().toLowerCase();
@@ -673,11 +752,19 @@ export class LocalPreviewServer {
 
       const rootToken = parts[1];
       const rootEntry = this.rootsByToken.get(rootToken);
-      if (!rootEntry) {
+      const now = Date.now();
+      if (!rootEntry || rootEntry.expiresAt <= now) {
+        if (rootEntry) {
+          this.removeRootToken(rootToken, rootEntry);
+        }
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Forbidden");
         return;
       }
+      // Refresh active token TTL and LRU order on valid access.
+      rootEntry.expiresAt = now + ROOT_TOKEN_TTL_MS;
+      this.rootsByToken.delete(rootToken);
+      this.rootsByToken.set(rootToken, rootEntry);
       const realRoot = rootEntry.realRoot;
 
       let relSegments: string[];
@@ -862,6 +949,7 @@ export class LocalPreviewServer {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.clearIdleTimer();
     this.rootsByToken.clear();
     this.tokenByRootKey.clear();
     this.quotesByToken.clear();
@@ -869,12 +957,15 @@ export class LocalPreviewServer {
     this.totalQuoteBytes = 0;
 
     const server = this.server;
+    const pendingClose = this.closingServerPromise;
     this.server = null;
     this.port = null;
     this.startingPromise = null;
+    this.closingServerPromise = null;
 
     await Promise.all([
       server ? closeHttpServer(server) : Promise.resolve(),
+      pendingClose ?? Promise.resolve(),
       fs.rm(this.quoteTmpDir, { recursive: true, force: true }).catch(() => undefined),
     ]);
   }

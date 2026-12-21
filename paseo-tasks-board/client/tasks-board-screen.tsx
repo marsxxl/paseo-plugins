@@ -54,6 +54,7 @@ import {
   type PermissionQuickChoice,
 } from "./permission-actions";
 import {
+  NO_PROJECT_FILTER_ID,
   useTasksBoardSnapshot,
   type BoardTaskItem,
   type LaneCounts,
@@ -836,14 +837,12 @@ const TaskCard = memo(function TaskCard({
         onSelect: () => onCopyText(task.cwd, task.folderName),
       },
     );
-    if (task.projectId) {
-      const pid = task.projectId;
-      items.push({
-        kind: "item",
-        label: strings.actionFilterProject,
-        onSelect: () => onFilterProject(pid),
-      });
-    }
+    const filterProjectKey = task.projectId ?? NO_PROJECT_FILTER_ID;
+    items.push({
+      kind: "item",
+      label: strings.actionFilterProject,
+      onSelect: () => onFilterProject(filterProjectKey),
+    });
     openBoardContextMenu(x, y, items);
   };
 
@@ -3904,10 +3903,12 @@ export function createTasksBoardScreen(
 
     const handleArchive = useCallback(
       (task: BoardTaskItem) => {
-        // Align with Paseo v0.21.4 (#13043): warn before archiving a running agent whose turn cannot be resumed.
+        // Align with Paseo v0.21.4+ (#13043): warn before archiving a running agent or one
+        // waiting on background work / subagents whose turn cannot be resumed.
         const isActivelyRunningTask =
           task.status === "running" ||
           task.status === "initializing" ||
+          task.waitingCount > 0 ||
           (task.isWaitingBackground && task.backgroundWorkCount > 0);
         if (isActivelyRunningTask) {
           setPendingArchiveTask(task);
@@ -3923,7 +3924,14 @@ export function createTasksBoardScreen(
         void store.unarchiveAgent(task.id).then((res) => {
           const curStrings = store.getStrings();
           if (res.ok) {
-            toast.show(curStrings.toastUnarchived, { variant: "success", durationMs: 1800 });
+            if (res.workspaceArchived) {
+              toast.show(curStrings.toastUnarchivedWorkspaceArchived, {
+                variant: "info",
+                durationMs: 4200,
+              });
+            } else {
+              toast.show(curStrings.toastUnarchived, { variant: "success", durationMs: 1800 });
+            }
           } else {
             toast.error(curStrings.toastActionFailed(res.error ?? "Unknown error"));
           }

@@ -40,6 +40,9 @@ export interface NavigatorCopy {
   // Outline tab
   noAgentInWorkspace: string;
   noAgentHint: string;
+  idleAntigravityOutlineTitle: string;
+  idleAntigravityOutlineHint: string;
+  loadOutlineAction: string;
   loadingTimeline: string;
   emptyOutline: string;
   emptyOutlineFiltered: string;
@@ -99,7 +102,7 @@ export interface NavigatorCopy {
   searchButton: string;
   regexToggle: string;
   providerAll: string;
-  providerLabel: (p: ChatProviderSource) => string;
+  providerLabel: (p: string) => string;
   roleAll: string;
   roleUser: string;
   roleAssistant: string;
@@ -185,6 +188,23 @@ const PROVIDER_EN: Record<ChatProviderSource, string> = {
   antigravity: "Antigravity",
 };
 
+function formatProviderLabel(
+  provider: string,
+  knownMap: Record<ChatProviderSource, string>,
+): string {
+  const norm = provider.trim().toLowerCase();
+  if (!norm) return knownMap.paseo;
+  if (norm in knownMap) {
+    return knownMap[norm as ChatProviderSource];
+  }
+  if (norm === "fx") return "FX";
+  return norm
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
 const ZH_COPY: NavigatorCopy = {
   pluginTitle: "对话导航与检索",
   panelTitle: "对话导航",
@@ -213,6 +233,10 @@ const ZH_COPY: NavigatorCopy = {
 
   noAgentInWorkspace: "当前工作区暂无活跃对话",
   noAgentHint: "在工作区中发起一次对话后，右侧大纲将自动同步每个提问回合。",
+  idleAntigravityOutlineTitle: "按需加载 Antigravity 大纲",
+  idleAntigravityOutlineHint:
+    "当前未聚焦该 Antigravity 对话标签页；为避免自动读取空闲会话，请切换至其对话或点击下方手动加载。",
+  loadOutlineAction: "加载对话大纲",
   loadingTimeline: "正在同步对话时间线…",
   emptyOutline: "暂无提问回合",
   emptyOutlineFiltered: "没有匹配该关键词的回合",
@@ -271,7 +295,7 @@ const ZH_COPY: NavigatorCopy = {
   searchButton: "搜索",
   regexToggle: "正则",
   providerAll: "全部来源",
-  providerLabel: (p) => PROVIDER_ZH[p],
+  providerLabel: (p) => formatProviderLabel(p, PROVIDER_ZH),
   roleAll: "全部角色",
   roleUser: "用户提问",
   roleAssistant: "AI 回复",
@@ -356,6 +380,10 @@ const EN_COPY: NavigatorCopy = {
 
   noAgentInWorkspace: "No active conversation in this workspace",
   noAgentHint: "Start a chat in this workspace to populate the live turn outline.",
+  idleAntigravityOutlineTitle: "Load Antigravity Outline on Demand",
+  idleAntigravityOutlineHint:
+    "This idle Antigravity chat is not currently focused. Switch to its chat tab or click below to load its outline.",
+  loadOutlineAction: "Load Outline",
   loadingTimeline: "Syncing conversation timeline…",
   emptyOutline: "No prompt turns yet",
   emptyOutlineFiltered: "No turns match your filter",
@@ -414,7 +442,7 @@ const EN_COPY: NavigatorCopy = {
   searchButton: "Search",
   regexToggle: "Regex",
   providerAll: "All Sources",
-  providerLabel: (p) => PROVIDER_EN[p],
+  providerLabel: (p) => formatProviderLabel(p, PROVIDER_EN),
   roleAll: "All Roles",
   roleUser: "User",
   roleAssistant: "Assistant",

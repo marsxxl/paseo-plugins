@@ -131,7 +131,6 @@ declare const MutationObserver:
 const CONTEXT_MENU_ID = "ptb-context-menu";
 const STYLE_ID = "ptb-board-styles";
 const QUICK_TOAST_ID = "ptb-quick-toast";
-const QUICK_TOAST_STYLE_ID = "ptb-quick-toast-styles";
 const PTB_CENTER_TOAST_ATTR = "data-paseo-center-toast";
 const ESCAPE_SHIELD_ID = "ptb-escape-popover-shield";
 const ARCHIVE_MODAL_SELECTOR = '[data-ptb-archive-modal="1"]';
@@ -694,6 +693,55 @@ export function ensureBoardStyles(): () => void {
     transform: translate3d(-50%, -50%, 0);
   }
 }
+[data-ptb-sb-card="light"] [data-ptb-sb-btn],
+[data-ptbsbcard="light"] [data-ptbsbbtn],
+[data-ptb-sb-card="dark"] [data-ptb-sb-btn],
+[data-ptbsbcard="dark"] [data-ptbsbbtn],
+[data-ptb-sb-card="light"] [data-ptb-sb-cell],
+[data-ptbsbcard="light"] [data-ptbsbcell],
+[data-ptb-sb-card="dark"] [data-ptb-sb-cell],
+[data-ptbsbcard="dark"] [data-ptbsbcell] {
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease, filter 140ms ease;
+}
+[data-ptb-sb-card="light"] [data-ptb-sb-btn="idle"]:hover,
+[data-ptbsbcard="light"] [data-ptbsbbtn="idle"]:hover {
+  background-color: rgba(15, 23, 42, 0.055) !important;
+  opacity: 1 !important;
+}
+[data-ptb-sb-card="dark"] [data-ptb-sb-btn="idle"]:hover,
+[data-ptbsbcard="dark"] [data-ptbsbbtn="idle"]:hover {
+  background-color: rgba(255, 255, 255, 0.075) !important;
+  opacity: 1 !important;
+}
+[data-ptb-sb-card="light"] [data-ptb-sb-btn="active"]:hover,
+[data-ptbsbcard="light"] [data-ptbsbbtn="active"]:hover,
+[data-ptb-sb-card="light"] [data-ptb-sb-cell="active"]:hover,
+[data-ptbsbcard="light"] [data-ptbsbcell="active"]:hover {
+  filter: saturate(1.12) brightness(0.97);
+}
+[data-ptb-sb-card="dark"] [data-ptb-sb-btn="active"]:hover,
+[data-ptbsbcard="dark"] [data-ptbsbbtn="active"]:hover,
+[data-ptb-sb-card="dark"] [data-ptb-sb-cell="active"]:hover,
+[data-ptbsbcard="dark"] [data-ptbsbcell="active"]:hover {
+  filter: saturate(1.12) brightness(1.1);
+}
+[data-ptb-sb-card="light"] [data-ptb-sb-cell="idle"]:hover,
+[data-ptbsbcard="light"] [data-ptbsbcell="idle"]:hover {
+  background-color: rgba(15, 23, 42, 0.042) !important;
+}
+[data-ptb-sb-card="dark"] [data-ptb-sb-cell="idle"]:hover,
+[data-ptbsbcard="dark"] [data-ptbsbcell="idle"]:hover {
+  background-color: rgba(255, 255, 255, 0.055) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-ptb-sb-card] [data-ptb-sb-btn],
+  [data-ptbsbcard] [data-ptbsbbtn],
+  [data-ptb-sb-card] [data-ptb-sb-cell],
+  [data-ptbsbcard] [data-ptbsbcell] {
+    transition: none !important;
+  }
+}
 `;
   return () => {
     if (released) return;
@@ -1199,7 +1247,17 @@ export function showBoardCenterToast(
 export function disposeBoardCenterToast(): void {
   clearBoardToastTimers();
   document?.getElementById(QUICK_TOAST_ID)?.remove();
-  document?.getElementById(QUICK_TOAST_STYLE_ID)?.remove();
+}
+
+export function disposeAllTasksWebResources(): void {
+  closeBoardContextMenu();
+  escapeShieldOwners.clear();
+  syncEscapePopoverShield();
+  disposeBoardCenterToast();
+  boardStyleRefCount = 0;
+  if (isWebDesktop() && document) {
+    document.getElementById(STYLE_ID)?.remove();
+  }
 }
 
 export function showWebQuickToast(

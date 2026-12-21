@@ -145,6 +145,7 @@ interface WebElement extends WebNode {
     listener: (event: WebEvent) => void,
     options?: WebEventListenerOptions,
   ): void;
+  dispatchEvent?(event: unknown): boolean;
 }
 
 interface WebFile {
@@ -222,6 +223,7 @@ interface WebDocument {
     listener: (event: WebEvent) => void,
     options?: WebEventListenerOptions,
   ): void;
+  dispatchEvent?(event: unknown): boolean;
 }
 
 interface WebNavigator {
@@ -264,6 +266,7 @@ interface WebWindow {
     listener: (event: WebEvent) => void,
     options?: WebEventListenerOptions,
   ): void;
+  dispatchEvent?(event: unknown): boolean;
 }
 
 interface WebMutationRecord {
@@ -472,6 +475,7 @@ const SELECTION_ALLOWED_SELECTOR = [
 ].join(", ");
 
 const SELECTION_EXCLUDED_SELECTOR = [
+  '[aria-modal="true"]',
   '[data-testid="message-input-root"]',
   '[data-testid="settings-detail-pane"]',
   'nav[data-testid="settings-sidebar"]',
@@ -1626,6 +1630,44 @@ function isElementVisible(el: WebElement, win: WebWindow): boolean {
   return true;
 }
 
+function findOwningPaneScope(
+  anchorEl: WebElement | null,
+  deck: WebElement,
+  win: WebWindow,
+): WebElement {
+  const composerEl = anchorEl?.closest(COMPOSER_SELECTOR) ?? null;
+  const start = composerEl ?? anchorEl;
+  if (!start || start === deck) return deck;
+
+  let cur: WebElement | null = start.parentElement;
+  let lastSingleComposerScope: WebElement | null = null;
+  let hops = 0;
+  while (cur && cur !== deck && hops < 24) {
+    if (composerEl) {
+      const visibleComposers = Array.from(cur.querySelectorAll(COMPOSER_SELECTOR)).filter(
+        (c) => !c.closest(EXPLORER_SELECTOR) && isElementVisible(c, win),
+      );
+      if (visibleComposers.length > 1) {
+        break;
+      }
+      lastSingleComposerScope = cur;
+    }
+    const visibleTabRows = Array.from(
+      cur.querySelectorAll('[data-testid="workspace-tabs-row"]'),
+    ).filter((row) => !row.closest(EXPLORER_SELECTOR) && isElementVisible(row, win));
+    if (visibleTabRows.length === 1) {
+      return cur;
+    }
+    if (visibleTabRows.length > 1) {
+      break;
+    }
+    cur = cur.parentElement;
+    hops += 1;
+  }
+
+  return lastSingleComposerScope ?? deck;
+}
+
 function collectDomContextHint(
   doc: WebDocument,
   win: WebWindow,
@@ -1652,11 +1694,15 @@ function collectDomContextHint(
     const deckId = deck.getAttribute("data-testid");
     if (deckId) parts.push(deckId);
 
-    // Find active agent/draft tab inside this exact deck (excluding right-side explorer tabs)
+    // Scope tab + agent-chat-scroll inspection to the split pane owning anchorEl/composerEl
+    // so an open agent tab in a sibling split pane never masks a draft tab in this pane.
+    const paneScope = findOwningPaneScope(anchorEl, deck, win);
+
+    // Find active agent/draft tab inside this exact pane (excluding right-side explorer tabs)
     let hasSelectedTab = false;
     let hasSelectedAgentTab = false;
     let hasSelectedDraftTab = false;
-    const tabs = Array.from(deck.querySelectorAll(EXPLORER_TAB_SELECTOR));
+    const tabs = Array.from(paneScope.querySelectorAll(EXPLORER_TAB_SELECTOR));
     for (const tab of tabs) {
       if (tab.closest(EXPLORER_SELECTOR)) continue;
       if (!isElementVisible(tab, win)) continue;
@@ -1684,8 +1730,8 @@ function collectDomContextHint(
       parts.push("pfd-ctx:draft");
     } else if (!hasSelectedAgentTab) {
       const hasVisibleAgentScroll = Array.from(
-        deck.querySelectorAll('[data-testid="agent-chat-scroll"]'),
-      ).some((s) => isElementVisible(s, win));
+        paneScope.querySelectorAll('[data-testid="agent-chat-scroll"]'),
+      ).some((s) => !s.closest(EXPLORER_SELECTOR) && isElementVisible(s, win));
       if (!hasVisibleAgentScroll && (hasSelectedTab || Boolean(anchorEl?.closest(COMPOSER_SELECTOR)))) {
         parts.push("pfd-ctx:draft");
       }
@@ -1923,10 +1969,17 @@ const MENU_SVGS = {
 // Small-size outlined editor marks for hover cards and context menu (14x14 crisp stroke).
 function getEditorOutlineSvg(editor: EditorAppId): string {
   switch (editor) {
+    case "antigravity":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 12 4l7 15"/><path d="M8.5 14.5c2.2-1.8 4.8-1.8 7 0"/></svg>`;
     case "cursor":
       return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2.5 20.5 7.5 20.5 16.5 12 21.5 3.5 16.5 3.5 7.5 12 2.5"/><polyline points="12 12 20.5 7.5"/><polyline points="12 12 12 21.5"/><polyline points="12 12 3.5 7.5"/></svg>`;
     case "vscode":
+    case "vscode-insiders":
+    case "vscodium":
       return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 3.5 20.5 5.5v13l-4 2-9-8.5-4 3-1.5-1.2L5.5 12 2 10.2 3.5 9l4 3 9-8.5Z"/></svg>`;
+    case "kiro":
+    case "trae":
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><polyline points="8.5 9.5 11.5 12 8.5 14.5"/><line x1="13.5" y1="14.5" x2="16.5" y2="14.5"/></svg>`;
     case "zed":
       return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><polyline points="8 9 16 9 8 15 16 15"/></svg>`;
     case "nvim":
@@ -1936,6 +1989,7 @@ function getEditorOutlineSvg(editor: EditorAppId): string {
       return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6.5 3 3-9 9H5.5v-3l9-9Z"/><path d="M13 5l1.5-1.5a2.1 2.1 0 0 1 3 0l3 3a2.1 2.1 0 0 1 0 3L19 11"/></svg>`;
     case "sublime":
       return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5 6 9v4l12 4v-4L6 9"/><path d="M6 15l12 4"/></svg>`;
+    case "android-studio":
     case "webstorm":
     case "idea":
     case "pycharm":
@@ -5467,42 +5521,66 @@ export function installFileDockWebBridge(
 
     // 0. Quote attachment pill click: open directly inside Paseo's right-side preview panel
     // instead of launching an external browser (Cmd/Ctrl+Click still opens the loopback web viewer).
-    // Restricted strictly to exact loopback /q/ links or composer attachment cards so unrelated UI buttons are never hijacked.
+    // Covers composer pills, portaled overflow attachment lists/sheets (#12986/#13464), and sent user-message attachment lines.
     if (targetEl && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       const anchorCard = targetEl.closest('a[href*="/q/"]');
       const anchorHref = anchorCard?.getAttribute("href")?.trim() ?? null;
       const isExactQuoteLink = Boolean(
         anchorHref && /^http:\/\/127\.0\.0\.1:\d+\/q\/[a-zA-Z0-9_-]+(?:[?#].*)?$/i.test(anchorHref),
       );
+      const isAttachmentSummaryTrigger = Boolean(targetEl.closest('[data-testid="attachment-summary"]'));
       const composerRoot = targetEl.closest(COMPOSER_SELECTOR);
       const inComposerAttachments = Boolean(
         composerRoot && !targetEl.closest('textarea, input, [contenteditable="true"]'),
       );
+      const attachmentListRoot = targetEl.closest(
+        '[data-testid="attachment-list"], [data-testid="attachment-sheet"]',
+      );
+      const attachmentLineRoot = targetEl.closest('[data-testid="attachment-line"]');
+      const inSentAttachments = Boolean(
+        attachmentLineRoot && attachmentLineRoot.closest('[data-testid="user-message"]'),
+      );
+      const pluginPill = targetEl.closest('[data-testid="composer-plugin-resource-attachment-pill"]');
+      const attachmentBoundary =
+        attachmentListRoot ??
+        (inSentAttachments ? attachmentLineRoot : null) ??
+        (inComposerAttachments ? composerRoot : null) ??
+        pluginPill?.parentElement ??
+        null;
+      const inAnyAttachmentSurface =
+        !isAttachmentSummaryTrigger &&
+        Boolean(
+          inComposerAttachments || attachmentListRoot || inSentAttachments || pluginPill,
+        );
 
-      if (isExactQuoteLink || inComposerAttachments) {
-        const removeBtn = targetEl.closest("button");
-        const removeLabel = removeBtn?.getAttribute("aria-label") ?? "";
+      if (isExactQuoteLink || inAnyAttachmentSurface) {
+        const actionBtn = targetEl.closest('button, [role="button"]');
+        const actionLabel = actionBtn?.getAttribute("aria-label") ?? "";
         const isRemoveAction =
-          Boolean(removeBtn) &&
-          (/remove|delete|close|clear|移除|删除|关闭/i.test(removeLabel) ||
-            ((removeBtn?.textContent ?? "").trim() === "" &&
-              (removeBtn?.getBoundingClientRect().width ?? 99) <= 32));
+          Boolean(actionBtn) &&
+          (/remove|delete|close|clear|移除|删除|关闭/i.test(actionLabel) ||
+            ((actionBtn?.textContent ?? "").trim() === "" &&
+              (actionBtn?.getBoundingClientRect().width ?? 99) <= 32));
 
         if (!isRemoveAction) {
           let quoteFilePath: string | null = null;
           if (isExactQuoteLink && anchorHref) {
             quoteFilePath = callbacks.resolveQuoteFilePath(anchorHref, null);
           }
-          if (!quoteFilePath && inComposerAttachments && composerRoot) {
+          if (!quoteFilePath && inAnyAttachmentSurface) {
             let candidateCard: WebElement | null =
-              anchorCard ?? targetEl.closest('button, [role="button"], [role="link"]');
-            for (let depth = 0; candidateCard && depth < 3; depth += 1) {
-              if (candidateCard === composerRoot) break;
-              const text = candidateCard.textContent ?? "";
-              if (text.length > 0 && text.length <= 260) {
+              anchorCard ??
+              pluginPill ??
+              targetEl.closest('button, [role="button"], [role="link"]');
+            for (let depth = 0; candidateCard && depth < 4; depth += 1) {
+              if (candidateCard === attachmentBoundary) break;
+              const rawText = candidateCard.textContent ?? "";
+              const ariaLabel = candidateCard.getAttribute("aria-label") ?? "";
+              const combined = ariaLabel ? `${rawText} ${ariaLabel}` : rawText;
+              if (combined.length > 0 && combined.length <= 360) {
                 quoteFilePath = callbacks.resolveQuoteFilePath(
                   isExactQuoteLink ? anchorHref : null,
-                  text,
+                  combined,
                 );
                 if (quoteFilePath) break;
               }
@@ -6158,7 +6236,65 @@ export function installFileDockWebBridge(
     showDropVisuals(composerEl);
   };
 
+  // Tracks synthetic empty drop events dispatched to reset Paseo v0.22+ FileDropZone
+  // (`dragDepth.current = 0; isDragging.value = false`) without attaching duplicate files.
+  const syntheticResetDropEvents = new WeakSet<object>();
+
+  const createSyntheticResetDropEvent = (): object | null => {
+    const g = globalThis as unknown as {
+      DragEvent?: new (type: string, init?: { bubbles?: boolean; cancelable?: boolean }) => object;
+      Event?: new (type: string, init?: { bubbles?: boolean; cancelable?: boolean }) => object;
+    };
+    try {
+      if (typeof g.DragEvent === "function") {
+        return new g.DragEvent("drop", { bubbles: true, cancelable: true });
+      }
+      if (typeof g.Event === "function") {
+        return new g.Event("drop", { bubbles: true, cancelable: true });
+      }
+    } catch {
+      try {
+        if (typeof g.Event === "function") {
+          return new g.Event("drop", { bubbles: true, cancelable: true });
+        }
+      } catch {
+        // Ignore unavailable Event constructor
+      }
+    }
+    return null;
+  };
+
+  const resetHostFileDropZone = (originEl: WebElement | null) => {
+    const dispatchedHosts = new Set<WebElement>();
+    const dispatchOn = (target: WebElement | null) => {
+      if (!target || typeof target.dispatchEvent !== "function") return;
+      if (dispatchedHosts.has(target)) return;
+      dispatchedHosts.add(target);
+      const ev = createSyntheticResetDropEvent();
+      if (!ev) return;
+      syntheticResetDropEvents.add(ev);
+      try {
+        target.dispatchEvent(ev);
+      } catch {
+        // Ignore synthetic dispatch errors
+      }
+    };
+
+    if (originEl) {
+      dispatchOn(originEl);
+    }
+    // Also reset any mounted FileDropZone host whose backdrop is outside originEl's ancestor chain.
+    const backdrops = Array.from(doc.querySelectorAll('[data-testid="file-drop-backdrop"]'));
+    for (const backdrop of backdrops) {
+      const dropHost = backdrop.parentElement;
+      if (!dropHost) continue;
+      if (originEl && dropHost.contains?.(originEl)) continue;
+      dispatchOn(dropHost);
+    }
+  };
+
   const onDrop = (event: WebEvent) => {
+    if (syntheticResetDropEvents.has(event as unknown as object)) return;
     if (disposed) return;
     const composerEl = findComposerAtPoint(doc, win, event.target, event.clientX, event.clientY);
 
@@ -6173,6 +6309,7 @@ export function installFileDockWebBridge(
       activeDragEl = null;
       releaseIframeShield();
       clearDropVisuals();
+      resetHostFileDropZone(composerEl);
 
       composerEl.querySelector("textarea")?.focus?.();
       callbacks.onAttachToComposer(payload, undefined, collectDomContextHint(doc, win, composerEl));
@@ -6191,6 +6328,7 @@ export function installFileDockWebBridge(
         event.stopPropagation();
         event.stopImmediatePropagation?.();
         clearDropVisuals();
+        resetHostFileDropZone(composerEl);
 
         composerEl.querySelector("textarea")?.focus?.();
         const hint = collectDomContextHint(doc, win, composerEl);
@@ -6228,24 +6366,39 @@ export function installFileDockWebBridge(
         typeof y === "number" &&
         (x <= 0 || y <= 0 || x >= win.innerWidth || y >= win.innerHeight);
       if (leftViewport) {
+        const leavingComposer = activeDropComposer;
         clearDropVisuals();
+        if (leavingComposer) {
+          resetHostFileDropZone(leavingComposer);
+        }
         if (!activeDrag) {
           releaseIframeShield();
         }
       }
       return;
     }
-    if (activeDropComposer && related.closest(COMPOSER_SELECTOR) !== activeDropComposer) {
-      clearDropVisuals();
+    if (activeDropComposer) {
+      const relatedComposer = related.closest(COMPOSER_SELECTOR);
+      if (relatedComposer === activeDropComposer) {
+        // Keep FileDropZone's dragDepth balanced when moving between composer children
+        // whose dragenter events were intercepted by File Dock.
+        event.stopPropagation();
+      } else {
+        clearDropVisuals();
+      }
     }
   };
 
   const onDragEnd = () => {
+    const prevComposer = activeDropComposer;
     activeDrag = null;
     activeDragEl?.removeAttribute("data-pfd-dragging");
     activeDragEl = null;
     releaseIframeShield();
     clearDropVisuals();
+    if (prevComposer) {
+      resetHostFileDropZone(prevComposer);
+    }
   };
 
   const runWindowScrollOrResize = () => {
@@ -6311,12 +6464,31 @@ export function installFileDockWebBridge(
     }
   };
 
+  let mouseMoveAttached = false;
+  const syncMouseMoveListener = () => {
+    const want = !disposed && (config.fileHoverCardEnabled || config.tableEnhancementsEnabled);
+    if (want === mouseMoveAttached) return;
+    if (want) {
+      doc.addEventListener("mousemove", onMouseMove, true);
+      mouseMoveAttached = true;
+    } else {
+      doc.removeEventListener("mousemove", onMouseMove, true);
+      mouseMoveAttached = false;
+      if (mouseMoveRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(mouseMoveRafId);
+      }
+      mouseMoveRafId = null;
+      pendingMouseMoveTarget = null;
+      lastIdleMouseTarget = null;
+    }
+  };
+
   doc.addEventListener("pointerdown", onPointerDown, true);
   win.addEventListener("pointerup", onPointerUpOrCancel, true);
   win.addEventListener("pointercancel", onPointerUpOrCancel, true);
   doc.addEventListener("visibilitychange", onVisibilityChange, false);
   doc.addEventListener("mousedown", onMouseDown, true);
-  doc.addEventListener("mousemove", onMouseMove, true);
+  syncMouseMoveListener();
   doc.addEventListener("dblclick", onDblClick, true);
   win.addEventListener("mouseup", onMouseUp, true);
   doc.addEventListener("selectionchange", onSelectionChange, false);
@@ -6532,6 +6704,7 @@ export function installFileDockWebBridge(
       if (!config.imageLightboxEnabled) {
         closeImageLightbox();
       }
+      syncMouseMoveListener();
       syncInlineCopyAttributes();
       syncExplorerTabVisibility();
       scheduleVisibleScan(true);
@@ -6593,7 +6766,7 @@ export function installFileDockWebBridge(
       win.removeEventListener("pointercancel", onPointerUpOrCancel, true);
       doc.removeEventListener("visibilitychange", onVisibilityChange, false);
       doc.removeEventListener("mousedown", onMouseDown, true);
-      doc.removeEventListener("mousemove", onMouseMove, true);
+      syncMouseMoveListener();
       doc.removeEventListener("dblclick", onDblClick, true);
       win.removeEventListener("mouseup", onMouseUp, true);
       doc.removeEventListener("selectionchange", onSelectionChange, false);

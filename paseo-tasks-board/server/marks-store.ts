@@ -45,8 +45,18 @@ function hasUnsafeOwnKeys(value: unknown): boolean {
   return Object.keys(value as Record<string, unknown>).some((key) => !isSafeRecordKey(key));
 }
 
+function expandHomePrefix(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
 function resolveMarksFilePath(): string {
-  const paseoHome = process.env.PASEO_HOME?.trim() || join(homedir(), ".paseo");
+  const rawHome = process.env.PASEO_HOME?.trim();
+  const paseoHome = rawHome ? expandHomePrefix(rawHome) : join(homedir(), ".paseo");
   return join(paseoHome, "plugin-data", TASKS_PLUGIN_ID, "marks.json");
 }
 

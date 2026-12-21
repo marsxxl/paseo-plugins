@@ -177,7 +177,7 @@ export const deleteBookmarkRpc = defineRpc({
 
 export const SearchHitSchema = z.object({
   id: z.string(),
-  provider: ChatProviderSourceSchema,
+  provider: z.string().min(1),
   role: z.enum(["user", "assistant"]),
   sessionId: z.string(),
   sessionTitle: z.string(),

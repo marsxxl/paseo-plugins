@@ -72,6 +72,8 @@ const agentDeletesInFlight = new Map<string, Promise<AgentDeleteOutput>>();
 let purgeInFlight: Promise<PurgeDeletedWorkspacesOutput> | null = null;
 let tombstoneWriteQueue: Promise<void> = Promise.resolve();
 let sawLocalCredentialAtBoot = false;
+let explicitPurgeArmedUntil = 0;
+const EXPLICIT_PURGE_ARM_WINDOW_MS = 30_000;
 
 function isSafeEntityId(id: string): boolean {
   return SAFE_ID_RE.test(id) && !id.includes("..");
@@ -181,6 +183,8 @@ function expandHomePrefix(rawPath: string): string {
 
 function buildCliEnv(command?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
+  // Avoid TARGET_AMBIGUOUS / TCP redirect under Paseo v0.22.0+ private local IPC.
+  delete env.PASEO_HOST;
   const paseoHome = process.env.PASEO_HOME?.trim();
   if (paseoHome) {
     env.PASEO_HOME = expandHomePrefix(paseoHome);
@@ -206,6 +210,8 @@ function getTombstoneFilePath(paseoHome: string): string {
 }
 
 function getPersistedWorkspacesFilePath(paseoHome: string): string {
+  const v2Path = join(paseoHome, "projects", "workspaces.v2.json");
+  if (existsSync(v2Path)) return v2Path;
   return join(paseoHome, "projects", "workspaces.json");
 }
 
@@ -736,10 +742,36 @@ async function verifyAgentExistsInConnectedDaemon(
 
 function extractInspectedAgentId(stdout: string): string | null {
   try {
-    const parsed = JSON.parse(stdout) as { id?: unknown; agent?: { id?: unknown } };
-    if (typeof parsed?.id === "string" && parsed.id.trim()) return parsed.id.trim();
-    if (typeof parsed?.agent?.id === "string" && parsed.agent.id.trim()) {
-      return parsed.agent.id.trim();
+    const parsed = JSON.parse(stdout) as unknown;
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        if (!entry || typeof entry !== "object") continue;
+        const rec = entry as { key?: unknown; value?: unknown };
+        if (
+          typeof rec.key === "string" &&
+          rec.key.trim().toLowerCase() === "id" &&
+          typeof rec.value === "string" &&
+          rec.value.trim()
+        ) {
+          return rec.value.trim();
+        }
+      }
+      return null;
+    }
+    if (parsed && typeof parsed === "object") {
+      const rec = parsed as {
+        id?: unknown;
+        Id?: unknown;
+        agent?: { id?: unknown; Id?: unknown };
+      };
+      if (typeof rec.id === "string" && rec.id.trim()) return rec.id.trim();
+      if (typeof rec.Id === "string" && rec.Id.trim()) return rec.Id.trim();
+      if (typeof rec.agent?.id === "string" && rec.agent.id.trim()) {
+        return rec.agent.id.trim();
+      }
+      if (typeof rec.agent?.Id === "string" && rec.agent.Id.trim()) {
+        return rec.agent.Id.trim();
+      }
     }
   } catch {
     // Ignore non-JSON preamble/output; exit code still verified lookup.
@@ -974,13 +1006,24 @@ async function runDeleteWorkspace(
   // Archive the workspace BEFORE hard-deleting its agents so a failed archive
   // never leaves an open workspace with destroyed sessions. Skip archive() when
   // deleting an already-archived empty workspace shell.
+  // Permanent delete already required explicit hold-to-confirm after warnings, so pass `{ force: true }`.
   let archivedWorkspace = alreadyArchived;
   let archiveError: string | null = null;
   if (!alreadyArchived) {
     try {
-      const res = await workspaceRef.archive();
+      const res = await workspaceRef.archive({ force: true });
       if (res.error) {
         archiveError = res.error;
+      } else if (!res.archivedAt) {
+        const warningSummary = Array.isArray(res.warnings)
+          ? res.warnings
+              .map((w) => (typeof w?.message === "string" ? w.message.trim() : ""))
+              .filter(Boolean)
+              .join("; ")
+          : "";
+        archiveError = warningSummary
+          ? `Workspace archive blocked: ${warningSummary}`
+          : "Workspace archive did not complete";
       } else {
         archivedWorkspace = true;
       }
@@ -1274,9 +1317,10 @@ async function countActiveRunningAgents(paseo: ServerPaseoApi): Promise<number> 
 }
 
 // Detached daemon restart helper: ONLY invokes `paseo restart`.
-// Never modifies `workspaces.json` concurrently while the daemon is live — physical removal
-// runs inside `flushDeletedWorkspacesOnDaemonShutdown()` after Paseo deletes `local-credential`
-// and freezes all workspace writes, eliminating live-cache overwrite races and resurrection on failure.
+// Never modifies `workspaces.v2.json` / `workspaces.json` concurrently while the daemon is live —
+// physical removal runs inside `flushDeletedWorkspacesOnDaemonShutdown()` during Paseo's
+// post-freeze shutdown hook (`pluginRuntime.stopAllPlugins()`), eliminating live-cache overwrite
+// races and resurrection on failure.
 const DETACHED_PURGE_RESTART_SCRIPT = [
   'const { execFileSync } = require("node:child_process");',
   "const delayMs = Number(process.env.CINDY_PURGE_DELAY_MS || 300);",
@@ -1481,7 +1525,7 @@ async function runPurgeDeletedWorkspaces(
       deletedAgentCount,
       restartingDaemon: false,
       errorCode: null,
-      error: "Unable to read persisted workspaces.json",
+      error: "Unable to read persisted workspaces file (workspaces.v2.json / workspaces.json)",
     };
   }
 
@@ -1531,9 +1575,9 @@ async function runPurgeDeletedWorkspaces(
   }
 
   // Persist verified purge IDs in deleted-workspaces.json (never clear prematurely and never
-  // write workspaces.json while the daemon is live). `flushDeletedWorkspacesOnDaemonShutdown()`
-  // atomically removes them from workspaces.json during Paseo's post-freeze shutdown hook and
-  // prunes deleted-workspaces.json only after workspaces.json is safely written.
+  // write workspaces.v2.json / workspaces.json while the daemon is live).
+  // `flushDeletedWorkspacesOnDaemonShutdown()` atomically removes them during Paseo's post-freeze
+  // shutdown hook and prunes deleted-workspaces.json only after the workspaces file is safely written.
   const pendingTombstones = Array.from(new Set([...retainedTombstoneIds, ...actuallyPurgeableIds]));
   try {
     await replaceTombstoneWorkspaceIds(pendingTombstones);
@@ -1549,7 +1593,21 @@ async function runPurgeDeletedWorkspaces(
     };
   }
 
-  spawnDetachedDaemonRestart(cli, homeArgs, env);
+  explicitPurgeArmedUntil = Date.now() + EXPLICIT_PURGE_ARM_WINDOW_MS;
+  try {
+    spawnDetachedDaemonRestart(cli, homeArgs, env);
+  } catch (err) {
+    explicitPurgeArmedUntil = 0;
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      purgedWorkspaceCount: 0,
+      deletedAgentCount,
+      restartingDaemon: false,
+      errorCode: null,
+      error: `Failed to trigger daemon restart for purge: ${msg}`,
+    };
+  }
 
   return {
     ok: true,
@@ -1643,18 +1701,22 @@ function writeJsonAtomicSync(filePath: string, data: unknown): void {
 }
 
 /**
- * Zero-race automatic physical cleanup on Paseo daemon shutdown / restart.
- * Paseo's shutdown sequence deletes `local-credential`, disposes `workspaceReconciliation`,
- * freezes `wsServer`, and closes all agents BEFORE calling `pluginRuntime.stopAllPlugins()`.
- * During hot `plugin reload`, `local-credential` stays present, so this function returns in <0.1ms
- * without touching `workspaces.json`.
+ * Zero-race physical cleanup on Paseo daemon shutdown / restart.
+ * Paseo v0.22.0+ removed `local-credential` and runs `pluginRuntime.stopAllPlugins()` AFTER
+ * `workspaceReconciliation.dispose()`, `wsServer.prepareForShutdown()`, and `closeAllAgents()`.
+ * To guarantee zero race during hot `plugin reload` / `disable` while remaining 100% reliable on
+ * explicit "Purge now" restarts (plus pre-0.22 automatic quit/restart fallback), only flush when:
+ * 1) `runPurgeDeletedWorkspaces` armed `explicitPurgeArmedUntil` right before spawning `paseo restart`, OR
+ * 2) pre-0.22 `local-credential` was present at boot and has now been deleted by daemon shutdown.
  */
 export function flushDeletedWorkspacesOnDaemonShutdown(): void {
-  if (!sawLocalCredentialAtBoot) return;
+  const armedForExplicitPurge = explicitPurgeArmedUntil > Date.now();
   try {
     const paseoHome = resolvePaseoHomeDir();
-    // Still present => live daemon (plugin reload/disable), never touch workspaces.json concurrently.
-    if (existsSync(join(paseoHome, "local-credential"))) return;
+    const legacyDaemonShuttingDown =
+      sawLocalCredentialAtBoot && !existsSync(join(paseoHome, "local-credential"));
+    if (!armedForExplicitPurge && !legacyDaemonShuttingDown) return;
+    explicitPurgeArmedUntil = 0;
 
     const tombstonePath = getTombstoneFilePath(paseoHome);
     if (!existsSync(tombstonePath)) return;
@@ -1684,7 +1746,7 @@ export function flushDeletedWorkspacesOnDaemonShutdown(): void {
       writeJsonAtomicSync(workspacesPath, filtered);
     }
 
-    // Prune flushed or already-absent tombstones ONLY after workspaces.json is safely written.
+    // Prune flushed or already-absent tombstones ONLY after workspaces file is safely written.
     const remainingArchivedIds = new Set<string>();
     for (const row of filtered) {
       if (isPersistedArchivedWorkspace(row)) {
@@ -1713,6 +1775,7 @@ export function clearDeleteServiceCaches(): void {
   cachedCliPromise = null;
   purgeInFlight = null;
   sawLocalCredentialAtBoot = false;
+  explicitPurgeArmedUntil = 0;
   workspaceDeletesInFlight.clear();
   agentDeletesInFlight.clear();
   while (cliWaitQueue.length > 0) {

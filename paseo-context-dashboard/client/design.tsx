@@ -166,12 +166,51 @@ export function providerAccent(provider: string): { solid: string; soft: string;
   if (isAntigravityProvider(provider)) {
     return { solid: ACCENT.blue, soft: ACCENT.blueSoft, border: ACCENT.blueBorder, label: "Antigravity" };
   }
-  const p = provider.toLowerCase();
+  const p = provider.toLowerCase().trim();
   if (p === "claude") {
     return { solid: ACCENT.claude, soft: ACCENT.claudeSoft, border: ACCENT.claudeBorder, label: "Claude" };
   }
   if (p === "codex") {
     return { solid: ACCENT.emerald, soft: ACCENT.emeraldSoft, border: ACCENT.emeraldBorder, label: "Codex" };
+  }
+  if (p === "muse") {
+    return {
+      solid: ACCENT.purple,
+      soft: ACCENT.purpleSoft,
+      border: "rgba(124, 58, 237, 0.28)",
+      label: "Muse",
+    };
+  }
+  if (p === "hoplite") {
+    return { solid: ACCENT.amber, soft: ACCENT.amberSoft, border: ACCENT.amberBorder, label: "Hoplite" };
+  }
+  if (p === "hermes") {
+    return { solid: ACCENT.teal, soft: ACCENT.tealSoft, border: ACCENT.tealBorder, label: "Hermes" };
+  }
+  if (p === "fx") {
+    return {
+      solid: ACCENT.indigo,
+      soft: "rgba(79, 70, 229, 0.105)",
+      border: "rgba(79, 70, 229, 0.26)",
+      label: "FX",
+    };
+  }
+  if (p === "goose") {
+    return {
+      solid: ACCENT.orange,
+      soft: "rgba(234, 88, 12, 0.105)",
+      border: "rgba(234, 88, 12, 0.26)",
+      label: "Goose",
+    };
+  }
+  if (p === "opencode") {
+    return { solid: ACCENT.skyStrong, soft: ACCENT.skySoft, border: ACCENT.skyBorder, label: "OpenCode" };
+  }
+  if (p === "cursor") {
+    return { solid: ACCENT.slate, soft: ACCENT.violetSoft, border: "rgba(100, 116, 139, 0.28)", label: "Cursor" };
+  }
+  if (p === "copilot") {
+    return { solid: ACCENT.skyStrong, soft: ACCENT.skySoft, border: ACCENT.skyBorder, label: "Copilot" };
   }
   return { solid: ACCENT.slate, soft: ACCENT.violetSoft, border: "rgba(100, 116, 139, 0.25)", label: provider };
 }
@@ -668,16 +707,41 @@ export function VendorBadge({
   if (!tracked) {
     const trimmed = typeof provider === "string" ? provider.trim() : "";
     if (trimmed && trimmed.toLowerCase() !== "unknown" && typeof ProviderIcon === "function") {
+      if (size === "xs") {
+        return (
+          <View
+            style={{
+              width: dims.box,
+              height: dims.box,
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            <ProviderIcon provider={trimmed} size={dims.icon} color={tone.solid} />
+          </View>
+        );
+      }
       return (
         <View
-          style={{
-            width: dims.box,
-            height: dims.box,
-            borderRadius: dims.radius,
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-          }}
+          style={[
+            {
+              width: dims.box,
+              height: dims.box,
+              borderRadius: dims.radius,
+              backgroundColor: tone.soft,
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+              borderWidth: Platform.OS === "web" ? 0 : 1,
+              borderColor: tone.border,
+            },
+            webStyle({
+              boxShadow: dark
+                ? `inset 0 1px 0 rgba(255,255,255,0.11), inset 0 0 0 0.75px ${tone.border}`
+                : `inset 0 1px 0 rgba(255,255,255,0.68), inset 0 0 0 0.75px ${tone.border}`,
+            }),
+          ]}
         >
           <ProviderIcon provider={trimmed} size={dims.icon} color={tone.solid} />
         </View>

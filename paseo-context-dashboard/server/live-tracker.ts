@@ -61,6 +61,12 @@ export interface LiveSpeedState {
   lastDurationMs: number | null;
   liveTtftRecords: LiveTtftRecord[];
   historicalTtftSamples: number[];
+  turnMetricsTtftSamples: number[];
+  turnMetricsLastDurationMs: number | null;
+  turnMetricsTotalWallMs: number;
+  turnMetricsTotalDecodeMs: number;
+  turnMetricsTotalToolMs: number;
+  turnMetricsSamples: SpeedSample[];
   lastBackfilledUserTs: number;
   backfillAtMs: number;
   backfilledForUpdatedAt: string | null;
@@ -68,8 +74,114 @@ export interface LiveSpeedState {
   samples: SpeedSample[];
 }
 
+interface ParsedTurnMetricSummary {
+  elapsedMs: number | null;
+  modelMs: number | null;
+  toolMs: number | null;
+  ttftMs: number | null;
+  tokPerSec: number | null;
+  outputTokens: number | null;
+}
+
+function parseDurationLabelMs(raw: string): number | null {
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  let totalMs = 0;
+  let matched = false;
+  const partRe = /(\d+(?:\.\d+)?)\s*(ms|s|m|h)\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = partRe.exec(s)) !== null) {
+    const num = Number(m[1]);
+    const unit = m[2];
+    if (!Number.isFinite(num) || num < 0) continue;
+    matched = true;
+    if (unit === "ms") totalMs += num;
+    else if (unit === "s") totalMs += num * 1_000;
+    else if (unit === "m") totalMs += num * 60_000;
+    else if (unit === "h") totalMs += num * 3_600_000;
+  }
+  if (!matched || totalMs <= 0) return null;
+  return Math.round(totalMs);
+}
+
+function parseCompactCount(raw: string): number | null {
+  const m = /(\d+(?:,\d{3})*(?:\.\d+)?)\s*([km])?/i.exec(raw.trim());
+  if (!m) return null;
+  const base = Number(m[1]!.replace(/,/g, ""));
+  if (!Number.isFinite(base) || base <= 0) return null;
+  const suffix = (m[2] ?? "").toLowerCase();
+  const mult = suffix === "m" ? 1_000_000 : suffix === "k" ? 1_000 : 1;
+  return Math.round(base * mult);
+}
+
+function parseTimelineTurnMetrics(rawMetrics: unknown): ParsedTurnMetricSummary | null {
+  if (!Array.isArray(rawMetrics) || rawMetrics.length === 0) return null;
+  const out: ParsedTurnMetricSummary = {
+    elapsedMs: null,
+    modelMs: null,
+    toolMs: null,
+    ttftMs: null,
+    tokPerSec: null,
+    outputTokens: null,
+  };
+  let foundAny = false;
+  for (const item of rawMetrics) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { label?: unknown; value?: unknown };
+    const label = typeof rec.label === "string" ? rec.label.trim().toLowerCase() : "";
+    const value = typeof rec.value === "string" ? rec.value.trim() : "";
+    if (!label || !value) continue;
+
+    if (label === "elapsed") {
+      const ms = parseDurationLabelMs(value);
+      if (ms !== null) {
+        out.elapsedMs = ms;
+        foundAny = true;
+      }
+    } else if (label === "model time") {
+      const ms = parseDurationLabelMs(value);
+      if (ms !== null) {
+        out.modelMs = ms;
+        foundAny = true;
+      }
+    } else if (label === "tool time") {
+      const ms = parseDurationLabelMs(value);
+      if (ms !== null) {
+        out.toolMs = ms;
+        foundAny = true;
+      }
+    } else if (label === "average ttft" || label === "ttft") {
+      const ms = parseDurationLabelMs(value);
+      if (ms !== null && ms >= MIN_TTFT_MS && ms <= MAX_TTFT_MS) {
+        out.ttftMs = ms;
+        foundAny = true;
+      }
+    } else if (label === "speed" || value.toLowerCase().includes("tok/s")) {
+      const m = /(\d+(?:\.\d+)?)\s*tok\/s/i.exec(value);
+      const speed = m ? sanitizeTokPerSec(Number(m[1])) : null;
+      if (speed !== null) {
+        out.tokPerSec = speed;
+        foundAny = true;
+      }
+    } else if (label === "output" || label === "output tokens") {
+      const tok = parseCompactCount(value);
+      if (tok !== null) {
+        out.outputTokens = tok;
+        foundAny = true;
+      }
+    }
+  }
+  return foundAny ? out : null;
+}
+
+export type StreamTelemetryHint =
+  | { kind: "thread_started"; sessionId: string; provider?: string }
+  | { kind: "usage"; usage: Record<string, unknown>; provider?: string }
+  | { kind: "step_activity" };
+
 const agentStates = new Map<string, LiveSpeedState>();
 const listeners = new Map<string, Set<() => void>>();
+const streamHintListeners = new Map<string, Set<(hint: StreamTelemetryHint) => void>>();
 const lastObservedOutputTokens = new Map<string, number>();
 const lastObservedProvider = new Map<string, string>();
 
@@ -107,6 +219,12 @@ export function syncAgentLiveProvider(
     st.lastDurationMs = null;
     st.liveTtftRecords = [];
     st.historicalTtftSamples = [];
+    st.turnMetricsTtftSamples = [];
+    st.turnMetricsLastDurationMs = null;
+    st.turnMetricsTotalWallMs = 0;
+    st.turnMetricsTotalDecodeMs = 0;
+    st.turnMetricsTotalToolMs = 0;
+    st.turnMetricsSamples = [];
     st.lastBackfilledUserTs = 0;
     st.backfillAtMs = 0;
     st.backfilledForUpdatedAt = null;
@@ -161,6 +279,7 @@ export function evictAgentLiveState(
   lastObservedProvider.delete(agentId);
   if (!options?.preserveSubscribers) {
     listeners.delete(agentId);
+    streamHintListeners.delete(agentId);
   }
   const observer = activeStreamObservers.get(agentId);
   if (observer) {
@@ -183,6 +302,7 @@ export function disposeLiveTracker(): void {
   lastObservedOutputTokens.clear();
   lastObservedProvider.clear();
   listeners.clear();
+  streamHintListeners.clear();
   for (const observer of activeStreamObservers.values()) {
     observer.unsubscribe();
   }
@@ -234,6 +354,12 @@ function getOrCreate(agentId: string): LiveSpeedState {
     lastDurationMs: null,
     liveTtftRecords: [],
     historicalTtftSamples: [],
+    turnMetricsTtftSamples: [],
+    turnMetricsLastDurationMs: null,
+    turnMetricsTotalWallMs: 0,
+    turnMetricsTotalDecodeMs: 0,
+    turnMetricsTotalToolMs: 0,
+    turnMetricsSamples: [],
     lastBackfilledUserTs: 0,
     backfillAtMs: 0,
     backfilledForUpdatedAt: null,
@@ -274,6 +400,34 @@ export function onLiveStateChange(agentId: string, listener: () => void): () => 
   return () => {
     set?.delete(listener);
     if (set && set.size === 0) listeners.delete(agentId);
+  };
+}
+
+function emitStreamHint(agentId: string, hint: StreamTelemetryHint): void {
+  const set = streamHintListeners.get(agentId);
+  if (!set) return;
+  for (const fn of set) {
+    try {
+      fn(hint);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function onStreamTelemetryHint(
+  agentId: string,
+  listener: (hint: StreamTelemetryHint) => void,
+): () => void {
+  let set = streamHintListeners.get(agentId);
+  if (!set) {
+    set = new Set();
+    streamHintListeners.set(agentId, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) streamHintListeners.delete(agentId);
   };
 }
 
@@ -584,10 +738,73 @@ export async function backfillTtftFromTimeline(
       }
 
       const extracted: number[] = [];
+      const metricTtfts: number[] = [];
+      const metricSamples: SpeedSample[] = [];
+      let metricTotalWallMs = 0;
+      let metricTotalDecodeMs = 0;
+      let metricTotalToolMs = 0;
+      let metricLastDurationMs: number | null = null;
       let pendingUserTs: number | null = null;
       let latestUserTs = st.lastBackfilledUserTs;
 
       for (const entry of payload.entries) {
+        const rawEntry = entry as unknown as {
+          timestamp?: string;
+          item?: { type?: string };
+          turnMetrics?: unknown;
+        };
+        const parsedMetrics = parseTimelineTurnMetrics(rawEntry.turnMetrics);
+        if (parsedMetrics) {
+          if (parsedMetrics.ttftMs !== null) {
+            metricTtfts.push(parsedMetrics.ttftMs);
+          }
+          if (parsedMetrics.elapsedMs !== null) {
+            metricLastDurationMs = parsedMetrics.elapsedMs;
+            metricTotalWallMs += parsedMetrics.elapsedMs;
+          }
+          if (parsedMetrics.modelMs !== null) {
+            metricTotalDecodeMs += parsedMetrics.modelMs;
+          }
+          if (parsedMetrics.toolMs !== null) {
+            metricTotalToolMs += parsedMetrics.toolMs;
+          }
+          const decodeMs = parsedMetrics.modelMs ?? parsedMetrics.elapsedMs;
+          const wallMs = parsedMetrics.elapsedMs ?? parsedMetrics.modelMs;
+          if (parsedMetrics.tokPerSec !== null && decodeMs !== null && wallMs !== null) {
+            const estOut =
+              parsedMetrics.outputTokens ?? Math.max(1, Math.round(parsedMetrics.tokPerSec * (decodeMs / 1000)));
+            const e2e =
+              wallMs > 0 ? sanitizeTokPerSec(estOut / (wallMs / 1000)) ?? parsedMetrics.tokPerSec : parsedMetrics.tokPerSec;
+            metricSamples.push({
+              decodeTokPerSec: parsedMetrics.tokPerSec,
+              e2eTokPerSec: e2e,
+              ttftMs: parsedMetrics.ttftMs,
+              decodeMs,
+              wallMs,
+              outputTokens: estOut,
+            });
+          } else if (
+            parsedMetrics.outputTokens !== null &&
+            parsedMetrics.outputTokens >= 15 &&
+            decodeMs !== null &&
+            decodeMs >= 400 &&
+            wallMs !== null
+          ) {
+            const decSpd = sanitizeTokPerSec(parsedMetrics.outputTokens / (decodeMs / 1000));
+            const e2eSpd = sanitizeTokPerSec(parsedMetrics.outputTokens / (wallMs / 1000));
+            if (decSpd !== null && e2eSpd !== null) {
+              metricSamples.push({
+                decodeTokPerSec: decSpd,
+                e2eTokPerSec: e2eSpd,
+                ttftMs: parsedMetrics.ttftMs,
+                decodeMs,
+                wallMs,
+                outputTokens: parsedMetrics.outputTokens,
+              });
+            }
+          }
+        }
+
         const ts = parseIsoMs(entry.timestamp);
         if (ts === null) continue;
         const itemType = entry.item?.type;
@@ -620,6 +837,20 @@ export async function backfillTtftFromTimeline(
       if (extracted.length > 0) {
         st.historicalTtftSamples = extracted.slice(-30);
         st.lastBackfilledUserTs = latestUserTs;
+      }
+      if (metricTtfts.length > 0) {
+        st.turnMetricsTtftSamples = metricTtfts.slice(-30);
+      }
+      if (metricLastDurationMs !== null) {
+        st.turnMetricsLastDurationMs = metricLastDurationMs;
+      }
+      if (metricTotalWallMs > 0 || metricTotalDecodeMs > 0 || metricTotalToolMs > 0) {
+        st.turnMetricsTotalWallMs = metricTotalWallMs;
+        st.turnMetricsTotalDecodeMs = metricTotalDecodeMs;
+        st.turnMetricsTotalToolMs = metricTotalToolMs;
+      }
+      if (metricSamples.length > 0) {
+        st.turnMetricsSamples = metricSamples.slice(-24);
       }
       st.backfillAtMs = Date.now();
       st.backfilledForUpdatedAt = updatedAt ?? "__fetched__";
@@ -655,6 +886,7 @@ export function getLiveSpeedSnapshot(agentId: string): {
   lastDurationMs: number | null;
   totalWallMs: number;
   totalDecodeMs: number;
+  totalToolMs: number;
   sampledOutputTokens: number;
   sampleCount: number;
   speedHistory: number[];
@@ -673,6 +905,7 @@ export function getLiveSpeedSnapshot(agentId: string): {
       lastDurationMs: null,
       totalWallMs: 0,
       totalDecodeMs: 0,
+      totalToolMs: 0,
       sampledOutputTokens: 0,
       sampleCount: 0,
       speedHistory: [],
@@ -688,19 +921,22 @@ export function getLiveSpeedSnapshot(agentId: string): {
   const liveTokPerSec = st.activeBurst ? computeSlidingLiveRate(st.activeBurst, now) : null;
   const isStreaming = st.activeBurst !== null && now - st.activeBurst.lastChunkAtMs <= BURST_GAP_MS;
 
-  const summary = summarizeSpeedSamples(st.samples);
+  const effectiveSamples = st.samples.length > 0 ? st.samples : st.turnMetricsSamples;
+  const summary = summarizeSpeedSamples(effectiveSamples, st.turnMetricsTotalToolMs);
 
-  // Merge historical Paseo timeline TTFT with newer live-observed TTFT without double-counting
+  // Merge historical Paseo timeline TTFT (and native v0.22+ turnMetrics TTFT) with newer live-observed TTFT
   const newerLiveTtfts = st.liveTtftRecords
     .filter((r) => r.turnStartedAtMs > st.lastBackfilledUserTs + 5_000)
     .map((r) => r.ttftMs);
-  const allTtfts = [...st.historicalTtftSamples, ...newerLiveTtfts];
+  const baseHistoricalTtfts =
+    st.historicalTtftSamples.length > 0 ? st.historicalTtftSamples : st.turnMetricsTtftSamples;
+  const allTtfts = [...baseHistoricalTtfts, ...newerLiveTtfts];
   const latestTtft =
     newerLiveTtfts.length > 0
       ? newerLiveTtfts[newerLiveTtfts.length - 1]!
       : st.lastTtftMs ??
-        (st.historicalTtftSamples.length > 0
-          ? st.historicalTtftSamples[st.historicalTtftSamples.length - 1]!
+        (baseHistoricalTtfts.length > 0
+          ? baseHistoricalTtfts[baseHistoricalTtfts.length - 1]!
           : summary.ttftMs);
   const p50Ttft = medianNumber(allTtfts) ?? summary.p50TtftMs ?? latestTtft;
 
@@ -712,9 +948,10 @@ export function getLiveSpeedSnapshot(agentId: string): {
     peakTokPerSec: summary.peakTokPerSec,
     ttftMs: latestTtft,
     p50TtftMs: p50Ttft,
-    lastDurationMs: st.lastDurationMs ?? summary.lastDurationMs,
-    totalWallMs: summary.totalWallMs,
-    totalDecodeMs: summary.totalDecodeMs,
+    lastDurationMs: st.lastDurationMs ?? st.turnMetricsLastDurationMs ?? summary.lastDurationMs,
+    totalWallMs: summary.totalWallMs > 0 ? summary.totalWallMs : st.turnMetricsTotalWallMs,
+    totalDecodeMs: summary.totalDecodeMs > 0 ? summary.totalDecodeMs : st.turnMetricsTotalDecodeMs,
+    totalToolMs: summary.totalToolMs,
     sampledOutputTokens: summary.sampledOutputTokens,
     sampleCount: summary.sampleCount,
     speedHistory: summary.speedHistory,
@@ -744,10 +981,14 @@ export function observeAgentStream(agentId: string, paseo: PaseoApi): () => void
         event?: {
           type?: string;
           timestamp?: string;
+          sessionId?: string;
+          provider?: string;
+          usage?: Record<string, unknown>;
           item?: {
             id?: string;
             messageId?: string;
             type?: string;
+            status?: string;
             text?: string;
             content?: string;
           };
@@ -758,6 +999,36 @@ export function observeAgentStream(agentId: string, paseo: PaseoApi): () => void
       const e = raw.event;
       if (!e) return;
       const eventTs = parseIsoMs(e.timestamp ?? raw.timestamp ?? null) ?? Date.now();
+      const eventProvider = typeof e.provider === "string" && e.provider ? e.provider : undefined;
+
+      if (e.type === "thread_started") {
+        if (typeof e.sessionId === "string" && e.sessionId.trim()) {
+          emitStreamHint(agentId, {
+            kind: "thread_started",
+            sessionId: e.sessionId.trim(),
+            provider: eventProvider,
+          });
+        }
+        return;
+      }
+
+      if (e.type === "usage_updated") {
+        if (e.usage && typeof e.usage === "object") {
+          const outTok =
+            typeof e.usage.outputTokens === "number" && Number.isFinite(e.usage.outputTokens)
+              ? e.usage.outputTokens
+              : null;
+          if (outTok !== null) {
+            recordObservedOutputTokens(agentId, outTok, eventProvider);
+          }
+          emitStreamHint(agentId, {
+            kind: "usage",
+            usage: e.usage,
+            provider: eventProvider,
+          });
+        }
+        return;
+      }
 
       if (e.type === "turn_started") {
         resetStreamTextTracking();
@@ -767,6 +1038,21 @@ export function observeAgentStream(agentId: string, paseo: PaseoApi): () => void
 
       if (e.type === "turn_completed") {
         resetStreamTextTracking();
+        if (e.usage && typeof e.usage === "object") {
+          const outTok =
+            typeof e.usage.outputTokens === "number" && Number.isFinite(e.usage.outputTokens)
+              ? e.usage.outputTokens
+              : null;
+          if (outTok !== null) {
+            recordObservedOutputTokens(agentId, outTok, eventProvider);
+          }
+          emitStreamHint(agentId, {
+            kind: "usage",
+            usage: e.usage,
+            provider: eventProvider,
+          });
+        }
+        emitStreamHint(agentId, { kind: "step_activity" });
         return;
       }
 
@@ -779,6 +1065,7 @@ export function observeAgentStream(agentId: string, paseo: PaseoApi): () => void
           st.turnStartedAtMs = null;
           notify(agentId);
         }
+        emitStreamHint(agentId, { kind: "step_activity" });
         return;
       }
 
@@ -833,6 +1120,15 @@ export function observeAgentStream(agentId: string, paseo: PaseoApi): () => void
         // Clear unkeyed reasoning/message tracker since a new generation step will follow this tool call
         lastUnkeyedText.clear();
         pauseActiveBurst(agentId, true, eventTs);
+        emitStreamHint(agentId, { kind: "step_activity" });
+        return;
+      }
+
+      if (
+        (item.type === "compaction" && item.status === "completed") ||
+        item.type === "provider_switch"
+      ) {
+        emitStreamHint(agentId, { kind: "step_activity" });
       }
     });
 

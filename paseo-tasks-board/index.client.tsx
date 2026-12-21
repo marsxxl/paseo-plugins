@@ -13,6 +13,7 @@ import { createTasksBoardScreen, disposeBoardTickTimers } from "./client/tasks-b
 import { resolvePermissionChoices } from "./client/permission-actions";
 import { TasksBoardStore } from "./client/tasks-store";
 import {
+  disposeAllTasksWebResources,
   ensureBoardStyles,
   isBoardRootVisible,
   registerGlobalQuickApprove,
@@ -178,6 +179,7 @@ export default function contribute(client: PluginClientContext) {
     removeSettingsScreen();
     removeScreen();
     cleanupStyles();
+    disposeAllTasksWebResources();
     disposeBoardTickTimers();
     store.dispose();
   };

@@ -42,6 +42,16 @@ export const CINDY_COLORS = {
   engineGeminiDark: "#60A5FA",
   engineAntigravity: "#4285F4",
   engineAntigravityDark: "#60A5FA",
+  engineFx: "#F97316",
+  engineFxDark: "#FB923C",
+  engineGoose: "#0EA5E9",
+  engineGooseDark: "#38BDF8",
+  engineHermes: "#10B981",
+  engineHermesDark: "#34D399",
+  engineHoplite: "#D97706",
+  engineHopliteDark: "#FBBF24",
+  engineMuse: "#EC4899",
+  engineMuseDark: "#F472B6",
   quotaWarn: "#F3A115",
   quotaCrit: "#EF4444",
 } as const;
@@ -342,6 +352,21 @@ export function getEngineBrandColor(
   }
   if (p.includes("gemini") || p.includes("google")) {
     return dark ? CINDY_COLORS.engineGeminiDark : CINDY_COLORS.engineGemini;
+  }
+  if (p === "fx" || p.startsWith("fx-") || p.startsWith("fx_") || p.endsWith("-fx") || p.endsWith("_fx")) {
+    return dark ? CINDY_COLORS.engineFxDark : CINDY_COLORS.engineFx;
+  }
+  if (p.includes("goose")) {
+    return dark ? CINDY_COLORS.engineGooseDark : CINDY_COLORS.engineGoose;
+  }
+  if (p.includes("hermes")) {
+    return dark ? CINDY_COLORS.engineHermesDark : CINDY_COLORS.engineHermes;
+  }
+  if (p.includes("hoplite")) {
+    return dark ? CINDY_COLORS.engineHopliteDark : CINDY_COLORS.engineHoplite;
+  }
+  if (p.includes("muse")) {
+    return dark ? CINDY_COLORS.engineMuseDark : CINDY_COLORS.engineMuse;
   }
   return fallback;
 }

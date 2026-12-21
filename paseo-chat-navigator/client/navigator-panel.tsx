@@ -131,6 +131,11 @@ function getJumpablePaseoAgentId(bm: BookmarkItem): string | null {
 }
 
 const BOOKMARKS_PAGE_SIZE = 80;
+const ANTIGRAVITY_PROVIDER_RE = /antigravity|\bagy\b|(?:^|[_/-])agy(?:$|[_/-])/i;
+
+function isAntigravityProvider(provider: string | null | undefined): boolean {
+  return typeof provider === "string" && ANTIGRAVITY_PROVIDER_RE.test(provider);
+}
 
 const AgentPickerChip = memo(function AgentPickerChip({
   agentRef,
@@ -146,23 +151,10 @@ const AgentPickerChip = memo(function AgentPickerChip({
   copy: NavigatorCopy;
 }) {
   const info = useAgent(agentRef, (a) => {
-    const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
-    const bg = a.backgroundWork as
-      | { count?: unknown; runningCount?: unknown; heartbeatCount?: unknown }
-      | undefined;
-    let waitingCount = 0;
-    if (typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn)) {
-      waitingCount = Math.max(0, Math.floor(rawWaitingOn));
-    } else if (typeof bg?.runningCount === "number" && Number.isFinite(bg.runningCount)) {
-      waitingCount = Math.max(0, Math.floor(bg.runningCount));
-    } else if (
-      typeof bg?.heartbeatCount === "number" &&
-      Number.isFinite(bg.heartbeatCount) &&
-      typeof bg?.count === "number" &&
-      Number.isFinite(bg.count)
-    ) {
-      waitingCount = Math.max(0, Math.floor(bg.count) - Math.floor(bg.heartbeatCount));
-    }
+    const waitingCount =
+      typeof a.backgroundWork?.count === "number" && Number.isFinite(a.backgroundWork.count)
+        ? Math.max(0, Math.floor(a.backgroundWork.count))
+        : 0;
     return {
       title: a.title,
       provider: a.provider,
@@ -570,6 +562,8 @@ function OutlineTabView({
   agentId,
   workspaceId,
   workspaceName,
+  isImplicitFallback,
+  onExplicitSelect,
   theme,
   copy,
   store,
@@ -578,6 +572,8 @@ function OutlineTabView({
   agentId: string;
   workspaceId: string;
   workspaceName: string;
+  isImplicitFallback: boolean;
+  onExplicitSelect?: () => void;
   theme: PluginTheme;
   copy: NavigatorCopy;
   store: ChatNavigatorStore;
@@ -594,6 +590,17 @@ function OutlineTabView({
     status: a.status,
     provider: a.provider,
   }));
+
+  // Rule #1 Antigravity Safety Guard: when Explorer Navigator is open on a non-chat tab
+  // (e.g. terminal/file tab) and `agentId` is an implicit workspace fallback, never auto-trigger
+  // `timeline.refetch()` on an idle Antigravity agent until the user selects it or focuses its tab.
+  const isIdleAntigravityDeferred = Boolean(
+    isImplicitFallback &&
+      (!agentInfo ||
+        (isAntigravityProvider(agentInfo.provider) &&
+          agentInfo.status !== "running" &&
+          agentInfo.status !== "initializing")),
+  );
 
   const subscribeFilterSeed = useCallback(
     (onChange: () => void) => store.subscribeOutlineFilterSeed(onChange),
@@ -929,6 +936,11 @@ function OutlineTabView({
     setStartCursor(null);
     setHasOlder(false);
 
+    if (isIdleAntigravityDeferred) {
+      setLoading(false);
+      return;
+    }
+
     const invalidateForRewindOrReplace = (nextEpoch?: string | null) => {
       if (nextEpoch) {
         timelineEpochRef.current = nextEpoch;
@@ -1018,7 +1030,9 @@ function OutlineTabView({
       }
 
       const immediate =
-        incoming.item.type === "user_message" || incoming.item.type === "error";
+        incoming.item.type === "user_message" ||
+        incoming.item.type === "error" ||
+        (incoming.item.type === "tool_call" && incoming.item.agentMessage?.event === "message");
       streamBatchRef.current.push(incoming);
       if (immediate) {
         flushStreamBatch();
@@ -1053,7 +1067,15 @@ function OutlineTabView({
         streamFlushTimerRef.current = null;
       }
     };
-  }, [agentId, fetchLatestTimeline, flushStreamBatch, paseo, scheduleRecoveryRefetch, store]);
+  }, [
+    agentId,
+    fetchLatestTimeline,
+    flushStreamBatch,
+    isIdleAntigravityDeferred,
+    paseo,
+    scheduleRecoveryRefetch,
+    store,
+  ]);
 
   const bookmarksQueryKey = useMemo(
     () => ["chat-navigator-bookmarks", "agent", agentId] as const,
@@ -1088,28 +1110,24 @@ function OutlineTabView({
   hasOlderHistoryRef.current = hasOlderHistory;
 
   useEffect(() => {
+    if (isIdleAntigravityDeferred && allTurns.length === 0) return;
     const hints = allTurns.map((t) => {
       const cleaned = t.promptText.replace(/\s+/g, " ").trim();
       return {
         turnIndex: t.turnIndex,
         matchKey: cleaned.toLowerCase().slice(0, 72),
+        ...(t.userMessageId ? { userMessageId: t.userMessageId } : {}),
+        ...(t.clientMessageId ? { clientMessageId: t.clientMessageId } : {}),
         ...(cleaned ? { promptPreview: cleaned.slice(0, 120) } : {}),
         ...(t.timestamp ? { timestamp: t.timestamp } : {}),
       };
     });
     store.setOutlineSnapshot(agentId, allTurns.length, hasOlderHistory, hints);
-  }, [agentId, allTurns, hasOlderHistory, store]);
+  }, [agentId, allTurns, hasOlderHistory, isIdleAntigravityDeferred, store]);
 
   useEffect(() => {
     onTurnCountChange?.(allTurns.length);
   }, [allTurns.length, onTurnCountChange]);
-
-  useEffect(
-    () => () => {
-      store.clearOutlineSnapshot(agentId);
-    },
-    [agentId, store],
-  );
 
   const toggleStarMutation = useMutation({
     mutationFn: async (turn: ConversationTurn) => {
@@ -1192,9 +1210,11 @@ function OutlineTabView({
         turnIndex: turn.turnIndex,
         totalTurns: allTurnsLengthRef.current,
         hasOlder: hasOlderHistoryRef.current,
+        userMessageId: turn.userMessageId,
+        clientMessageId: turn.clientMessageId,
         promptText: turn.promptText,
         turnTimestamp: turn.timestamp,
-        outlineSnapshot: store.getOutlineSnapshot(),
+        outlineSnapshot: store.getOutlineSnapshot(agentId),
         accentColor: theme.colors.accent,
         onSeekResult: (seekResult) => {
           if (seekResult === "not_found") {
@@ -1208,7 +1228,7 @@ function OutlineTabView({
         toast.show(copy.toastScrollNotFound, { variant: "warning", durationMs: 2600 });
       }
     },
-    [copy, store, theme.colors.accent, toast],
+    [agentId, copy, store, theme.colors.accent, toast],
   );
 
   const handleCopyPrompt = useCallback(
@@ -1418,7 +1438,65 @@ function OutlineTabView({
       </View>
 
       {/* Turn List */}
-      {loading && entries.length === 0 ? (
+      {isIdleAntigravityDeferred && entries.length === 0 ? (
+        <View
+          style={{
+            flex: 1,
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 20,
+            gap: 10,
+          }}
+        >
+          <Icon name="ListTree" size={22} color={theme.colors.foregroundMuted} />
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: "600",
+              color: theme.colors.foreground,
+              textAlign: "center",
+            }}
+          >
+            {copy.idleAntigravityOutlineTitle}
+          </Text>
+          <Text
+            style={{
+              fontSize: 12,
+              lineHeight: 18,
+              color: theme.colors.foregroundMuted,
+              textAlign: "center",
+            }}
+          >
+            {copy.idleAntigravityOutlineHint}
+          </Text>
+          {onExplicitSelect ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={onExplicitSelect}
+              style={[
+                {
+                  marginTop: 4,
+                  paddingHorizontal: 14,
+                  paddingVertical: 7,
+                  borderRadius: 8,
+                  backgroundColor: theme.colors.accent,
+                },
+                webStyle({ cursor: "pointer" }),
+              ]}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: "600",
+                  color: theme.colors.accentForeground,
+                }}
+              >
+                {copy.loadOutlineAction}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : loading && entries.length === 0 ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
           <Loading />
         </View>
@@ -2056,19 +2134,17 @@ function BookmarksTabView({
       if (!targetAgentId) return;
       if (targetAgentId === currentAgentId && (bm.promptText.trim().length > 0 || bm.turnIndex > 0)) {
         const outlineMeta = store.getOutlineMeta(targetAgentId);
-        const outlineSnapshot = store.getOutlineSnapshot();
+        const outlineSnapshot = store.getOutlineSnapshot(targetAgentId);
         const shouldWarnOnMiss =
           !navigation?.openAgent || store.getLastActiveAgentId() === targetAgentId;
         const res = scrollToTurnInChat({
           turnIndex: bm.turnIndex,
-          totalTurns: outlineMeta.totalTurns,
-          hasOlder: outlineMeta.hasOlder,
+          totalTurns: outlineSnapshot?.totalTurns ?? outlineMeta.totalTurns,
+          hasOlder: outlineSnapshot?.hasOlder ?? outlineMeta.hasOlder,
+          userMessageId: bm.userMessageId,
           promptText: bm.promptText,
           turnTimestamp: bm.turnTimestamp,
-          outlineSnapshot:
-            outlineSnapshot && outlineSnapshot.totalTurns === outlineMeta.totalTurns
-              ? outlineSnapshot
-              : null,
+          outlineSnapshot,
           accentColor: theme.colors.accent,
           onSeekResult: (seekResult) => {
             if (seekResult === "not_found" && shouldWarnOnMiss) {
@@ -2450,6 +2526,36 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
       return workspaceAgents[0]?.id ?? storeActiveAgentId ?? null;
     }, [manualAgentId, storeActiveAgentId, workspaceAgents]);
 
+    const isImplicitFallback = useMemo(() => {
+      if (!selectedAgentId) return false;
+      const ids = new Set(workspaceAgents.map((ref) => ref.id));
+      if (manualAgentId && ids.has(manualAgentId)) return false;
+      if (storeActiveAgentId && (ids.has(storeActiveAgentId) || selectedAgentId === storeActiveAgentId)) {
+        return false;
+      }
+      return true;
+    }, [manualAgentId, selectedAgentId, storeActiveAgentId, workspaceAgents]);
+
+    // Preserve cached outlineSnapshot across Outline <-> Bookmarks tab switches;
+    // only clear when switching agents or unmounting the whole NavigatorPanel.
+    const prevSelectedAgentIdRef = useRef<string | null>(selectedAgentId);
+    useEffect(() => {
+      const prev = prevSelectedAgentIdRef.current;
+      prevSelectedAgentIdRef.current = selectedAgentId;
+      if (prev && prev !== selectedAgentId) {
+        store.clearOutlineSnapshot(prev);
+      }
+    }, [selectedAgentId]);
+
+    useEffect(() => {
+      return () => {
+        const current = prevSelectedAgentIdRef.current;
+        if (current) {
+          store.clearOutlineSnapshot(current);
+        }
+      };
+    }, []);
+
     const handleSelectTab = (tab: NavigatorTab) => {
       setActiveTab(tab);
       store.setPreferredTab(tab);
@@ -2540,6 +2646,8 @@ export function createNavigatorPanel(store: ChatNavigatorStore) {
               agentId={selectedAgentId}
               workspaceId={workspaceId}
               workspaceName={workspaceName}
+              isImplicitFallback={isImplicitFallback}
+              onExplicitSelect={() => handleSelectAgent(selectedAgentId)}
               theme={theme}
               copy={copy}
               store={store}

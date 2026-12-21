@@ -24,6 +24,7 @@ import {
   createGlobalSearchSidebarItem,
 } from "./client/global-search-screen";
 import { createNavigatorPanel } from "./client/navigator-panel";
+import { clearVendorIconCache } from "./client/optical-ui";
 import { createSettingsScreen } from "./client/settings-screen";
 import { ChatNavigatorStore } from "./client/store";
 import { buildCompactToolData, shouldHideToolCall } from "./client/timeline-turns";
@@ -551,6 +552,7 @@ export default function contribute(client: PluginClientContext) {
     unregisterTransformer();
     unregisterThinkingTransformer();
     webBridge.dispose();
+    clearVendorIconCache();
     for (const reg of headerButtons.values()) {
       reg.remove();
     }

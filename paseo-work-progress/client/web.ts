@@ -114,7 +114,17 @@ const MAX_CACHED_STEPS_PER_AGENT = 24;
 const CACHED_PROGRESS_TTL_MS = 14 * 24 * 60 * 60_000;
 const SPINNER_STYLE_ID = "pwp-spinner-styles";
 const PWP_MOTION_STYLE_ID = "pwp-motion-styles";
+const PWP_HIDE_NATIVE_TASK_STYLE_ID = "pwp-hide-native-task-styles";
+const HIDE_NATIVE_TASK_ROOT_ATTR = "data-pwp-hide-native-task";
 const HIDDEN_ROOT_ATTR = "data-pwp-hidden";
+const PWP_HIDE_NATIVE_TASK_CSS =
+  `:root[${HIDE_NATIVE_TASK_ROOT_ATTR}="true"] [data-testid="composer-track-scroll"]:has([data-testid="plugin-composer-pill-paseo-work-progress-progress"], [data-pwp-progress-pill="1"]) [data-testid="agent-task-list-header"]{display:none !important;}`;
+
+function stampPluginIgnoreAttrs(el: WebElement): void {
+  el.setAttribute?.("data-pcn-ignore", "1");
+  el.setAttribute?.("data-pfd-ignore", "1");
+  el.setAttribute?.("data-ts-ignore", "1");
+}
 const SPINNER_CSS =
   "@keyframes pwp-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}" +
   '[data-pwp-spin="1"],[data-pwpspin="1"]{animation:pwp-spin 900ms steps(12,end) infinite;will-change:transform}' +
@@ -176,8 +186,53 @@ export function ensureWorkProgressMotionStyles(): void {
   if (!host || typeof host.appendChild !== "function") return;
   const styleEl = doc.createElement("style");
   styleEl.id = PWP_MOTION_STYLE_ID;
+  stampPluginIgnoreAttrs(styleEl);
   styleEl.textContent = PWP_MOTION_CSS;
   host.appendChild(styleEl);
+}
+
+/**
+ * Pure-CSS opt-in hiding of Paseo v0.22.1's duplicate native task pill (`agent-task-list-header`)
+ * scoped strictly via `:has()` to composer tracks where `paseo-work-progress`'s own pill is mounted.
+ */
+export function syncHideNativeTaskPillStyle(enabled: boolean): void {
+  if (Platform.OS !== "web") return;
+  const g = globalThis as unknown as WebGlobal | undefined;
+  const doc = g?.document;
+  if (!doc) return;
+  doc.documentElement?.setAttribute?.(HIDE_NATIVE_TASK_ROOT_ATTR, enabled ? "true" : "false");
+  if (
+    enabled &&
+    typeof doc.getElementById === "function" &&
+    typeof doc.createElement === "function" &&
+    !doc.getElementById(PWP_HIDE_NATIVE_TASK_STYLE_ID)
+  ) {
+    const host = doc.head ?? doc.body ?? doc.documentElement;
+    if (host && typeof host.appendChild === "function") {
+      const styleEl = doc.createElement("style");
+      styleEl.id = PWP_HIDE_NATIVE_TASK_STYLE_ID;
+      stampPluginIgnoreAttrs(styleEl);
+      styleEl.textContent = PWP_HIDE_NATIVE_TASK_CSS;
+      host.appendChild(styleEl);
+    }
+  }
+}
+
+export function disposeHideNativeTaskPillStyle(): void {
+  if (Platform.OS !== "web") return;
+  const g = globalThis as unknown as WebGlobal | undefined;
+  const doc = g?.document;
+  if (!doc) return;
+  doc.documentElement?.removeAttribute?.(HIDE_NATIVE_TASK_ROOT_ATTR);
+  if (typeof doc.getElementById !== "function") return;
+  const existing = doc.getElementById(PWP_HIDE_NATIVE_TASK_STYLE_ID);
+  if (existing) {
+    if (typeof existing.remove === "function") {
+      existing.remove();
+    } else if (existing.parentElement && typeof existing.parentElement.removeChild === "function") {
+      existing.parentElement.removeChild(existing);
+    }
+  }
 }
 
 let spinnerVisibilityCleanup: (() => void) | null = null;
@@ -443,6 +498,7 @@ export function ensureSpinnerStyles(): void {
     if (host && typeof host.appendChild === "function") {
       const styleEl = doc.createElement("style");
       styleEl.id = SPINNER_STYLE_ID;
+      stampPluginIgnoreAttrs(styleEl);
       styleEl.textContent = SPINNER_CSS;
       host.appendChild(styleEl);
     }

@@ -20,7 +20,11 @@ import {
   type DashboardSettings,
 } from "../shared/settings.js";
 import { clearIconSvgCaches } from "./icons.js";
-import { readCachedDashboardPrefs } from "./web.js";
+import {
+  isWebDocumentHidden,
+  readCachedDashboardPrefs,
+  subscribeWebVisibilityChange,
+} from "./web.js";
 
 // ---------------------------------------------------------------------------
 // Shared client agent snapshot builder (used by pill-controller & hooks)
@@ -406,7 +410,9 @@ export function useDashboardPreferences() {
 // ---------------------------------------------------------------------------
 
 const MAX_CLIENT_CACHE = 120;
+const MAX_LIVE_AGENT_CACHE = 200;
 const telemetryStore = new Map<string, SessionTelemetry>();
+const liveAgentSnapshotStore = new Map<string, RawClientAgentSnapshot>();
 const telemetryListeners = new Map<string, Set<(data: SessionTelemetry) => void>>();
 const anyTelemetryListeners = new Set<(agentId: string, data: SessionTelemetry) => void>();
 const controllerWatchedAgents = new Set<string>();
@@ -428,6 +434,25 @@ function setClientBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, maxEntrie
     if (oldest === undefined) break;
     map.delete(oldest);
   }
+}
+
+export function setCachedLiveAgentSnapshot(agent: RawClientAgentSnapshot): void {
+  if (!agent.id) return;
+  if (agent.archivedAt) {
+    liveAgentSnapshotStore.delete(agent.id);
+    return;
+  }
+  setClientBoundedCache(liveAgentSnapshotStore, agent.id, agent, MAX_LIVE_AGENT_CACHE);
+}
+
+export function deleteCachedLiveAgentSnapshot(agentId: string): void {
+  liveAgentSnapshotStore.delete(agentId);
+}
+
+export function getCachedLiveAgentSnapshot(agentId: string): RawClientAgentSnapshot | null {
+  const snap = liveAgentSnapshotStore.get(agentId) ?? null;
+  if (snap && !snap.archivedAt) return snap;
+  return null;
 }
 
 export function setAgentControllerWatched(agentId: string, watched: boolean): void {
@@ -467,6 +492,7 @@ export function publishAgentTelemetry(agentId: string, data: SessionTelemetry): 
 
 export function clearAgentTelemetry(agentId: string): void {
   telemetryStore.delete(agentId);
+  liveAgentSnapshotStore.delete(agentId);
   lastOnDemandFetchAt.delete(agentId);
   lastUnwatchedSnapshotSig.delete(agentId);
   lastTotalsFetchAgentUpdatedAt.delete(agentId);
@@ -485,6 +511,7 @@ export function resetClientTelemetryState(): void {
   initialCachedPrefs = readCachedDashboardPrefs() ?? DEFAULT_DASHBOARD_SETTINGS;
   lastNotifiedPrefsKey = JSON.stringify(initialCachedPrefs);
   telemetryStore.clear();
+  liveAgentSnapshotStore.clear();
   telemetryListeners.clear();
   anyTelemetryListeners.clear();
   controllerWatchedAgents.clear();
@@ -567,7 +594,9 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
 
     const syncUnwatchedSnapshotIfNeeded = async (): Promise<void> => {
       if (controllerWatchedAgents.has(agentId)) return;
-      const liveAgent = paseo.agents.ref(agentId).current() as unknown as RawClientAgentSnapshot | null;
+      const liveAgent =
+        getCachedLiveAgentSnapshot(agentId) ??
+        (paseo.agents.ref(agentId).current() as unknown as RawClientAgentSnapshot | null);
       if (!liveAgent || liveAgent.id !== agentId || liveAgent.archivedAt) return;
       const built = buildClientAgentSnapshotPayload(liveAgent);
       if (!built) return;
@@ -630,10 +659,16 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
     };
 
     const startRunningPoll = () => {
-      if (cancelled || pollTimer || controllerWatchedAgents.has(agentId)) return;
+      if (cancelled || pollTimer || controllerWatchedAgents.has(agentId) || isWebDocumentHidden()) {
+        return;
+      }
       pollTimer = setInterval(() => {
         if (!initialResolved) return;
         if (controllerWatchedAgents.has(agentId) || latestStatus !== "running") {
+          stopRunningPoll();
+          return;
+        }
+        if (isWebDocumentHidden()) {
           stopRunningPoll();
           return;
         }
@@ -654,7 +689,18 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       }, 4_000);
     };
 
-    const initialLiveAgent = paseo.agents.ref(agentId).current() as unknown as RawClientAgentSnapshot | null;
+    const unsubVisibility = subscribeWebVisibilityChange((hidden) => {
+      if (cancelled) return;
+      if (hidden) {
+        stopRunningPoll();
+      } else if (!controllerWatchedAgents.has(agentId) && latestStatus === "running") {
+        startRunningPoll();
+      }
+    });
+
+    const initialLiveAgent =
+      getCachedLiveAgentSnapshot(agentId) ??
+      (paseo.agents.ref(agentId).current() as unknown as RawClientAgentSnapshot | null);
     const initialLiveBuilt = initialLiveAgent ? buildClientAgentSnapshotPayload(initialLiveAgent) : null;
     const cachedUpdatedAtMs = cached ? Date.parse(cached.updatedAt) : 0;
     const liveUpdatedAtMs =
@@ -685,9 +731,16 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
         (cached.tokens.todayTotalTokens === 0 && cached.tokens.monthTotalTokens === 0) ||
         totalsCooldownExpired ||
         totalsAgentChanged);
+    const activeEmptyNeedsFreshCheck =
+      cached !== null &&
+      cached.tokens.totalTokens === 0 &&
+      cached.context.usedTokens === 0 &&
+      (cached.status === "running" || cached.status === "initializing") &&
+      nowMs - lastMountFetch >= 2_500;
     const canOnDemandFetch =
       cached === null ||
       wantInitialTotalsFetch ||
+      activeEmptyNeedsFreshCheck ||
       unwatchedIdentityOrSnapshotDrifted ||
       (!isControllerWatched && isStale && nowMs - lastMountFetch >= ON_DEMAND_FETCH_COOLDOWN_MS);
 
@@ -840,6 +893,7 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
       cancelled = true;
       unsub();
       unsubAgentUpdates();
+      unsubVisibility();
       stopRunningPoll();
       if (agentUpdateDebounceTimer) {
         clearTimeout(agentUpdateDebounceTimer);
@@ -850,7 +904,9 @@ export function useAgentTelemetry(agentId: string, options?: UseAgentTelemetryOp
 
   const refresh = useCallback(async () => {
     const targetId = agentId;
-    const liveAgent = paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null;
+    const liveAgent =
+      getCachedLiveAgentSnapshot(targetId) ??
+      (paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null);
     if (!controllerWatchedAgents.has(targetId) && liveAgent && liveAgent.id === targetId && !liveAgent.archivedAt) {
       const built = buildClientAgentSnapshotPayload(liveAgent);
       if (built && lastUnwatchedSnapshotSig.get(targetId) !== built.sig) {
@@ -1093,7 +1149,9 @@ export function useContextInspector(
       if (mountedRef.current) setFetching(true);
       try {
         if (!controllerWatchedAgents.has(targetId)) {
-          const liveAgent = paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null;
+          const liveAgent =
+            getCachedLiveAgentSnapshot(targetId) ??
+            (paseo.agents.ref(targetId).current() as unknown as RawClientAgentSnapshot | null);
           if (liveAgent && liveAgent.id === targetId && !liveAgent.archivedAt) {
             const built = buildClientAgentSnapshotPayload(liveAgent);
             if (built && lastUnwatchedSnapshotSig.get(targetId) !== built.sig) {

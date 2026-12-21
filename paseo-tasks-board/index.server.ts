@@ -7,7 +7,7 @@ import {
   tasksStopAgentRpc,
   tasksUnarchiveAgentRpc,
 } from "./shared/contracts";
-import { stopAgentSafe, unarchiveAgentSafe } from "./server/cli-helper";
+import { clearCliHelperCaches, stopAgentSafe, unarchiveAgentSafe } from "./server/cli-helper";
 import { AgentDetailService } from "./server/detail-service";
 import { MarksStore } from "./server/marks-store";
 
@@ -38,6 +38,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   return () => {
+    clearCliHelperCaches();
     detailService.clear();
   };
 }

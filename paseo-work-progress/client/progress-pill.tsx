@@ -33,27 +33,14 @@ const EMPTY_STEP_STATS = computeStepStats([]);
 
 interface LiveAgentWaitingSelection {
   isActive: boolean;
-  explicitWaitingCount: number | null;
   needsInput: boolean;
 }
 
 function selectLiveAgentWaiting(a: PluginAgentSnapshot): LiveAgentWaitingSelection {
-  const isActive = a.status === "running" || a.status === "initializing";
-  const needsInput = a.attentionReason === "permission";
-  const rawWaitingOn = (a as { waitingOn?: unknown }).waitingOn;
-  if (typeof rawWaitingOn === "number" && Number.isFinite(rawWaitingOn) && rawWaitingOn >= 0) {
-    return { isActive, explicitWaitingCount: Math.floor(rawWaitingOn), needsInput };
-  }
-  const bg = a.backgroundWork as { runningCount?: unknown } | undefined;
-  if (
-    typeof bg?.runningCount === "number" &&
-    Number.isFinite(bg.runningCount) &&
-    bg.runningCount >= 0
-  ) {
-    return { isActive, explicitWaitingCount: Math.floor(bg.runningCount), needsInput };
-  }
-  // Never fall back to raw backgroundWork.count on PluginAgentSnapshot (it includes heartbeats).
-  return { isActive, explicitWaitingCount: null, needsInput };
+  return {
+    isActive: a.status === "running" || a.status === "initializing",
+    needsInput: a.attentionReason === "permission",
+  };
 }
 
 function sameLiveAgentWaiting(
@@ -62,11 +49,7 @@ function sameLiveAgentWaiting(
 ): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return (
-    a.isActive === b.isActive &&
-    a.explicitWaitingCount === b.explicitWaitingCount &&
-    a.needsInput === b.needsInput
-  );
+  return a.isActive === b.isActive && a.needsInput === b.needsInput;
 }
 
 function selectWorkspaceIndicator(w: PluginWorkspaceSnapshot) {
@@ -241,10 +224,7 @@ export function createProgressPillItem(client: PluginClientContext, store: WorkP
     const workspaceIndicator = useWorkspace(workspaceId, selectWorkspaceIndicator);
 
     const isRunning = snapshot ? snapshot.isRunning : (liveAgent?.isActive ?? false);
-    const directWaitingCount =
-      liveAgent?.explicitWaitingCount !== null && liveAgent?.explicitWaitingCount !== undefined
-        ? liveAgent.explicitWaitingCount
-        : (snapshot?.waitingCount ?? 0);
+    const directWaitingCount = snapshot?.waitingCount ?? 0;
     const fallbackWorkspaceWaiting =
       !isRunning &&
       !snapshot &&

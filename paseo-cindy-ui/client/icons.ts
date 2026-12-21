@@ -254,6 +254,10 @@ export function getEngineSvgIcon(
   return wrapSvg(`${body}${remoteOverlay}`, options?.color);
 }
 
+export function getRemoteSignalOverlaySvgIcon(color?: string): PluginSvgIcon {
+  return wrapSvg(REMOTE_SIGNAL_SVG_INNER, color);
+}
+
 export function getFastBoltSvgIcon(color?: string): PluginSvgIcon {
   return wrapSvg('<path fill="currentColor" d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>', color);
 }

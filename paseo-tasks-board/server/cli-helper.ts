@@ -11,23 +11,29 @@ type ServerPaseoApi = PluginHandlerContext["paseo"];
 const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const STOP_TIMEOUT_MS = 10_000;
 const UNARCHIVE_TIMEOUT_MS = 45_000;
+const VERSION_TIMEOUT_MS = 3_000;
 const MAX_CLI_CONCURRENCY = 4;
 const MAX_CLI_QUEUE = 32;
 
 type CliActionResult = { ok: boolean; error: string | null };
 
+interface CliWaiter {
+  resolve: () => void;
+  reject: (err: Error) => void;
+}
+
 const stopInFlight = new Map<string, Promise<CliActionResult>>();
 const unarchiveInFlight = new Map<string, Promise<CliActionResult>>();
 let activeCliCount = 0;
-const cliWaitQueue: Array<() => void> = [];
+const cliWaitQueue: CliWaiter[] = [];
 
 async function withCliSlot<T>(fn: () => Promise<T>): Promise<T> {
   if (activeCliCount >= MAX_CLI_CONCURRENCY) {
     if (cliWaitQueue.length >= MAX_CLI_QUEUE) {
       throw new Error("Too many concurrent Paseo CLI operations");
     }
-    await new Promise<void>((resolve) => {
-      cliWaitQueue.push(resolve);
+    await new Promise<void>((resolve, reject) => {
+      cliWaitQueue.push({ resolve, reject });
     });
   }
   activeCliCount += 1;
@@ -36,20 +42,36 @@ async function withCliSlot<T>(fn: () => Promise<T>): Promise<T> {
   } finally {
     activeCliCount -= 1;
     const next = cliWaitQueue.shift();
-    if (next) next();
+    if (next) next.resolve();
   }
+}
+
+function expandHomePrefix(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
 }
 
 function buildCliEnv(command?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
+  // Avoid TARGET_AMBIGUOUS / TCP redirect under Paseo v0.22.0+ private local IPC.
+  delete env.PASEO_HOST;
   const paseoHome = process.env.PASEO_HOME?.trim();
   if (paseoHome) {
-    env.PASEO_HOME = paseoHome;
+    env.PASEO_HOME = expandHomePrefix(paseoHome);
   }
   if (command === process.execPath) {
     env.ELECTRON_RUN_AS_NODE = "1";
   }
   return env;
+}
+
+function getDaemonHomeArgs(): string[] {
+  const home = process.env.PASEO_HOME?.trim();
+  return home ? ["--home", expandHomePrefix(home)] : [];
 }
 
 function parseJsonSafe(raw: string): unknown {
@@ -230,16 +252,53 @@ async function resolveBundledHostCli(entryFile: string | undefined): Promise<Cli
   return { command: process.execPath, args: [...quiet, binPath] };
 }
 
-async function locatePaseoCli(): Promise<CliCommand | null> {
-  const envCli = process.env.PASEO_CLI?.trim();
-  if (envCli && (await isExecutableFile(envCli))) {
-    return { command: envCli, args: [] };
+function parseSemverString(raw: string): string | null {
+  const match = raw.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/);
+  return match?.[1] ?? null;
+}
+
+async function readCandidateCliVersion(candidatePath: string): Promise<string | null> {
+  const resolved = await realpath(candidatePath).catch(() => candidatePath);
+  const directPkgVer = await readPkgVersion(join(dirname(resolved), "..", "package.json"));
+  if (directPkgVer) return directPkgVer;
+
+  try {
+    const res = await execCommand(candidatePath, ["--version"], {
+      timeout: VERSION_TIMEOUT_MS,
+      env: buildCliEnv(candidatePath),
+    });
+    return parseSemverString(res.stdout) ?? parseSemverString(res.stderr);
+  } catch {
+    return null;
   }
-  // Prefer the version-matched bundled CLI for the running daemon over PATH so a stale global
-  // `paseo` binary never mismatches the active daemon.
+}
+
+async function locatePaseoCli(): Promise<CliCommand | null> {
+  const serverVer = process.argv[1] ? await findDaemonServerVersion(process.argv[1]) : null;
+
+  for (const rawEnv of [process.env.PASEO_BIN?.trim(), process.env.PASEO_CLI?.trim()]) {
+    if (!rawEnv) continue;
+    const envCandidate = expandHomePrefix(rawEnv);
+    if (await isExecutableFile(envCandidate)) {
+      return { command: envCandidate, args: [] };
+    }
+  }
+
+  // Prefer the version-matched bundled CLI for the running daemon over any external binary.
   const bundledHostCli = await resolveBundledHostCli(process.argv[1]);
   if (bundledHostCli) {
     return bundledHostCli;
+  }
+
+  const rawCandidates: string[] = [];
+  // Prioritize app-bundled CLI binaries BEFORE unverified PATH binaries so a stale pre-0.22 CLI
+  // on PATH never fails with AUTH_REQUIRED against a v0.22+ private-IPC daemon.
+  if (process.platform === "darwin") {
+    const home = homedir();
+    rawCandidates.push(
+      "/Applications/Paseo.app/Contents/Resources/bin/paseo",
+      join(home, "Applications/Paseo.app/Contents/Resources/bin/paseo"),
+    );
   }
   // On Windows, prefer .exe/.cmd/.bat shims rather than the POSIX sh script named "paseo".
   const candidateNames =
@@ -248,26 +307,49 @@ async function locatePaseoCli(): Promise<CliCommand | null> {
     const cleanDir = dir.trim().replace(/^"(.*)"$/, "$1");
     if (!cleanDir) continue;
     for (const binName of candidateNames) {
-      const candidate = join(cleanDir, binName);
-      if (await isExecutableFile(candidate)) {
-        return { command: candidate, args: [] };
-      }
+      rawCandidates.push(join(cleanDir, binName));
     }
   }
-  if (process.platform === "darwin") {
-    const home = homedir();
-    const macBundledCandidates = [
-      "/Applications/Paseo.app/Contents/Resources/bin/paseo",
-      join(home, "Applications/Paseo.app/Contents/Resources/bin/paseo"),
-      join(home, ".local/bin/paseo"),
-    ];
-    for (const candidate of macBundledCandidates) {
-      if (await isExecutableFile(candidate)) {
-        return { command: candidate, args: [] };
-      }
+  if (process.platform !== "win32") {
+    rawCandidates.push(
+      join(homedir(), ".local", "bin", "paseo"),
+      "/opt/homebrew/bin/paseo",
+      "/usr/local/bin/paseo",
+    );
+  }
+
+  const seenRealPaths = new Set<string>();
+  let fallbackCandidate: CliCommand | null = null;
+
+  for (const candidate of rawCandidates) {
+    if (!(await isExecutableFile(candidate))) continue;
+    const real = await realpath(candidate).catch(() => candidate);
+    if (seenRealPaths.has(real)) continue;
+    seenRealPaths.add(real);
+
+    if (!serverVer) {
+      return { command: candidate, args: [] };
+    }
+    const cliVer = await readCandidateCliVersion(candidate);
+    if (cliVer === serverVer) {
+      return { command: candidate, args: [] };
+    }
+    if (!fallbackCandidate) {
+      fallbackCandidate = { command: candidate, args: [] };
     }
   }
-  return null;
+
+  return fallbackCandidate;
+}
+
+export function clearCliHelperCaches(): void {
+  cachedCliPromise = null;
+  stopInFlight.clear();
+  unarchiveInFlight.clear();
+  while (cliWaitQueue.length > 0) {
+    const waiter = cliWaitQueue.shift();
+    waiter?.reject(new Error("Plugin server is shutting down"));
+  }
 }
 
 function getPaseoCli(): Promise<CliCommand | null> {
@@ -351,8 +433,9 @@ async function runStopAgentSafe(
 
   try {
     // Omit `shell: false` so @getpaseo/plugin/server handles Windows .cmd/.bat shims safely.
+    const homeArgs = getDaemonHomeArgs();
     const { stdout } = await withCliSlot(() =>
-      execCommand(cli.command, [...cli.args, "agent", "stop", agentId, "--json"], {
+      execCommand(cli.command, [...cli.args, "agent", "stop", ...homeArgs, "--json", "--", agentId], {
         timeout: STOP_TIMEOUT_MS,
         env: buildCliEnv(cli.command),
       }),
@@ -400,11 +483,19 @@ async function runUnarchiveAgentSafe(
 ): Promise<CliActionResult> {
   const handle = paseo.agents.ref(agentId);
 
-  // Prefer official SDK reload() which resumes an archived agent cleanly.
+  // Prefer forward-compatible SDK unarchive() when available, falling back to reload().
   try {
     const snap = await handle.refresh();
     if (snap && (snap.agent.archivedAt ?? null) === null) {
       return { ok: true, error: null };
+    }
+    const maybeUnarchive = (handle as { unarchive?: () => Promise<unknown> }).unarchive;
+    if (typeof maybeUnarchive === "function") {
+      await maybeUnarchive.call(handle);
+      const verifiedAfterUnarchive = await handle.refresh().catch(() => null);
+      if (verifiedAfterUnarchive && (verifiedAfterUnarchive.agent.archivedAt ?? null) === null) {
+        return { ok: true, error: null };
+      }
     }
     const reloaded = await handle.reload();
     if (reloaded && (reloaded.agent.archivedAt ?? null) === null) {
@@ -415,7 +506,7 @@ async function runUnarchiveAgentSafe(
       return { ok: true, error: null };
     }
   } catch {
-    // Fall back to Paseo CLI reload below if SDK reload rejected.
+    // Fall back to Paseo CLI reload below if SDK unarchive/reload rejected.
   }
 
   const cliPromise = getPaseoCli();
@@ -425,8 +516,9 @@ async function runUnarchiveAgentSafe(
   }
   try {
     // Omit `shell: false` so @getpaseo/plugin/server handles Windows .cmd/.bat shims safely.
+    const homeArgs = getDaemonHomeArgs();
     await withCliSlot(() =>
-      execCommand(cli.command, [...cli.args, "agent", "reload", agentId, "--json"], {
+      execCommand(cli.command, [...cli.args, "agent", "reload", ...homeArgs, "--json", "--", agentId], {
         timeout: UNARCHIVE_TIMEOUT_MS,
         env: buildCliEnv(cli.command),
       }),

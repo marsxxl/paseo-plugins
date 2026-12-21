@@ -106,6 +106,7 @@ export class ChatNavigatorStore {
   private activeOutlineAgentId: string | null = null;
   private activeOutlineSnapshot: OutlineSnapshotHint | null = null;
   private activeOutlineSnapshotKey = "";
+  private readonly outlineSnapshotsByAgent = new Map<string, OutlineSnapshotHint>();
   private readonly outlineTotalTurnsByAgent = new Map<string, { totalTurns: number; hasOlder: boolean }>();
   private uiRevision = 0;
 
@@ -348,16 +349,29 @@ export class ChatNavigatorStore {
     this.outlineTotalTurnsByAgent.set(agentId, { totalTurns, hasOlder });
 
     const nextKey = `${agentId}|${totalTurns}|${hasOlder ? 1 : 0}|${turns
-      .map((t) => `${t.turnIndex}:${t.matchKey}:${t.promptPreview?.slice(0, 24) ?? ""}:${t.timestamp ?? ""}`)
+      .map(
+        (t) =>
+          `${t.turnIndex}:${t.userMessageId ?? ""}:${t.clientMessageId ?? ""}:${t.matchKey}:${t.promptPreview?.slice(0, 24) ?? ""}:${t.timestamp ?? ""}`,
+      )
       .join("\x1f")}`;
+    const snapshot: OutlineSnapshotHint = { totalTurns, hasOlder, turns };
+    if (this.outlineSnapshotsByAgent.has(agentId)) {
+      this.outlineSnapshotsByAgent.delete(agentId);
+    } else if (this.outlineSnapshotsByAgent.size >= MAX_TRACKED_OUTLINE_COUNTS) {
+      const oldest = this.outlineSnapshotsByAgent.keys().next().value;
+      if (oldest !== undefined) this.outlineSnapshotsByAgent.delete(oldest);
+    }
+    this.outlineSnapshotsByAgent.set(agentId, snapshot);
+
     if (nextKey === this.activeOutlineSnapshotKey) return;
     this.activeOutlineAgentId = agentId;
     this.activeOutlineSnapshotKey = nextKey;
-    this.activeOutlineSnapshot = { totalTurns, hasOlder, turns };
+    this.activeOutlineSnapshot = snapshot;
     this.emitOutlineSnapshot();
   }
 
   clearOutlineSnapshot(agentId: string): void {
+    this.outlineSnapshotsByAgent.delete(agentId);
     if (this.activeOutlineAgentId !== agentId) return;
     this.activeOutlineAgentId = null;
     this.activeOutlineSnapshot = null;
@@ -365,7 +379,13 @@ export class ChatNavigatorStore {
     this.emitOutlineSnapshot();
   }
 
-  getOutlineSnapshot(): OutlineSnapshotHint | null {
+  getOutlineSnapshot(agentId?: string | null): OutlineSnapshotHint | null {
+    if (agentId) {
+      return (
+        this.outlineSnapshotsByAgent.get(agentId) ??
+        (this.activeOutlineAgentId === agentId ? this.activeOutlineSnapshot : null)
+      );
+    }
     return this.activeOutlineSnapshot;
   }
 
@@ -859,6 +879,7 @@ export class ChatNavigatorStore {
     this.outlineSnapshotListeners.clear();
     this.workspacesListeners.clear();
     this.toastRegistrations.clear();
+    this.outlineSnapshotsByAgent.clear();
     this.outlineTotalTurnsByAgent.clear();
     this.activeOutlineAgentId = null;
     this.activeOutlineSnapshot = null;

@@ -486,6 +486,37 @@ export function buildAnchoredSplit(
 }
 
 /**
+ * Computes full-history compaction count and the latest compaction's drop percentage
+ * over an unsliced context trend array (so truncating `trend` to the last N points
+ * never loses earlier compactions or the last drop percentage).
+ */
+export function summarizeTrendCompactions(
+  trend: readonly ContextTrendPoint[],
+): {
+  compactionCount: number;
+  lastCompactionIdx: number;
+  lastCompactionDropPct: number | null;
+} {
+  let compactionCount = 0;
+  let lastCompactionIdx = -1;
+  let lastCompactionDropPct: number | null = null;
+
+  for (let i = 1; i < trend.length; i += 1) {
+    const prev = trend[i - 1]!;
+    const cur = trend[i]!;
+    if (cur.isCompaction || isCompactionDrop(prev.totalTokens, cur.totalTokens)) {
+      compactionCount += 1;
+      lastCompactionIdx = i;
+      if (prev.totalTokens > 0) {
+        lastCompactionDropPct = Math.round(((prev.totalTokens - cur.totalTokens) / prev.totalTokens) * 100);
+      }
+    }
+  }
+
+  return { compactionCount, lastCompactionIdx, lastCompactionDropPct };
+}
+
+/**
  * Estimate remaining turns before reaching 80% warning line (or 100% ceiling if already >=80%),
  * using median/mean positive net token growth across recent turns after the latest compaction.
  */
@@ -501,19 +532,7 @@ export function computeRunwayEstimate(
   lastStepDeltaTokens: number;
 } {
   const lastStepDeltaTokens = trend.length > 0 ? (trend[trend.length - 1]?.deltaTokens ?? 0) : 0;
-  let compactionCount = 0;
-  let lastCompactionIdx = -1;
-  let lastCompactionDropPct: number | null = null;
-
-  for (let i = 1; i < trend.length; i += 1) {
-    const prev = trend[i - 1]!;
-    const cur = trend[i]!;
-    if (cur.isCompaction || isCompactionDrop(prev.totalTokens, cur.totalTokens)) {
-      compactionCount += 1;
-      lastCompactionIdx = i;
-      lastCompactionDropPct = Math.round(((prev.totalTokens - cur.totalTokens) / prev.totalTokens) * 100);
-    }
-  }
+  const { compactionCount, lastCompactionIdx, lastCompactionDropPct } = summarizeTrendCompactions(trend);
 
   if (maxTokens <= 0 || usedTokens <= 0 || trend.length < 2) {
     return {
@@ -644,9 +663,48 @@ export function cleanUserPromptLabel(raw: string, fallback = "用户提问", max
       .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
       .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, " ")
       .replace(/<\/?USER_REQUEST>/gi, " ")
+      .replace(/^\s*Created At:[^\n]*$/gim, " ")
       .trim();
   }
   return truncateLabel(text || fallback, maxLen);
+}
+
+const AGY_PARENT_MSG_RE =
+  /\[Message\][^\n]*?\bsender=([^\s\]]+)[^\n]*?\bcontent=([\s\S]+)/i;
+
+/**
+ * Detects an Antigravity nested subagent's incoming parent-agent `SYSTEM_MESSAGE`
+ * (where `sender` is a parent conversation UUID/agent id rather than `"system"`),
+ * returning the sender id and unwrapped task prompt content.
+ */
+export function parseAntigravitySubagentMessage(
+  obj: Record<string, unknown>,
+  rawContent?: string,
+): { sender: string; content: string } | null {
+  const directSender = typeof obj.sender === "string" ? obj.sender.trim() : "";
+  const contentStr =
+    typeof rawContent === "string"
+      ? rawContent
+      : typeof obj.content === "string"
+        ? obj.content
+        : "";
+
+  const m = AGY_PARENT_MSG_RE.exec(contentStr);
+  if (m && m[1]) {
+    const sender = m[1].trim();
+    if (sender && sender.toLowerCase() !== "system") {
+      const body = (m[2] ?? "")
+        .replace(/<\/SYSTEM_MESSAGE>\s*$/i, "")
+        .trim();
+      return { sender, content: body };
+    }
+  }
+
+  if (directSender && directSender.toLowerCase() !== "system") {
+    return { sender: directSender, content: contentStr.trim() };
+  }
+
+  return null;
 }
 
 export function truncateLabel(text: string, maxLen = 72): string {

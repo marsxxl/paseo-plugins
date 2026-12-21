@@ -4,6 +4,7 @@ import type {
   CardTheme,
   RenderMessageInput,
   RenderShareImageInput,
+  ShareTodoItem,
 } from "../shared/contracts";
 import { maskLocalPaths } from "../shared/text-utils";
 import { highlightCodeBlock } from "./syntax-highlight";
@@ -1082,6 +1083,46 @@ function getProviderDisplayName(provider?: string, model?: string | null): strin
  * - Assistant replies flow as clean editorial Markdown prose.
  * - Vertical rhythm separates distinct turns with double the intra-turn gap.
  */
+function renderTodoChecklistHtml(
+  items: readonly ShareTodoItem[],
+  maskPaths: boolean,
+): string {
+  const completedCount = items.filter((item) => item.status === "completed").length;
+  const rows = items
+    .map((item) => {
+      const safeText = escapeHtml(maskPaths ? maskLocalPaths(item.text) : item.text);
+      const statusClass =
+        item.status === "completed"
+          ? "is-done"
+          : item.status === "failed"
+            ? "is-failed"
+            : item.status === "skipped"
+              ? "is-skipped"
+              : item.status === "in_progress"
+                ? "is-progress"
+                : "is-pending";
+      const glyph =
+        item.status === "completed"
+          ? "✓"
+          : item.status === "failed"
+            ? "!"
+            : item.status === "skipped"
+              ? "−"
+              : item.status === "in_progress"
+                ? "•"
+                : "";
+      const suffix =
+        item.status === "skipped"
+          ? '<span class="todo-tag"> (skipped)</span>'
+          : item.status === "failed"
+            ? '<span class="todo-tag"> (failed)</span>'
+            : "";
+      return `<li class="todo-item ${statusClass}"><span class="todo-icon" aria-hidden="true">${glyph}</span><span class="todo-text">${safeText}${suffix}</span></li>`;
+    })
+    .join("");
+  return `<div class="todo-box"><div class="todo-header"><span>任务清单</span><span class="todo-count">${completedCount}/${items.length}</span></div><ul class="todo-list">${rows}</ul></div>`;
+}
+
 function renderUnifiedCardBody(
   messages: readonly RenderMessageInput[],
   title: string,
@@ -1105,6 +1146,19 @@ function renderUnifiedCardBody(
     }
     if (msg.role === "tool") {
       return `<div class="tool-summary-pill${extraTurnGap}">${escapeHtml(maskPaths ? maskLocalPaths(msg.text) : msg.text)}</div>`;
+    }
+    const todoHtml =
+      msg.todoItems && msg.todoItems.length > 0
+        ? renderTodoChecklistHtml(msg.todoItems, maskPaths)
+        : "";
+    const proseHtml = msg.text.trim()
+      ? `<div class="prose">${renderMarkdown(msg.text, maskPaths)}</div>`
+      : "";
+    if (todoHtml && proseHtml) {
+      return `<div class="assistant-group${extraTurnGap}">${todoHtml}${proseHtml}</div>`;
+    }
+    if (todoHtml) {
+      return `<div class="assistant-group${extraTurnGap}">${todoHtml}</div>`;
     }
     return `<div class="prose assistant-section${extraTurnGap}">${renderMarkdown(msg.text, maskPaths)}</div>`;
   });
@@ -1138,6 +1192,17 @@ function buildThemeVariables(theme: CardTheme, isTransparent: boolean): string {
       --user-block-border: rgba(255, 255, 255, 0.08);
       --pill-bg: rgba(255, 255, 255, 0.07);
       --pill-fg: #cbd5e1;
+      --todo-bg: rgba(255, 255, 255, 0.03);
+      --todo-border: rgba(255, 255, 255, 0.09);
+      --todo-done-bg: rgba(34, 197, 94, 0.18);
+      --todo-done-border: rgba(74, 222, 128, 0.48);
+      --todo-done-fg: #4ade80;
+      --todo-fail-bg: rgba(248, 113, 113, 0.16);
+      --todo-fail-border: rgba(248, 113, 113, 0.48);
+      --todo-fail-fg: #f87171;
+      --todo-progress-bg: rgba(59, 130, 246, 0.16);
+      --todo-progress-border: rgba(96, 165, 250, 0.4);
+      --todo-progress-fg: #93c5fd;
       --link-fg: #60a5fa;
       --hljs-keyword: #c084fc;
       --hljs-string: #86efac;
@@ -1173,6 +1238,17 @@ function buildThemeVariables(theme: CardTheme, isTransparent: boolean): string {
     --user-block-border: #e5eaf2;
     --pill-bg: #f3f4f6;
     --pill-fg: #4b5563;
+    --todo-bg: #f8fafc;
+    --todo-border: #e2e8f0;
+    --todo-done-bg: #ecfdf5;
+    --todo-done-border: #86efac;
+    --todo-done-fg: #16a34a;
+    --todo-fail-bg: #fef2f2;
+    --todo-fail-border: #fca5a5;
+    --todo-fail-fg: #dc2626;
+    --todo-progress-bg: #eff6ff;
+    --todo-progress-border: #bfdbfe;
+    --todo-progress-fg: #2563eb;
     --link-fg: #2563eb;
     --hljs-keyword: #8250df;
     --hljs-string: #116329;
@@ -1318,6 +1394,91 @@ export function buildShareCardHtml(
     background: var(--pill-bg);
     color: var(--pill-fg);
     border: 1px solid var(--divider);
+  }
+  .assistant-group {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .todo-box {
+    background: var(--todo-bg);
+    border: 1px solid var(--todo-border);
+    border-radius: 11px;
+    padding: 11px 14px;
+  }
+  .todo-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 8px;
+  }
+  .todo-count {
+    font-variant-numeric: tabular-nums;
+  }
+  .todo-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .todo-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13.5px;
+    line-height: 1.52;
+    color: var(--text-body);
+    word-wrap: break-word;
+    overflow-wrap: anywhere;
+  }
+  .todo-icon {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    border-radius: 4.5px;
+    border: 1px solid var(--divider);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--text-muted);
+  }
+  .todo-item.is-done .todo-icon {
+    background: var(--todo-done-bg);
+    border-color: var(--todo-done-border);
+    color: var(--todo-done-fg);
+  }
+  .todo-item.is-done .todo-text {
+    color: var(--text-muted);
+  }
+  .todo-item.is-progress .todo-icon {
+    background: var(--todo-progress-bg);
+    border-color: var(--todo-progress-border);
+    color: var(--todo-progress-fg);
+  }
+  .todo-item.is-skipped .todo-text {
+    color: var(--text-muted);
+    text-decoration: line-through;
+  }
+  .todo-item.is-failed .todo-icon {
+    background: var(--todo-fail-bg);
+    border-color: var(--todo-fail-border);
+    color: var(--todo-fail-fg);
+  }
+  .todo-item.is-failed .todo-text {
+    color: var(--todo-fail-fg);
+  }
+  .todo-tag {
+    font-size: 12px;
+    opacity: 0.85;
   }
 
   /* Shared fixed typography across chat & post modes (Lody rule) */

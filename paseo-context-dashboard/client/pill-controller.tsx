@@ -34,11 +34,14 @@ import { createUnifiedPopover } from "./unified-popover.js";
 import {
   buildClientAgentSnapshotPayload,
   clearAgentTelemetry,
+  deleteCachedLiveAgentSnapshot,
   getCachedAgentTelemetry,
+  getCachedLiveAgentSnapshot,
   getInitialDashboardPrefs,
   notifyPreferenceChanges,
   publishAgentTelemetry,
   setAgentControllerWatched,
+  setCachedLiveAgentSnapshot,
   subscribeAnyAgentTelemetry,
   subscribePreferenceChanges,
   type RawClientAgentSnapshot,
@@ -189,12 +192,13 @@ function makeContextIconFromFlag(
 }
 
 function buildSummaryFromTelemetry(data: SessionTelemetry): CachedPillSummary | null {
-  if (data.dataSource === "empty" && data.tokens.totalTokens === 0 && data.context.usedTokens === 0) {
+  const speedVal = data.speed.liveTokPerSec ?? data.speed.lastTurnTokPerSec ?? data.speed.avgTokPerSec;
+  const finiteSpeed = typeof speedVal === "number" && Number.isFinite(speedVal) ? speedVal : null;
+  if (data.tokens.totalTokens === 0 && data.context.usedTokens === 0 && finiteSpeed === null) {
     return null;
   }
-  const speedVal = data.speed.liveTokPerSec ?? data.speed.lastTurnTokPerSec ?? data.speed.avgTokPerSec;
   return {
-    speedVal: typeof speedVal === "number" && Number.isFinite(speedVal) ? speedVal : null,
+    speedVal: finiteSpeed,
     speedEstimated: Boolean(data.speed.estimated),
     totalTokens: data.tokens.totalTokens,
     cacheHitRatePct: data.tokens.cacheHitRatePct,
@@ -280,6 +284,12 @@ class TelemetryPillCoordinator {
   private workspaceUpdateUnsub: (() => void) | null = null;
   private workspaceHeaderPlacementGen = 0;
 
+  private agentListCleanup: (() => void) | null = null;
+  private agentListBootTimer: ReturnType<typeof setTimeout> | null = null;
+  private agentListStarting = false;
+  private agentListActive = false;
+  private agentListGen = 0;
+
   private readonly unsubPrefs: () => void;
   private readonly unsubTelemetrySync: () => void;
   private readonly unsubAgentUpdates: () => void;
@@ -336,7 +346,8 @@ class TelemetryPillCoordinator {
       };
       const agent = raw.agent;
       if (agent?.id) {
-        if (agent.archivedAt || agent.background || !agent.workspaceId || agent.status === "closed") {
+        if (agent.archivedAt || agent.background || agent.status === "closed") {
+          deleteCachedLiveAgentSnapshot(agent.id);
           if (agent.archivedAt && this.cachedPillSummaries.delete(agent.id)) {
             this.schedulePillSummaryCacheFlush();
           }
@@ -363,52 +374,11 @@ class TelemetryPillCoordinator {
           return;
         }
 
-        const entry = this.entries.get(agent.id);
-        if (entry) {
-          this.handleRetainedAgentUpdate(entry, agent);
-          return;
-        }
-
-        // Update cached cold snapshot if any listener is watching provider/status changes
-        if (this.coldSnapshots.has(agent.id) || this.agentListeners.has(agent.id)) {
-          const prev = this.coldSnapshots.get(agent.id);
-          const nextProvider =
-            typeof agent.provider === "string" && agent.provider
-              ? agent.provider
-              : (prev?.provider ?? "");
-          const nextStatus =
-            typeof agent.status === "string" && agent.status
-              ? agent.status
-              : (prev?.status ?? "idle");
-          const nextTelemetry = prev?.telemetry ?? getCachedAgentTelemetry(agent.id);
-          const persisted = this.cachedPillSummaries.get(agent.id) ?? null;
-          const nextSummary =
-            persisted ??
-            prev?.cachedSummary ??
-            buildFallbackSummaryFromLastUsage(agent.lastUsage, nextProvider);
-          if (
-            !prev ||
-            prev.provider !== nextProvider ||
-            prev.status !== nextStatus ||
-            prev.telemetry !== nextTelemetry ||
-            prev.cachedSummary !== nextSummary
-          ) {
-            setBoundedMap(
-              this.coldSnapshots,
-              agent.id,
-              {
-                telemetry: nextTelemetry,
-                cachedSummary: nextSummary,
-                provider: nextProvider,
-                status: nextStatus,
-              },
-              MAX_COLD_SNAPSHOTS,
-            );
-            this.emitAgent(agent.id);
-          }
-        }
+        setCachedLiveAgentSnapshot(agent);
+        this.applyLiveAgentSnapshot(agent);
       } else if (raw.kind === "remove" && raw.agentId) {
         const id = raw.agentId;
+        deleteCachedLiveAgentSnapshot(id);
         if (this.cachedPillSummaries.delete(id)) {
           this.schedulePillSummaryCacheFlush();
         }
@@ -429,6 +399,13 @@ class TelemetryPillCoordinator {
         }
       }
     });
+
+    // Defer client-side `agents.list({ subscribe: {} })` slightly off synchronous contribute()
+    // so first paint stays unblocked while activating Paseo's live `agent_update` stream.
+    this.agentListBootTimer = setTimeout(() => {
+      this.agentListBootTimer = null;
+      this.ensureAgentListSubscription();
+    }, 16);
 
     // Sync persisted preferences asynchronously on startup (localStorage cache renders frame 0).
     void this.client
@@ -494,6 +471,8 @@ class TelemetryPillCoordinator {
 
   retain(agentId: string, workspaceId: string): () => void {
     if (this.disposed || !agentId) return NOOP_UNSUBSCRIBE;
+
+    this.ensureAgentListSubscription();
 
     let entry = this.entries.get(agentId);
     if (entry) {
@@ -579,12 +558,17 @@ class TelemetryPillCoordinator {
       clearTimeout(this.pillCacheTimer);
       this.pillCacheTimer = null;
     }
+    if (this.agentListBootTimer !== null) {
+      clearTimeout(this.agentListBootTimer);
+      this.agentListBootTimer = null;
+    }
     this.flushPillSummaryCache();
     this.disposed = true;
 
     this.unsubTelemetrySync();
     this.unsubPrefs();
     this.unsubAgentUpdates();
+    this.teardownAgentListSubscription();
     this.teardownWorkspaceHeaderButtons();
 
     for (const entry of this.entries.values()) {
@@ -601,7 +585,165 @@ class TelemetryPillCoordinator {
     this.cachedPillSummaries.clear();
   }
 
+  private teardownAgentListSubscription(): void {
+    this.agentListGen += 1;
+    this.agentListStarting = false;
+    this.agentListActive = false;
+    if (this.agentListCleanup) {
+      const fn = this.agentListCleanup;
+      this.agentListCleanup = null;
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private applyLiveAgentSnapshot(agent: RawClientAgentSnapshot): void {
+    if (!agent.id) return;
+    const entry = this.entries.get(agent.id);
+    if (entry) {
+      this.handleRetainedAgentUpdate(entry, agent);
+      return;
+    }
+
+    // Update cached cold snapshot if any listener is watching provider/status changes
+    if (this.coldSnapshots.has(agent.id) || this.agentListeners.has(agent.id)) {
+      const prev = this.coldSnapshots.get(agent.id);
+      const nextProvider =
+        typeof agent.provider === "string" && agent.provider
+          ? agent.provider
+          : (prev?.provider ?? "");
+      const nextStatus =
+        typeof agent.status === "string" && agent.status
+          ? agent.status
+          : (prev?.status ?? "idle");
+      const nextTelemetry = prev?.telemetry ?? getCachedAgentTelemetry(agent.id);
+      const persisted = this.cachedPillSummaries.get(agent.id) ?? null;
+      const nextSummary =
+        persisted ??
+        prev?.cachedSummary ??
+        buildFallbackSummaryFromLastUsage(agent.lastUsage, nextProvider);
+      if (
+        !prev ||
+        prev.provider !== nextProvider ||
+        prev.status !== nextStatus ||
+        prev.telemetry !== nextTelemetry ||
+        prev.cachedSummary !== nextSummary
+      ) {
+        setBoundedMap(
+          this.coldSnapshots,
+          agent.id,
+          {
+            telemetry: nextTelemetry,
+            cachedSummary: nextSummary,
+            provider: nextProvider,
+            status: nextStatus,
+          },
+          MAX_COLD_SNAPSHOTS,
+        );
+        this.emitAgent(agent.id);
+      }
+    }
+  }
+
+  /**
+   * Opens Paseo's client-side `agents.list({ subscribe: {} })` stream once per coordinator.
+   * In `@getpaseo/client`, `paseo.agents.subscribe(...)` only receives `agent_update` events
+   * while an owned `agents.list({ subscribe: {} })` subscription is active on this client.
+   */
+  private ensureAgentListSubscription(): void {
+    if (this.disposed || this.agentListActive || this.agentListStarting) return;
+    if (this.agentListBootTimer !== null) {
+      clearTimeout(this.agentListBootTimer);
+      this.agentListBootTimer = null;
+    }
+    this.agentListStarting = true;
+    const gen = ++this.agentListGen;
+
+    const applyListEntries = (
+      entries: ReadonlyArray<{ agent?: RawClientAgentSnapshot } & RawClientAgentSnapshot>,
+    ) => {
+      if (this.disposed || gen !== this.agentListGen) return;
+      for (const item of entries) {
+        const agent = (item?.agent ?? item) as RawClientAgentSnapshot | undefined;
+        if (!agent?.id) continue;
+        if (agent.archivedAt || agent.background || agent.status === "closed") {
+          deleteCachedLiveAgentSnapshot(agent.id);
+          continue;
+        }
+        setCachedLiveAgentSnapshot(agent);
+        this.applyLiveAgentSnapshot(agent);
+      }
+    };
+
+    void this.client.paseo.agents
+      .list({
+        scope: "active",
+        includeBackground: false,
+        sort: [{ key: "updated_at", direction: "desc" }],
+        page: { limit: 100 },
+        subscribe: {},
+      })
+      .then((result) => {
+        if (this.disposed || gen !== this.agentListGen) {
+          void result.subscription?.release().catch(() => {});
+          return;
+        }
+        this.agentListStarting = false;
+        this.agentListActive = true;
+        const sub = result.subscription;
+        if (sub) {
+          let syncedFromSub = false;
+          let unsubObserver: (() => void) | null = null;
+          if (typeof sub.subscribe === "function") {
+            unsubObserver = sub.subscribe({
+              snapshot: (snap) => {
+                syncedFromSub = true;
+                applyListEntries(
+                  snap.entries as unknown as ReadonlyArray<
+                    { agent?: RawClientAgentSnapshot } & RawClientAgentSnapshot
+                  >,
+                );
+              },
+              update: () => {},
+            });
+          }
+          if (!syncedFromSub) {
+            applyListEntries(
+              result.entries as unknown as ReadonlyArray<
+                { agent?: RawClientAgentSnapshot } & RawClientAgentSnapshot
+              >,
+            );
+          }
+          this.agentListCleanup = () => {
+            try {
+              unsubObserver?.();
+            } catch {
+              // ignore
+            }
+            void sub.release().catch(() => {});
+          };
+        } else {
+          applyListEntries(
+            result.entries as unknown as ReadonlyArray<
+              { agent?: RawClientAgentSnapshot } & RawClientAgentSnapshot
+            >,
+          );
+        }
+      })
+      .catch(() => {
+        if (gen === this.agentListGen) {
+          this.agentListStarting = false;
+          this.agentListActive = false;
+        }
+      });
+  }
+
   private readLiveAgent(agentId: string): RawClientAgentSnapshot | null {
+    const cached = getCachedLiveAgentSnapshot(agentId);
+    if (cached) return cached;
     try {
       const live = this.client.paseo.agents
         .ref(agentId)
@@ -788,7 +930,6 @@ class TelemetryPillCoordinator {
       liveCurrent &&
       (liveCurrent.archivedAt ||
         liveCurrent.background ||
-        !liveCurrent.workspaceId ||
         liveCurrent.status === "closed")
     ) {
       entry.stoppedForInactive = true;
@@ -869,7 +1010,7 @@ class TelemetryPillCoordinator {
   }
 
   private handleRetainedAgentUpdate(entry: RetainedAgentEntry, agent: RawClientAgentSnapshot): void {
-    if (agent.archivedAt || agent.background || !agent.workspaceId || agent.status === "closed") {
+    if (agent.archivedAt || agent.background || agent.status === "closed") {
       return;
     }
 

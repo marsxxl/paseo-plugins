@@ -26,6 +26,7 @@ import {
   describeToolCall,
   extractProgressFromTimelineItem,
   isProgressToolCall,
+  normalizeToolName,
   type ParsedProgressUpdate,
   type StepSummaryStats,
   type SynthesizedStage,
@@ -210,9 +211,11 @@ function extractHeartbeatCount(agent: PaseoAgent): number {
 }
 
 function extractWaitingCount(agent: PaseoAgent): number {
-  const rawWaitingOn = asNonNegativeInt((agent as { waitingOn?: unknown }).waitingOn);
-  if (rawWaitingOn !== null) {
-    return rawWaitingOn;
+  const waitingRecord = agent as { waitingOn?: unknown; localWaitingOn?: unknown };
+  const rawWaitingOn = asNonNegativeInt(waitingRecord.waitingOn);
+  const rawLocalWaitingOn = asNonNegativeInt(waitingRecord.localWaitingOn);
+  if (rawWaitingOn !== null || rawLocalWaitingOn !== null) {
+    return Math.max(rawWaitingOn ?? 0, rawLocalWaitingOn ?? 0);
   }
   const bg = agent.backgroundWork as
     | { count?: unknown; runningCount?: unknown; heartbeatCount?: unknown }
@@ -227,6 +230,47 @@ function extractWaitingCount(agent: PaseoAgent): number {
     return Math.max(0, totalCount - heartbeatCount);
   }
   return 0;
+}
+
+const TURN_TRIGGER_TOOL_NAMES = new Set([
+  "provider_switch",
+  "heartbeat",
+  "agent_message",
+  "agent_finished",
+  "agent_errored",
+  "agent_needs_permission",
+  "agent_closed",
+]);
+
+function isTurnBoundaryTimelineItem(item: AgentTimelineItem): boolean {
+  if (item.type === "user_message" || item.type === "provider_switch") {
+    return true;
+  }
+  if (item.type === "tool_call") {
+    if ((item as { agentMessage?: unknown }).agentMessage) {
+      return true;
+    }
+    if (!item.mcp) {
+      const rawLower = item.name.trim().toLowerCase();
+      if (
+        TURN_TRIGGER_TOOL_NAMES.has(rawLower) ||
+        TURN_TRIGGER_TOOL_NAMES.has(normalizeToolName(item.name))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function resolveProgressSourceForProvider(
+  source: ProgressSource,
+  provider: string | null | undefined,
+): ProgressSource {
+  if (source === "paseo_todo" && isAntigravityProvider(provider)) {
+    return "antigravity_steps";
+  }
+  return source;
 }
 
 function resolveEffectiveAgentStatus(agent: PaseoAgent): PaseoAgent["status"] {
@@ -367,6 +411,7 @@ export class WorkProgressStore {
   >();
   private readonly workspaceListeners = new Map<string, Set<() => void>>();
   private readonly settingsListeners = new Set<() => void>();
+  private readonly mountedTodoSigCounts = new Map<string, number>();
 
   private settings: WorkProgressSettingsValues;
   private lastCachedSettingsJson: string | null;
@@ -470,6 +515,7 @@ export class WorkProgressStore {
       prev.showWithoutSteps === next.showWithoutSteps &&
       prev.showSidebarBadge === next.showSidebarBadge &&
       prev.showChatFooter === next.showChatFooter &&
+      prev.hideNativeTaskPill === next.hideNativeTaskPill &&
       prev.injectGuidance === next.injectGuidance &&
       prev.forceChineseSteps === next.forceChineseSteps &&
       prev.language === next.language
@@ -527,6 +573,26 @@ export class WorkProgressStore {
     return () => {
       this.settingsListeners.delete(listener);
     };
+  }
+
+  registerMountedTodoSignature(signature: string): () => void {
+    if (!signature) return () => {};
+    this.mountedTodoSigCounts.set(signature, (this.mountedTodoSigCounts.get(signature) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const prev = this.mountedTodoSigCounts.get(signature) ?? 0;
+      if (prev <= 1) {
+        this.mountedTodoSigCounts.delete(signature);
+      } else {
+        this.mountedTodoSigCounts.set(signature, prev - 1);
+      }
+    };
+  }
+
+  hasMountedTodoSignature(signature: string): boolean {
+    return (this.mountedTodoSigCounts.get(signature) ?? 0) > 0;
   }
 
   subscribeAgentChanges(listener: (agentId: string) => void): () => void {
@@ -904,8 +970,9 @@ export class WorkProgressStore {
         status:
           state.agentStatus === "error" && step.status === "in_progress" ? "failed" : step.status,
       }));
+      const resolvedSource = resolveProgressSourceForProvider(data.source, state.provider);
       const unchanged =
-        state.source === data.source &&
+        state.source === resolvedSource &&
         state.planNote === (data.note ?? null) &&
         sameTrackedSteps(state.steps, nextSteps);
       state.seededMilestoneTsMs = timestampMs;
@@ -915,7 +982,7 @@ export class WorkProgressStore {
 
       state.seededFromCache = false;
       state.cachedAgentUpdatedAtMs = null;
-      state.source = data.source;
+      state.source = resolvedSource;
       state.steps = nextSteps;
       state.planNote = data.note ?? null;
       state.turnStartedAtMs = null;
@@ -1203,6 +1270,7 @@ export class WorkProgressStore {
     this.runningTickListeners.clear();
     this.workspaceListeners.clear();
     this.settingsListeners.clear();
+    this.mountedTodoSigCounts.clear();
   }
 
   private handleActiveToIdleTransition(
@@ -1520,7 +1588,7 @@ export class WorkProgressStore {
       if (!effectiveActive) {
         const cached = this.cachedProgressMap.get(agent.id);
         if (cached && cached.steps.length > 0) {
-          created.source = cached.source;
+          created.source = resolveProgressSourceForProvider(cached.source, created.provider);
           created.steps = cached.steps.map((s) => ({ ...s }));
           created.planNote = cached.planNote;
           created.turnStartedAtMs = cached.turnStartedAtMs;
@@ -1562,6 +1630,9 @@ export class WorkProgressStore {
     }
     if (state.provider !== agent.provider) {
       state.provider = agent.provider;
+      if (state.source) {
+        state.source = resolveProgressSourceForProvider(state.source, state.provider);
+      }
       changed = true;
     }
     if (state.agentStatus !== effectiveStatus) {
@@ -2149,7 +2220,7 @@ export class WorkProgressStore {
           return;
         }
         for (let i = entries.length - 1; i >= 0; i -= 1) {
-          if (entries[i].item.type === "user_message") {
+          if (isTurnBoundaryTimelineItem(entries[i].item)) {
             turnStartIndex = i;
             break;
           }
@@ -2162,12 +2233,12 @@ export class WorkProgressStore {
       }
     } else {
       for (let i = entries.length - 1; i >= 0; i -= 1) {
-        if (entries[i].item.type === "user_message") {
+        if (isTurnBoundaryTimelineItem(entries[i].item)) {
           turnStartIndex = i;
           break;
         }
       }
-      if (turnStartIndex === 0 && entries[0].item.type !== "user_message") {
+      if (turnStartIndex === 0 && !isTurnBoundaryTimelineItem(entries[0].item)) {
         const lastTurnId = entries[entries.length - 1]?.turnId;
         if (lastTurnId) {
           const firstForTurn = entries.findIndex((entry) => entry.turnId === lastTurnId);
@@ -2251,14 +2322,14 @@ export class WorkProgressStore {
       if (lastStepIdx >= 0) {
         let ownerTurnStart = 0;
         for (let i = lastStepIdx; i >= 0; i -= 1) {
-          if (entries[i].item.type === "user_message") {
+          if (isTurnBoundaryTimelineItem(entries[i].item)) {
             ownerTurnStart = i;
             break;
           }
         }
         let ownerTurnEnd = turnStartIndex - 1;
         for (let i = lastStepIdx + 1; i < turnStartIndex; i += 1) {
-          if (entries[i].item.type === "user_message") {
+          if (isTurnBoundaryTimelineItem(entries[i].item)) {
             ownerTurnEnd = i - 1;
             break;
           }
@@ -2291,7 +2362,9 @@ export class WorkProgressStore {
 
         if (state.steps.length > 0) {
           preservedEarlierSteps = true;
-          const hasFullOwnerStart = entries[ownerTurnStart]?.item.type === "user_message";
+          const hasFullOwnerStart = Boolean(
+            entries[ownerTurnStart] && isTurnBoundaryTimelineItem(entries[ownerTurnStart].item),
+          );
           const ownerStartTs = hasFullOwnerStart
             ? parseIsoMs(entries[ownerTurnStart]?.timestamp, state.stepsStartedAtMs ?? Date.now())
             : null;
@@ -2633,7 +2706,7 @@ export class WorkProgressStore {
       changed = true;
     }
 
-    if (item.type === "user_message") {
+    if (isTurnBoundaryTimelineItem(item)) {
       if (
         !isReplay &&
         isAgentActiveStatus(state.agentStatus) &&
@@ -2644,10 +2717,12 @@ export class WorkProgressStore {
         this.beginFreshTurnState(state, turnId, timestampMs);
         return true;
       }
-      if (changed || isReplay) {
-        state.lastUpdatedAtMs = Math.max(state.lastUpdatedAtMs, timestampMs);
+      if (item.type !== "tool_call") {
+        if (changed || isReplay) {
+          state.lastUpdatedAtMs = Math.max(state.lastUpdatedAtMs, timestampMs);
+        }
+        return changed;
       }
-      return changed;
     }
 
     if (item.type === "reasoning") {
@@ -2742,7 +2817,23 @@ export class WorkProgressStore {
     const prevStepsStartedAtMs = state.stepsStartedAtMs;
     const prevStepsEndedAtMs = state.stepsEndedAtMs;
 
-    state.source = update.source;
+    if (update.kind === "replace" && update.steps && update.steps.length === 0) {
+      const hadState =
+        prevSteps.length > 0 ||
+        prevSource !== null ||
+        prevPlanNote !== null ||
+        prevStepsStartedAtMs !== null ||
+        prevStepsEndedAtMs !== null;
+      state.steps = [];
+      state.source = null;
+      state.planNote = null;
+      state.stepsStartedAtMs = null;
+      state.stepsEndedAtMs = null;
+      state.lastStepCompletedAtMs = null;
+      return hadState;
+    }
+
+    state.source = resolveProgressSourceForProvider(update.source, state.provider);
     if (update.note !== undefined) {
       state.planNote = update.note;
     }

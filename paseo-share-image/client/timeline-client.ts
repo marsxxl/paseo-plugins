@@ -1,5 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import type { ShareMessage } from "../shared/contracts";
+import type { ShareMessage, ShareTodoItem, TodoItemStatus } from "../shared/contracts";
 import { truncateCodePoints } from "../shared/text-utils";
 
 type AgentHandle = ReturnType<PluginClientContext["paseo"]["agents"]["ref"]>;
@@ -30,12 +30,14 @@ type CompactTimelineItem =
       type: "user_message";
       text: string;
       messageId?: string;
+      clientMessageId?: string;
       imageCount?: number;
       attachmentCount?: number;
       attachmentNames?: string[];
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
+  | { type: "todo"; items: ShareTodoItem[] }
   | CompactToolCallItem
   | { type: "other" };
 
@@ -62,6 +64,54 @@ export interface ClientConversationSnapshot {
 const FAST_INITIAL_LIMIT = 36;
 const FULL_PAGE_LIMIT = 100;
 const MAX_FULL_PAGES = 10;
+const MAX_TODO_ITEMS_PER_TURN = 60;
+const MAX_TODO_ITEM_TEXT_LEN = 240;
+const TODO_FAILED_SUFFIX_RE = /\s*\(failed\)\s*$/i;
+const TODO_SKIPPED_SUFFIX_RE = /\s*\(skipped\)\s*$/i;
+
+function normalizeTodoItems(rawItems: unknown): ShareTodoItem[] {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
+  const normalized: ShareTodoItem[] = [];
+  for (let i = 0; i < rawItems.length && normalized.length < MAX_TODO_ITEMS_PER_TURN; i += 1) {
+    const raw = rawItems[i];
+    if (!raw || typeof raw !== "object") continue;
+    const rec = raw as {
+      text?: unknown;
+      completed?: unknown;
+      status?: unknown;
+      activeForm?: unknown;
+    };
+    const rawText =
+      typeof rec.text === "string"
+        ? rec.text.replace(/\s+/g, " ").trim()
+        : typeof rec.activeForm === "string"
+          ? rec.activeForm.replace(/\s+/g, " ").trim()
+          : "";
+    if (!rawText) continue;
+
+    let text = rawText;
+    let status: TodoItemStatus;
+    if (TODO_FAILED_SUFFIX_RE.test(rawText)) {
+      text = rawText.replace(TODO_FAILED_SUFFIX_RE, "").trim() || rawText;
+      status = "failed";
+    } else if (TODO_SKIPPED_SUFFIX_RE.test(rawText)) {
+      text = rawText.replace(TODO_SKIPPED_SUFFIX_RE, "").trim() || rawText;
+      status = "skipped";
+    } else if (rec.status === "in_progress") {
+      status = "in_progress";
+    } else if (rec.completed === true || rec.status === "completed") {
+      status = "completed";
+    } else {
+      status = "pending";
+    }
+
+    normalized.push({
+      text: truncateCodePoints(text, MAX_TODO_ITEM_TEXT_LEN),
+      status,
+    });
+  }
+  return normalized;
+}
 
 function makePreview(text: string, maxLen = 96): string {
   const collapsed = text
@@ -93,34 +143,63 @@ function compactTimelineEntry(entry: RawTimelineEntry, epoch?: string): CompactT
       const att = attachmentsArr[ai];
       if (!att || typeof att !== "object") continue;
       const rec = att as Record<string, unknown>;
-      const candidate =
-        rec.title ?? rec.name ?? rec.filename ?? rec.fileName ?? rec.identifier ?? rec.label;
-      if (typeof candidate === "string") {
-        const cleaned = candidate.replace(/\s+/g, " ").trim();
-        if (cleaned) {
-          attachmentNames.push(truncateCodePoints(cleaned, 36));
+      const extRes =
+        rec.externalResource && typeof rec.externalResource === "object"
+          ? (rec.externalResource as Record<string, unknown>)
+          : null;
+      const candidates = [
+        rec.title,
+        extRes?.title,
+        extRes?.identifier,
+        rec.name,
+        rec.filename,
+        rec.fileName,
+        rec.identifier,
+        rec.label,
+      ];
+      for (const candidate of candidates) {
+        if (typeof candidate === "string") {
+          const cleaned = candidate.replace(/\s+/g, " ").trim();
+          if (cleaned) {
+            attachmentNames.push(truncateCodePoints(cleaned, 36));
+            break;
+          }
         }
       }
     }
+    const rawMsgId = item.messageId;
+    const messageId = typeof rawMsgId === "string" && rawMsgId.trim() ? rawMsgId.trim() : undefined;
+    const rawClientMsgId = (item as { clientMessageId?: unknown }).clientMessageId;
+    const clientMessageId =
+      typeof rawClientMsgId === "string" && rawClientMsgId.trim()
+        ? rawClientMsgId.trim()
+        : undefined;
     compactItem = {
       type: "user_message",
       text: item.text,
-      ...(item.messageId ? { messageId: item.messageId } : {}),
+      ...(messageId ? { messageId } : {}),
+      ...(clientMessageId ? { clientMessageId } : {}),
       ...(imageCount > 0 ? { imageCount } : {}),
       ...(attachmentCount > 0 ? { attachmentCount } : {}),
       ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
     };
   } else if (item.type === "assistant_message") {
+    const rawMsgId = item.messageId;
+    const messageId = typeof rawMsgId === "string" && rawMsgId.trim() ? rawMsgId.trim() : undefined;
     compactItem = {
       type: "assistant_message",
       text: item.text,
-      ...(item.messageId ? { messageId: item.messageId } : {}),
+      ...(messageId ? { messageId } : {}),
     };
   } else if (item.type === "reasoning") {
     compactItem = {
       type: "reasoning",
       text: item.text,
     };
+  } else if (item.type === "todo") {
+    const rawItems = (item as { items?: unknown }).items;
+    const todoItems = normalizeTodoItems(rawItems);
+    compactItem = todoItems.length > 0 ? { type: "todo", items: todoItems } : { type: "other" };
   } else if (item.type === "tool_call") {
     const rawDetail = item.detail;
     const detail: CompactToolDetail =
@@ -229,6 +308,9 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
   let pendingToolFirstIdx = 0;
   let pendingToolSeqStart: number | undefined;
   let pendingToolTimestamp: string | undefined;
+  let latestTurnTodos: ShareTodoItem[] | null = null;
+  let latestTurnTodoSeqStart: number | undefined;
+  let latestTurnTodoTimestamp: string | undefined;
 
   const makeUniqueId = (baseId: string, fallbackKey: number): string => {
     if (!usedIds.has(baseId)) {
@@ -243,6 +325,45 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
     }
     usedIds.add(candidate);
     return candidate;
+  };
+
+  const flushTurnTodos = () => {
+    if (!latestTurnTodos || latestTurnTodos.length === 0) {
+      latestTurnTodos = null;
+      latestTurnTodoSeqStart = undefined;
+      latestTurnTodoTimestamp = undefined;
+      return;
+    }
+    const itemsToAttach = latestTurnTodos;
+    const seqFallback = latestTurnTodoSeqStart ?? 0;
+    const todoTs = latestTurnTodoTimestamp;
+    latestTurnTodos = null;
+    latestTurnTodoSeqStart = undefined;
+    latestTurnTodoTimestamp = undefined;
+
+    const currentTurn = Math.max(0, turnIndex);
+    const turnKey = currentTurnKey || `idx:${currentTurn}`;
+    for (let j = messages.length - 1; j >= 0; j -= 1) {
+      const m = messages[j];
+      if (m.turnIndex !== currentTurn && m.turnKey !== turnKey) break;
+      if (m.role === "assistant") {
+        m.todoItems = itemsToAttach;
+        return;
+      }
+    }
+
+    const doneCount = itemsToAttach.filter((item) => item.status === "completed").length;
+    messages.push({
+      id: makeUniqueId(`assistant-todo-${seqFallback}`, seqFallback),
+      role: "assistant",
+      text: "",
+      preview: `任务清单 (${doneCount}/${itemsToAttach.length})`,
+      timestamp: todoTs,
+      turnIndex: currentTurn,
+      turnKey,
+      ...(lastTurnId ? { turnId: lastTurnId } : {}),
+      todoItems: itemsToAttach,
+    });
   };
 
   const startTurn = (entry: CompactTimelineEntry) => {
@@ -299,6 +420,7 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
 
     if (item.type === "user_message") {
       flushTools();
+      flushTurnTodos();
       // Always advance turnIndex before skipping empty/attachment-only user prompts
       // so the subsequent assistant turn never merges into the previous turn.
       startTurn(entry);
@@ -328,9 +450,10 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
           ? `${rawText}\n\n${markerLine}`
           : rawText || markerLine;
       if (!text) continue;
+      const preferredUserId = item.clientMessageId || item.messageId;
       messages.push({
         id: makeUniqueId(
-          item.messageId ? `user-${item.messageId}` : `user-${entry.seqStart}`,
+          preferredUserId ? `user-${preferredUserId}` : `user-${entry.seqStart}`,
           entry.seqStart,
         ),
         role: "user",
@@ -340,6 +463,8 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
         turnIndex,
         turnKey: currentTurnKey,
         ...(entry.turnId ? { turnId: entry.turnId } : {}),
+        ...(item.messageId ? { messageId: item.messageId } : {}),
+        ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
       });
       continue;
     }
@@ -347,6 +472,7 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
     if (entry.turnId && entry.turnId !== lastTurnId) {
       if (lastTurnId !== undefined) {
         flushTools();
+        flushTurnTodos();
         startTurn(entry);
       } else {
         lastTurnId = entry.turnId;
@@ -359,6 +485,16 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
           messages[j].turnId = entry.turnId;
         }
       }
+    }
+
+    if (item.type === "todo") {
+      if (item.items.length > 0) {
+        ensureTurnStarted(entry);
+        latestTurnTodos = item.items;
+        latestTurnTodoSeqStart = entry.seqStart;
+        latestTurnTodoTimestamp = entry.timestamp;
+      }
+      continue;
     }
 
     if (item.type === "tool_call") {
@@ -404,6 +540,7 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
         turnIndex,
         turnKey: currentTurnKey,
         ...(lastTurnId ? { turnId: lastTurnId } : {}),
+        ...(item.messageId ? { messageId: item.messageId } : {}),
       });
       continue;
     }
@@ -427,6 +564,7 @@ function buildMessagesFromEntries(entries: readonly CompactTimelineEntry[]): Sha
   }
 
   flushTools();
+  flushTurnTodos();
   return messages;
 }
 
@@ -437,7 +575,8 @@ function hasNonEmptyChatMessage(entries: readonly CompactTimelineEntry[]): boole
         (e.item.text.trim().length > 0 ||
           (e.item.imageCount ?? 0) > 0 ||
           (e.item.attachmentCount ?? 0) > 0)) ||
-      (e.item.type === "assistant_message" && e.item.text.trim().length > 0),
+      (e.item.type === "assistant_message" && e.item.text.trim().length > 0) ||
+      (e.item.type === "todo" && e.item.items.length > 0),
   );
 }
 

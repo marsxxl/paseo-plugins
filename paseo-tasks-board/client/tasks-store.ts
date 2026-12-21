@@ -88,6 +88,7 @@ export interface BoardTaskItem {
   readonly backgroundWorkCount: number;
   readonly heartbeatCount: number;
   readonly waitingCount: number;
+  readonly localWaitingCount: number;
   readonly isWaitingBackground: boolean;
   readonly isPinned: boolean;
   readonly isArchiving: boolean;
@@ -171,15 +172,28 @@ const DEFAULT_FILTERS: TasksBoardFilters = {
   label: "",
 };
 
+export const NO_PROJECT_FILTER_ID = "__no_project__";
+
 const EMPTY_STRING_ARRAY: readonly string[] = [];
 const EMPTY_RELATED_META: ReadonlyMap<string, RelatedTaskMeta> = new Map();
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 20;
+const ARCHIVED_PAGE_LIMIT = 100;
+const MAX_ARCHIVED_PAGES = 5;
+const MAX_ARCHIVED_AGENTS = 500;
 const MAX_DETAIL_CACHE = 100;
 const MAX_RUNNING_FETCH_TRACK = 200;
 const MAX_REMOVE_REFRESH_CONCURRENCY = 4;
 const MAX_REMOVE_REFRESH_QUEUE = 64;
 const REMOVE_REFRESH_DEBOUNCE_MS = 150;
+const GENERATED_WORKSPACE_FOLDER_RE = /^wks_[0-9a-f]{8,}$/i;
+const MANAGED_STANDALONE_PATH_RE = /(?:^|[\\/])\.paseo[\\/]workspaces[\\/]wks_[0-9a-f]+(?:[\\/]|$)/i;
+
+function isGeneratedWorkspaceFolder(name: string | null | undefined, dir?: string | null): boolean {
+  if (name && GENERATED_WORKSPACE_FOLDER_RE.test(name.trim())) return true;
+  if (dir && MANAGED_STANDALONE_PATH_RE.test(dir)) return true;
+  return false;
+}
 
 const PARENT_LABEL_KEYS = ["paseo.parent-agent-id", "parentAgentId", "parent_agent_id"] as const;
 const PARENT_SERVER_LABEL_KEYS = [
@@ -274,12 +288,20 @@ function extractRunningBackgroundWorkCount(agent: PaseoAgent): number {
 }
 
 function extractWaitingCount(agent: PaseoAgent): number {
-  // Canonical Paseo 0.21 formula: trust waitingOn directly (including 0) when provided.
+  // Canonical Paseo 0.21+ formula: trust waitingOn directly (including 0) when provided.
   const rawWaitingOn = asNonNegativeInt((agent as { waitingOn?: unknown }).waitingOn);
   if (rawWaitingOn !== null) {
     return rawWaitingOn;
   }
   return extractRunningBackgroundWorkCount(agent);
+}
+
+function extractLocalWaitingCount(agent: PaseoAgent): number {
+  const rawLocal = asNonNegativeInt((agent as { localWaitingOn?: unknown }).localWaitingOn);
+  if (rawLocal !== null) {
+    return rawLocal;
+  }
+  return extractWaitingCount(agent);
 }
 
 function classifyLane(
@@ -591,12 +613,23 @@ export class TasksBoardStore {
     const ws = agent.workspaceId ? this.workspaces.get(agent.workspaceId) : undefined;
     const projId = ws?.projectId?.trim() || null;
     const proj = projId ? this.projects.get(projId) : undefined;
-    const projName =
+    const wsDir = ws?.workspaceDirectory ?? agent.cwd;
+    const rawFolder = extractFolderName(wsDir);
+    const explicitProjName =
       proj?.projectCustomName ||
       proj?.projectDisplayName ||
       ws?.projectCustomName ||
       ws?.projectDisplayName ||
-      extractFolderName(ws?.workspaceDirectory ?? agent.cwd);
+      "";
+    const isProjectlessWorkspace =
+      !projId &&
+      !explicitProjName &&
+      (Boolean(ws) || isGeneratedWorkspaceFolder(rawFolder, wsDir));
+    const projName = explicitProjName
+      ? explicitProjName
+      : isProjectlessWorkspace
+        ? this.getStrings().noProject
+        : rawFolder;
 
     const providerLabel = this.providerLabels.get(agent.provider) ?? agent.provider;
     const modelId = agent.model ?? agent.runtimeInfo?.model ?? null;
@@ -625,8 +658,11 @@ export class TasksBoardStore {
 
     const parentAgentId = extractParentAgentId(agent);
     const parentServerId = extractParentServerId(agent);
-    const wsTitle = (ws?.title ?? ws?.name ?? "").trim();
-    const rawTitle = (agent.title ?? "").trim() || wsTitle || extractFolderName(agent.cwd) || agent.id;
+    const rawWsTitle = (ws?.title ?? ws?.name ?? "").trim();
+    const wsTitle = isGeneratedWorkspaceFolder(rawWsTitle) ? "" : rawWsTitle;
+    const agentFolder = extractFolderName(agent.cwd);
+    const safeAgentFolder = isGeneratedWorkspaceFolder(agentFolder, agent.cwd) ? "" : agentFolder;
+    const rawTitle = (agent.title ?? "").trim() || wsTitle || safeAgentFolder || projName || agent.id;
     const { lane, isUnreadOverride } = classifyLane(agent, this.marks);
     const activityAt = agentActivityTime(agent);
     const activityMs = parseIsoMs(activityAt);
@@ -661,6 +697,7 @@ export class TasksBoardStore {
     const backgroundWorkCount = extractRunningBackgroundWorkCount(agent);
     const heartbeatCount = extractHeartbeatCount(agent, ws);
     const waitingCount = extractWaitingCount(agent);
+    const localWaitingCount = extractLocalWaitingCount(agent);
     const isActivelyRunning =
       agent.status === "running" || agent.status === "initializing" || Boolean(agent.activeTurn);
     const isWaitingBackground = !agent.archivedAt && waitingCount > 0 && !isActivelyRunning;
@@ -686,12 +723,12 @@ export class TasksBoardStore {
       thinking: effectiveThinking ?? agent.thinkingOptionId ?? agent.runtimeInfo?.thinkingOptionId ?? null,
       mode: agent.currentModeId ?? agent.runtimeInfo?.modeId ?? null,
       workspaceId: agent.workspaceId ?? null,
-      workspaceTitle: wsTitle || extractFolderName(agent.cwd),
+      workspaceTitle: wsTitle || safeAgentFolder,
       projectId: projId,
       projectName: projName,
       branch,
       cwd: agent.cwd,
-      folderName: extractFolderName(agent.cwd),
+      folderName: agentFolder,
       labels: wsLabels,
       parentAgentId,
       parentServerId,
@@ -712,6 +749,7 @@ export class TasksBoardStore {
       backgroundWorkCount,
       heartbeatCount,
       waitingCount,
+      localWaitingCount,
       isWaitingBackground,
       isPinned: Boolean(ws?.pinnedAt),
       isArchiving,
@@ -761,6 +799,7 @@ export class TasksBoardStore {
 
     const cutoffMs = doneWindowMs(this.settings.doneWindow);
     const now = cutoffMs !== null ? Date.now() : 0;
+    let hasProjectlessTask = false;
 
     for (const agent of this.agents.values()) {
       if (isHiddenSystemAgent(agent)) continue;
@@ -770,6 +809,7 @@ export class TasksBoardStore {
       const childIds = childMap.get(agent.id) ?? EMPTY_STRING_ARRAY;
       const { item, projId, projName } = this.buildOrReuseTaskItem(agent, childIds);
       if (projId && projName) projectMap.set(projId, projName);
+      else if (projId === null) hasProjectlessTask = true;
 
       if (item.lane === "done" && cutoffMs !== null) {
         if (item.activityMs > 0 && now - item.activityMs > cutoffMs) {
@@ -795,7 +835,11 @@ export class TasksBoardStore {
     const q = this.filters.query.trim().toLowerCase();
     const filtered = items.filter((t) => {
       if (this.filters.provider && t.provider !== this.filters.provider) return false;
-      if (this.filters.projectId && t.projectId !== this.filters.projectId) return false;
+      if (this.filters.projectId === NO_PROJECT_FILTER_ID) {
+        if (t.projectId !== null) return false;
+      } else if (this.filters.projectId && t.projectId !== this.filters.projectId) {
+        return false;
+      }
       if (this.filters.label && !t.labels.includes(this.filters.label)) return false;
       if (q) {
         const hay = [
@@ -886,6 +930,9 @@ export class TasksBoardStore {
     const projects = [...projectMap.entries()]
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name));
+    if (hasProjectlessTask || this.filters.projectId === NO_PROJECT_FILTER_ID) {
+      projects.push({ id: NO_PROJECT_FILTER_ID, name: this.getStrings().noProject });
+    }
 
     return {
       settings: this.settings,
@@ -1470,10 +1517,16 @@ export class TasksBoardStore {
     listOptions: {
       filter?: { includeArchived?: boolean; archivedOnly?: boolean };
       sort?: Array<{ key: "archived_at"; direction: "desc" }>;
+      pageLimit?: number;
+      maxPages?: number;
+      maxEntries?: number;
     },
     subGen?: number,
   ): Promise<PaseoAgentEntry[]> {
-    const all = [...initialEntries];
+    const pageLimit = listOptions.pageLimit ?? PAGE_LIMIT;
+    const maxPages = listOptions.maxPages ?? MAX_PAGES;
+    const maxEntries = listOptions.maxEntries;
+    const all = maxEntries !== undefined ? initialEntries.slice(0, maxEntries) : [...initialEntries];
     let pageInfo = initialPageInfo;
     const seenCursors = new Set<string>();
     let pages = 1;
@@ -1483,7 +1536,8 @@ export class TasksBoardStore {
       (subGen === undefined || !this.isLiveSubGenStale(subGen)) &&
       pageInfo?.hasMore &&
       pageInfo.nextCursor &&
-      pages < MAX_PAGES &&
+      pages < maxPages &&
+      (maxEntries === undefined || all.length < maxEntries) &&
       !seenCursors.has(pageInfo.nextCursor)
     ) {
       const cursor = pageInfo.nextCursor;
@@ -1491,14 +1545,14 @@ export class TasksBoardStore {
       const res = await this.client.paseo.agents.list({
         ...(listOptions.filter ? { filter: listOptions.filter } : {}),
         ...(listOptions.sort ? { sort: listOptions.sort } : {}),
-        page: { limit: PAGE_LIMIT, cursor },
+        page: { limit: pageLimit, cursor },
       });
       all.push(...res.entries);
       pageInfo = res.pageInfo;
       pages += 1;
     }
 
-    return all;
+    return maxEntries !== undefined && all.length > maxEntries ? all.slice(0, maxEntries) : all;
   }
 
   private async loadAgents(subGen: number): Promise<boolean> {
@@ -1614,10 +1668,14 @@ export class TasksBoardStore {
       const opts = {
         filter: { archivedOnly: true },
         sort: [{ key: "archived_at" as const, direction: "desc" as const }],
+        pageLimit: ARCHIVED_PAGE_LIMIT,
+        maxPages: MAX_ARCHIVED_PAGES,
+        maxEntries: MAX_ARCHIVED_AGENTS,
       };
       const firstPage = await this.client.paseo.agents.list({
-        ...opts,
-        page: { limit: PAGE_LIMIT },
+        filter: opts.filter,
+        sort: opts.sort,
+        page: { limit: ARCHIVED_PAGE_LIMIT },
       });
       if (this.isLiveSubGenStale(subGen)) return false;
       allEntries = await this.fetchRemainingAgentPages(
@@ -1630,10 +1688,15 @@ export class TasksBoardStore {
       // Fallback for older Paseo hosts that predate archivedOnly / archived_at sort.
       if (this.isLiveSubGenStale(subGen)) return false;
       try {
-        const fallbackOpts = { filter: { includeArchived: true } };
+        const fallbackOpts = {
+          filter: { includeArchived: true },
+          pageLimit: ARCHIVED_PAGE_LIMIT,
+          maxPages: MAX_ARCHIVED_PAGES,
+          maxEntries: MAX_ARCHIVED_AGENTS,
+        };
         const firstPage = await this.client.paseo.agents.list({
-          ...fallbackOpts,
-          page: { limit: PAGE_LIMIT },
+          filter: fallbackOpts.filter,
+          page: { limit: ARCHIVED_PAGE_LIMIT },
         });
         if (this.isLiveSubGenStale(subGen)) return false;
         allEntries = await this.fetchRemainingAgentPages(
@@ -1651,6 +1714,7 @@ export class TasksBoardStore {
     const seenArchived = new Set<string>();
     for (const entry of allEntries) {
       if (entry.agent.archivedAt) {
+        if (seenArchived.size >= MAX_ARCHIVED_AGENTS) continue;
         seenArchived.add(entry.agent.id);
         this.agents.set(entry.agent.id, entry.agent);
       } else if (this.agents.get(entry.agent.id)?.archivedAt) {
@@ -1809,7 +1873,25 @@ export class TasksBoardStore {
     }
   }
 
+  hasPendingSettingsSave(): boolean {
+    return this.settingsSaving || this.hasDirtySettings;
+  }
+
+  getSettingsRevision(): string | null {
+    return this.settingsRevision;
+  }
+
+  clearDirtySettingsForReset(): void {
+    this.dirtySettingsPatch = {};
+    this.hasDirtySettings = false;
+    this.settingsRevision = null;
+  }
+
   updateSettingsLocal(next: TasksBoardSettings, revision?: string | null): void {
+    // Guard against stale useSettings snapshots overwriting an in-flight or newer store patch.
+    if (revision !== null && (this.settingsSaving || this.hasDirtySettings)) {
+      return;
+    }
     this.settings = next;
     if (revision === null) {
       this.settingsRevision = null;
@@ -2253,21 +2335,67 @@ export class TasksBoardStore {
     }
   }
 
-  async unarchiveAgent(agentId: string): Promise<{ ok: boolean; error: string | null }> {
+  async unarchiveAgent(
+    agentId: string,
+  ): Promise<{ ok: boolean; workspaceArchived?: boolean; error: string | null }> {
     this.setBusy(agentId, true);
     try {
-      const res = await this.client.rpc(tasksUnarchiveAgentRpc, { agentId });
-      if (res.ok) {
-        const refreshed = await this.client.paseo.agents
-          .ref(agentId)
-          .refresh()
-          .catch(() => null);
-        if (refreshed?.agent && !this.disposed) {
-          this.agents.set(refreshed.agent.id, refreshed.agent);
-          this.emit(true);
+      const prevAgent = this.agents.get(agentId);
+      const handle = this.client.paseo.agents.ref(agentId);
+      let unarchivedOk = false;
+      let resError: string | null = null;
+
+      // Forward-compatible: prefer native SDK handle.unarchive() when available in newer Paseo SDK.
+      const maybeUnarchive = (handle as { unarchive?: () => Promise<unknown> }).unarchive;
+      if (typeof maybeUnarchive === "function") {
+        try {
+          await maybeUnarchive.call(handle);
+          const verified = await handle.refresh().catch(() => null);
+          if (verified?.agent && (verified.agent.archivedAt ?? null) === null) {
+            unarchivedOk = true;
+            if (!this.disposed) {
+              this.agents.set(verified.agent.id, verified.agent);
+              this.emit(true);
+            }
+          }
+        } catch {
+          // Fall back to server RPC unarchive/reload below.
         }
       }
-      return res;
+
+      if (!unarchivedOk) {
+        const res = await this.client.rpc(tasksUnarchiveAgentRpc, { agentId });
+        unarchivedOk = res.ok;
+        resError = res.error;
+        if (res.ok) {
+          const refreshed = await handle.refresh().catch(() => null);
+          if (refreshed?.agent && !this.disposed) {
+            this.agents.set(refreshed.agent.id, refreshed.agent);
+            this.emit(true);
+          }
+        }
+      }
+
+      if (!unarchivedOk) {
+        return { ok: false, error: resError };
+      }
+
+      let workspaceArchived = false;
+      const latestAgent = this.agents.get(agentId) ?? prevAgent;
+      const wsId = latestAgent?.workspaceId ?? null;
+      if (wsId && !this.workspaces.has(wsId)) {
+        try {
+          const wsSnap = await this.client.paseo.workspaces.ref(wsId).refresh();
+          const wsRec = wsSnap as { archivedAt?: unknown; archivingAt?: unknown } | null;
+          if (!wsSnap || Boolean(wsRec?.archivedAt) || Boolean(wsRec?.archivingAt)) {
+            workspaceArchived = true;
+          }
+        } catch {
+          workspaceArchived = true;
+        }
+      }
+
+      return { ok: true, workspaceArchived, error: null };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     } finally {

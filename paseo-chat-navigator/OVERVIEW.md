@@ -1,4 +1,4 @@
-# Chat Navigator & Search (对话导航与检索)
+# Chat Navigator & Search
 
 ## What this plugin does
 

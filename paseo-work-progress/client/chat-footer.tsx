@@ -1,3 +1,4 @@
+import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { useAgent, type PluginChatFooterItemProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import {
@@ -14,7 +15,7 @@ import { computeStepStats } from "./progress-parser";
 import type { WorkProgressStore } from "./progress-store";
 import { useHydrateWorkProgressSettings } from "./settings-screen";
 import { SpinnerRing } from "./spinner";
-import { getProgressPalette } from "./theme-utils";
+import { getProgressPalette, withAlpha } from "./theme-utils";
 import { isWebDocumentHidden, subscribeWebVisibilityChange } from "./web";
 
 const NOOP_UNSUBSCRIBE = () => {};
@@ -24,14 +25,8 @@ const NOOP_UNSUBSCRIBE = () => {};
  */
 const FOOTER_SHOW_DELAY_MS = 200;
 
-function selectAgentNeedsInput(agent: {
-  attentionReason?: string | null;
-  pendingPermissionCount?: number;
-}): boolean {
-  return (
-    agent.attentionReason === "permission" ||
-    (typeof agent.pendingPermissionCount === "number" && agent.pendingPermissionCount > 0)
-  );
+function selectAgentNeedsInput(agent: PluginAgentSnapshot): boolean {
+  return agent.attentionReason === "permission";
 }
 
 /**
@@ -107,7 +102,7 @@ export function createWorkProgressChatFooter(
       steps.find((s) => s.status === "in_progress") ??
       steps.find((s) => s.status === "pending") ??
       steps[steps.length - 1];
-    const ratioPct = stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
+    const ratioPct = stats.percent;
 
     return (
       <View
@@ -193,6 +188,7 @@ export function createWorkProgressChatFooter(
             {steps.map((step, idx) => {
               const isDone = step.status === "done";
               const isFailed = step.status === "failed";
+              const isSkipped = step.status === "skipped";
               const isRunningStep = step.status === "in_progress";
               const iconName = isDone
                 ? "CheckCircle2"
@@ -217,17 +213,41 @@ export function createWorkProgressChatFooter(
                     gap: 7,
                   }}
                 >
-                  <Icon name={iconName} size={12} color={iconColor} />
+                  {isSkipped ? (
+                    <View
+                      style={{
+                        width: 12,
+                        height: 12,
+                        borderRadius: 6,
+                        backgroundColor: withAlpha(theme.colors.foregroundMuted, 0.16),
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 6,
+                          height: 1.5,
+                          borderRadius: 1,
+                          backgroundColor: withAlpha(theme.colors.foregroundMuted, 0.72),
+                        }}
+                      />
+                    </View>
+                  ) : (
+                    <Icon name={iconName} size={12} color={iconColor} />
+                  )}
                   <Text
                     numberOfLines={1}
                     style={{
                       flex: 1,
                       minWidth: 0,
                       fontSize: 12,
-                      color: isDone
-                        ? theme.colors.foregroundMuted
-                        : theme.colors.foreground,
+                      color:
+                        isDone || isSkipped
+                          ? theme.colors.foregroundMuted
+                          : theme.colors.foreground,
                       fontWeight: isRunningStep ? "600" : "400",
+                      textDecorationLine: isSkipped ? "line-through" : "none",
                     }}
                   >
                     {step.title}

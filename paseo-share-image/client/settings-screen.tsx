@@ -22,9 +22,12 @@ import {
   shareImageSettings,
 } from "../shared/contracts";
 import type { ShareModalStore } from "./share-store";
-import { showCenterWebToast } from "./web";
+import { isWebPlatform, showCenterWebToast } from "./web";
 
 const INPUT_DEBOUNCE_MS = 400;
+const WEB_SETTINGS_ROOT_PROPS: Record<string, unknown> = isWebPlatform()
+  ? { dataSet: { pfdIgnore: "1", tsIgnore: "1" } }
+  : {};
 
 export function createSettingsScreen(store: ShareModalStore) {
   return function ShareImageSettingsScreen({ theme, layout }: PluginSurfaceProps) {
@@ -228,12 +231,22 @@ export function createSettingsScreen(store: ShareModalStore) {
     }, [flushPendingViaRpc, store]);
 
     if (settings.status === "loading") {
-      return <Loading />;
+      return (
+        <View
+          {...WEB_SETTINGS_ROOT_PROPS}
+          style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+        >
+          <Loading />
+        </View>
+      );
     }
 
     if (settings.status !== "ready") {
       return (
-        <View style={{ flex: 1, padding: layout.compact ? 16 : 24, backgroundColor: theme.colors.surface0 }}>
+        <View
+          {...WEB_SETTINGS_ROOT_PROPS}
+          style={{ flex: 1, padding: layout.compact ? 16 : 24, backgroundColor: theme.colors.surface0 }}
+        >
           <Text style={{ color: theme.colors.statusDanger }}>
             无法读取插件设置：{settings.error}
           </Text>
@@ -244,10 +257,14 @@ export function createSettingsScreen(store: ShareModalStore) {
     const values = localValues ?? settings.values;
 
     return (
-      <ScrollView
+      <View
+        {...WEB_SETTINGS_ROOT_PROPS}
         style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-        contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 20 }}
       >
+        <ScrollView
+          style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+          contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 20 }}
+        >
         <SettingsSection title="入口显示">
           <SettingsCard>
             <SettingsSwitch
@@ -337,7 +354,8 @@ export function createSettingsScreen(store: ShareModalStore) {
             />
           </SettingsCard>
         </SettingsSection>
-      </ScrollView>
+        </ScrollView>
+      </View>
     );
   };
 }

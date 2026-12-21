@@ -38,6 +38,9 @@ export const SURFACE_SELECTOR =
 const IN_SURFACE = `[${TS_SURFACE_ATTR}]`;
 const TRACK_PANEL =
   ':is([data-testid="subagents-track-header-panel"], [data-testid="agent-task-list-header-panel"], [data-testid="background-work-panel"], [data-testid="agent-heartbeats-panel"])';
+const TRACK_NATIVE_PILL_LIST =
+  '[data-testid="subagents-track-header"], [data-testid="agent-task-list-header"], [data-testid="background-work"], [data-testid="agent-heartbeats"], [data-testid="composer-diff-stat-pill"]';
+const TRACK_NATIVE_ALL_PILL_LIST = `${TRACK_NATIVE_PILL_LIST}, [data-testid="composer-parent-agent-pill"]`;
 const TRACK_PLUGIN_PILL =
   '[data-testid="composer-track-scroll"] :is(button, [role="button"]):not([data-testid="subagents-track-header"]):not([data-testid="agent-task-list-header"]):not([data-testid="background-work"]):not([data-testid="agent-heartbeats"]):not([data-testid="composer-diff-stat-pill"]):not([data-testid="composer-parent-agent-pill"])';
 const SLASH = '[data-testid="composer-autocomplete-popover"]';
@@ -58,12 +61,15 @@ const CLOCK_MASK = `url("data:image/svg+xml,${encodeURIComponent(
 const FOLDER_MASK = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
 )}")`;
+const SUBAGENTS_MASK = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="6" r="2.75"/><circle cx="6.5" cy="18" r="2.75"/><circle cx="17.5" cy="18" r="2.75"/><path d="M12 8.75V12"/><path d="M6.5 15.25V13.5a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v1.75"/></svg>',
+)}")`;
 
 const POPOVER_ENTER =
   `:is(:is(${POP}, [data-testid="chat-outline-preview"], [data-testid="chat-outline-list"]):not([style*="opacity: 0"]), ${CTX}[style*="FadeIn"], :is([data-ts-setting-menu], [role="listbox"]:not([data-testid="chat-outline-list-scroll"])):not([hidden]):not([aria-hidden="true"]):not([data-state="closed"]):not([style*="opacity: 0"])):not([style*="-9999"], [style*="FadeOut"])`;
 
 const PRESSABLE_ACTIONS =
-  ':is([data-ts-part="primary"], [data-ts-part="secondary"], [data-ts-part="gate-primary"], [data-ts-part="gate-secondary"], [data-ts-part="composer-pill"], [data-ts-set="primary"], [data-ts-set="control"], [data-ts-set="danger"], [data-ts-set="icon-btn"], [data-testid="scroll-to-bottom-button"], [data-testid="parent-agent-callout-open"])';
+  `:is([data-ts-part="primary"], [data-ts-part="secondary"], [data-ts-part="gate-primary"], [data-ts-part="gate-secondary"], [data-ts-part="composer-pill"], ${TRACK_NATIVE_ALL_PILL_LIST}, [data-ts-set="primary"], [data-ts-set="control"], [data-ts-set="danger"], [data-ts-set="icon-btn"], [data-testid="scroll-to-bottom-button"], [data-testid="parent-agent-callout-open"])`;
 const COMMUNITY_LINK =
   ':is([data-testid="community-links-github-star"], [data-testid="community-links-sponsor"], [data-testid="community-links-discord"])';
 
@@ -459,6 +465,10 @@ ${POP}:not([${TS_PICKER_ATTR}="models-native"]) button { border-radius: 7px !imp
   padding: 13px 10px 10px 16px !important;
   gap: 18px !important;
 }
+[data-ts-part="composer"]:has([data-testid="composer-attachment-tray"]) {
+  padding-top: 10px !important;
+  gap: 10px !important;
+}
 [data-testid="composer-fullscreen"] [data-ts-part="composer"] {
   padding: 0 !important;
   gap: 0 !important;
@@ -471,8 +481,8 @@ ${POP}:not([${TS_PICKER_ATTR}="models-native"]) button { border-radius: 7px !imp
   min-height: 21px !important;
 }
 [data-ts-part="input-extra"] { display: none !important; }
-:is([data-testid^="composer-"][data-testid$="-attachment-pill"], [data-testid="composer-pending-file-attachment"]) {
-  border-radius: 10px !important;
+:is([data-testid^="composer-"][data-testid$="-attachment-pill"], [data-testid="composer-pending-file-attachment"], [data-testid="attachment-summary"]) {
+  border-radius: 9px !important;
 }
 ${CHIP} {
   height: 25px !important;
@@ -561,44 +571,63 @@ ${STOP_BUTTON} > div:empty,
 ${STOP_BUTTON} > div > div:empty {
   background-color: var(--ts-fg) !important;
 }
-:is([data-testid="subagents-track-header"], [data-testid="background-work"], [data-testid="agent-heartbeats"], [data-testid="composer-diff-stat-pill"], [data-testid="composer-parent-agent-pill"]) {
-  height: 24px !important;
-  min-height: 24px !important;
-  padding: 0 10px !important;
-  border-radius: 999px !important;
-  border-color: var(--ts-rule) !important;
-}
-[data-testid="composer-parent-agent-pill"] {
-  padding-left: 6px !important;
-  background-color: var(--colors-surface0) !important;
-  box-shadow: 0 0 0 4px var(--colors-surface0);
-}
-:is([data-testid="background-work"], [data-testid="composer-parent-agent-pill"]) [dir] {
-  font-size: 12px !important;
-}
-/* Plugin composer pills (registered via addComposerPill inside composer-track-scroll above the composer). */
-:is([data-ts-part="composer-pill"], ${TRACK_PLUGIN_PILL}) {
+/* Unified composer track pills: Paseo native track pills & plugin pills share one 26px surface, border & typography spec.
+   Keep native pills in a separate top-level :is() so composer-parent-agent-pill keeps (0, 1, 0) specificity for its sticky halo override. */
+:is([data-ts-part="composer-pill"], ${TRACK_PLUGIN_PILL}),
+:is(${TRACK_NATIVE_ALL_PILL_LIST}) {
   box-sizing: border-box !important;
   height: 26px !important;
   min-height: 26px !important;
   padding: 0 9px !important;
   gap: 5px !important;
   border-radius: 999px !important;
-  border-color: var(--ts-rule) !important;
+  border: 1px solid var(--ts-rule) !important;
   background-color: var(--ts-raised) !important;
 }
-:is([data-ts-part="composer-pill"], ${TRACK_PLUGIN_PILL}):not(:disabled):not([aria-disabled="true"]):hover {
+:is([data-ts-part="composer-pill"], ${TRACK_PLUGIN_PILL}):not(:disabled):not([aria-disabled="true"]):hover,
+:is(${TRACK_NATIVE_ALL_PILL_LIST}):not(:disabled):not([aria-disabled="true"]):hover {
   background-color: var(--ts-control) !important;
   border-color: color-mix(in srgb, var(--ts-muted) 42%, transparent) !important;
 }
-:is([data-ts-part="composer-pill"], ${TRACK_PLUGIN_PILL}):is([aria-expanded="true"], [data-state="open"]) {
+:is([data-ts-part="composer-pill"], ${TRACK_PLUGIN_PILL}):is([aria-expanded="true"], [data-state="open"]),
+:is(${TRACK_NATIVE_PILL_LIST}):is([aria-expanded="true"], [data-state="open"]) {
   border-color: color-mix(in srgb, var(--ts-muted) 42%, transparent) !important;
 }
-:is([data-ts-part="composer-pill"], ${TRACK_PLUGIN_PILL}) [dir] {
+:is([data-ts-part="composer-pill"], ${TRACK_PLUGIN_PILL}) [dir],
+:is(${TRACK_NATIVE_ALL_PILL_LIST}) [dir] {
   font-size: 12px !important;
   line-height: 16px !important;
   font-weight: 500 !important;
   font-variant-numeric: tabular-nums;
+}
+[data-testid="composer-parent-agent-pill"] {
+  padding-left: 6px !important;
+  background-color: var(--colors-surface0) !important;
+  box-shadow: 0 0 0 4px var(--colors-surface0);
+}
+/* Minimal monochrome subagents tree icon when idle (automatically yields to Paseo's native running indicator). */
+[data-testid="subagents-track-header"] {
+  flex-direction: row !important;
+  align-items: center !important;
+}
+[data-testid="subagents-track-header"]:not(:has(svg, [role="progressbar"], div:empty))::before {
+  content: "";
+  display: block;
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+  background-color: var(--ts-muted, var(--colors-foreground-muted));
+  -webkit-mask: ${SUBAGENTS_MASK} center / contain no-repeat;
+  mask: ${SUBAGENTS_MASK} center / contain no-repeat;
+  transition: background-color 120ms ease;
+}
+[data-testid="subagents-track-header"]:not(:has(svg, [role="progressbar"], div:empty)):is(:hover, :focus-visible, [aria-expanded="true"], [data-state="open"])::before {
+  background-color: var(--ts-fg, var(--colors-foreground));
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="subagents-track-header"]::before {
+    transition: none;
+  }
 }
 [data-ts-pill-chev] svg,
 svg[data-ts-pill-chev],
@@ -1346,8 +1375,8 @@ ${COMMUNITY_LINK} [dir] {
     border-radius: 28px !important;
     corner-shape: squircle;
   }
-  :is([data-testid^="composer-"][data-testid$="-attachment-pill"], [data-testid="composer-pending-file-attachment"]) {
-    border-radius: 20px !important;
+  :is([data-testid^="composer-"][data-testid$="-attachment-pill"], [data-testid="composer-pending-file-attachment"], [data-testid="attachment-summary"]) {
+    border-radius: 9px !important;
     corner-shape: squircle;
   }
   ${SLASH} > div {

@@ -5,7 +5,11 @@
   "translations": {
     "zh-CN": {
       "name": "对话导航与检索",
-      "description": "提供右侧长对话大纲 TOC、置顶当前 Prompt 浮条、消息星标书签、跨所有 Provider 历史聊天全文秒搜与长工具链折叠降噪。"
+      "description": "提供右侧长对话大纲 TOC、置顶当前 Prompt 浮条、消息星标书签、跨所有 Provider 历史聊天全文秒搜与长工具链折叠降噪。",
+      "media": [
+        "assets/cover.zh-CN.png",
+        "assets/detail.zh-CN.png"
+      ]
     }
   },
   "icon": "assets/icon.png",

@@ -96,6 +96,8 @@ export interface CopyDict {
   settingsShowSidebarBadgeHint: string;
   settingsShowChatFooterLabel: string;
   settingsShowChatFooterHint: string;
+  settingsHideNativeTaskPillLabel: string;
+  settingsHideNativeTaskPillHint: string;
   settingsPureClientModeLabel: string;
   settingsPureClientModeHint: string;
   settingsGuidanceAltLabel: string;
@@ -235,11 +237,12 @@ const ZH: CopyDict = {
   settingsSectionDisplay: "进度显示",
   settingsSectionChinese: "进度引导与中文化",
   settingsTimelineModeLabel: "时间线进度节点样式",
-  settingsTimelineModeHint: "控制时间线里 update_steps / TodoWrite / update_plan 的展示方式",
+  settingsTimelineModeHint:
+    "控制时间线里任务清单与计划步骤（update_steps / TodoWrite / update_plan）的展示方式",
   settingsModeMilestone: "阶段节点卡片（可展开清单）",
   settingsModeCompact: "极简单行里程碑",
   settingsModeHidden: "隐藏时间线调用（仅底部 Pill 显示）",
-  settingsModeOriginal: "保留 Paseo 原生工具行",
+  settingsModeOriginal: "保留 Paseo 原生任务清单卡片",
   settingsShowWhenIdleLabel: "完成后保留进度 Pill",
   settingsShowWhenIdleHint: "本轮结束后仍在输入框上方保留已完成的步骤清单，方便核对",
   settingsShowWithoutStepsLabel: "无步骤清单时显示实时进度",
@@ -250,6 +253,9 @@ const ZH: CopyDict = {
   settingsShowChatFooterLabel: "对话底部实时进度条（Paseo 0.21+）",
   settingsShowChatFooterHint:
     "任务运行且存在步骤清单时，在对话流底部展示紧凑实时进度条（可点击展开全部步骤）",
+  settingsHideNativeTaskPillLabel: "隐藏 Paseo 原生任务胶囊",
+  settingsHideNativeTaskPillHint:
+    "工作进度胶囊显示时，自动隐藏输入框上方重复的 Paseo 原生「任务」胶囊（关闭本插件胶囊后自动恢复）",
   settingsPureClientModeLabel: "纯客户端模式 · 中文引导提示词",
   settingsPureClientModeHint:
     "现以纯客户端零子进程模式运行（省去约 62 MB 内存，重载不触发智能体重开）。如需引导多步任务主动上报简体中文步骤，可一键复制并粘贴到 AGENTS.md / CLAUDE.md / GEMINI.md。",
@@ -397,11 +403,12 @@ const EN: CopyDict = {
   settingsSectionDisplay: "Progress Display",
   settingsSectionChinese: "Step Guidance & Localization",
   settingsTimelineModeLabel: "Timeline step call style",
-  settingsTimelineModeHint: "Controls how update_steps, TodoWrite, and update_plan render in the timeline",
+  settingsTimelineModeHint:
+    "Controls how task checklists and plan steps (update_steps, TodoWrite, update_plan) render in the timeline",
   settingsModeMilestone: "Milestone card (expandable)",
   settingsModeCompact: "Compact single line",
   settingsModeHidden: "Hide in timeline (composer pill only)",
-  settingsModeOriginal: "Keep native Paseo tool row",
+  settingsModeOriginal: "Keep Paseo native task list card",
   settingsShowWhenIdleLabel: "Keep pill after completion",
   settingsShowWhenIdleHint: "Keep the finished checklist pill visible above the composer when a turn completes",
   settingsShowWithoutStepsLabel: "Show auto-grouped stages without steps",
@@ -412,6 +419,9 @@ const EN: CopyDict = {
   settingsShowChatFooterLabel: "Chat footer live progress bar (Paseo 0.21+)",
   settingsShowChatFooterHint:
     "Show a compact expandable live progress strip at the bottom of scrolling chats while an agent is running with plan steps",
+  settingsHideNativeTaskPillLabel: "Hide Paseo native task pill",
+  settingsHideNativeTaskPillHint:
+    "Automatically hide Paseo's duplicate native task pill above the composer while this plugin's progress pill is visible",
   settingsPureClientModeLabel: "Pure-client mode · English guidance",
   settingsPureClientModeHint:
     "Runs in pure-client zero-subprocess mode (~62 MB saved, no agent reopen on reload). Optionally copy this prompt snippet into AGENTS.md, CLAUDE.md, or GEMINI.md to encourage multi-step progress tool calls.",

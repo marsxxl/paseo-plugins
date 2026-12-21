@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginSvgIcon } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Platform, Pressable, Text, View, type ViewProps, type ViewStyle } from "react-native";
 import { ensureNavigatorMotionStyles } from "./web";
@@ -130,6 +130,10 @@ const VENDOR_PATHS = {
 
 const svgCache = new Map<string, PluginSvgIcon>();
 
+export function clearVendorIconCache(): void {
+  svgCache.clear();
+}
+
 function getVendorIcon(kind: keyof typeof VENDOR_PATHS, fillHex: string): PluginSvgIcon {
   const k = `${kind}:${fillHex}`;
   const hit = svgCache.get(k);
@@ -143,13 +147,15 @@ function getVendorIcon(kind: keyof typeof VENDOR_PATHS, fillHex: string): Plugin
 
 export function VendorMicroBadge({
   provider,
+  hostId,
   theme,
 }: {
   provider: "paseo" | "claude" | "codex" | "antigravity" | string;
+  hostId?: string;
   theme: PluginTheme;
 }) {
   const dark = isDarkHostTheme(theme);
-  const p = provider.toLowerCase();
+  const p = provider.trim().toLowerCase();
   if (p === "claude" || p === "codex" || p === "antigravity") {
     const fill =
       p === "antigravity"
@@ -190,6 +196,7 @@ export function VendorMicroBadge({
       </View>
     );
   }
+  const useHostProviderIcon = Boolean(p && p !== "paseo" && typeof ProviderIcon === "function");
   return (
     <View
       style={{
@@ -202,7 +209,16 @@ export function VendorMicroBadge({
         flexShrink: 0,
       }}
     >
-      <Icon name="Terminal" size={10} color={theme.colors.foregroundMuted} />
+      {useHostProviderIcon ? (
+        <ProviderIcon
+          provider={p}
+          {...(hostId ? { hostId } : {})}
+          size={11}
+          color={theme.colors.foregroundMuted}
+        />
+      ) : (
+        <Icon name="Terminal" size={10} color={theme.colors.foregroundMuted} />
+      )}
     </View>
   );
 }

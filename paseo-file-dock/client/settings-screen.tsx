@@ -301,10 +301,12 @@ export function createSettingsScreen(store: FileDockStore) {
     const isZh = store.getLocale() === "zh";
     const activeTab = snapshot.settingsTab;
     const isWeb = Platform.OS === "web";
+    const webTsIgnoreProps: Record<string, unknown> = isWeb ? { dataSet: { tsIgnore: "1" } } : {};
 
     if (settings.status === "loading") {
       return (
         <View
+          {...webTsIgnoreProps}
           style={{
             flex: 1,
             alignItems: "center",
@@ -320,6 +322,7 @@ export function createSettingsScreen(store: FileDockStore) {
     if (settings.status === "error" || settings.status === "invalid") {
       return (
         <View
+          {...webTsIgnoreProps}
           style={{
             flex: 1,
             padding: 24,
@@ -383,14 +386,15 @@ export function createSettingsScreen(store: FileDockStore) {
     ];
 
     return (
-      <ScrollView
-        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-        contentContainerStyle={{
-          padding: layout.compact ? 14 : 24,
-          gap: 18,
-          maxWidth: 760,
-        }}
-      >
+      <View {...webTsIgnoreProps} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+        <ScrollView
+          style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+          contentContainerStyle={{
+            padding: layout.compact ? 14 : 24,
+            gap: 18,
+            maxWidth: 760,
+          }}
+        >
         <View
           accessibilityRole="tablist"
           style={{
@@ -819,7 +823,8 @@ export function createSettingsScreen(store: FileDockStore) {
         {activeTab === "title-style" ? (
           <TitleStyleTab theme={theme} layout={layout} strings={strings} isZh={isZh} />
         ) : null}
-      </ScrollView>
+        </ScrollView>
+      </View>
     );
   };
 }

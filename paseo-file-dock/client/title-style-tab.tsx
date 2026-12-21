@@ -17,7 +17,7 @@ import {
   TextInput,
   type SettingsInputHandle,
 } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import {
   listTitleModelsRpc,
   titleStyleSettings,
@@ -606,9 +606,11 @@ function TitleStyleEditor({
 
   const loading = settings.status === "loading";
   const displayedPrompt = resolvePresetPrompt(draft.preset, draft.detail, draft.customInstructions);
+  const webTsIgnoreProps: Record<string, unknown> =
+    Platform.OS === "web" ? { dataSet: { tsIgnore: "1" } } : {};
 
   return (
-    <View style={{ gap: layout.compact ? 16 : 18 }}>
+    <View {...webTsIgnoreProps} style={{ gap: layout.compact ? 16 : 18 }}>
       <SettingsSection title={strings.tsGeneralSection}>
         <SettingsCard>
           <SettingsSwitch
@@ -850,18 +852,23 @@ export function TitleStyleTab({
     );
   }
 
+  const webTsIgnoreProps: Record<string, unknown> =
+    Platform.OS === "web" ? { dataSet: { tsIgnore: "1" } } : {};
+
   return (
-    <SettingsSection title={strings.tsPromptSection}>
-      <SettingsCard>
-        <SettingsAction
-          label={strings.tabTitleStyle}
-          actionLabel={strings.tsRetry}
-          error={strings.tsLoadFailed}
-          onPress={() => {
-            void settings.reload();
-          }}
-        />
-      </SettingsCard>
-    </SettingsSection>
+    <View {...webTsIgnoreProps}>
+      <SettingsSection title={strings.tsPromptSection}>
+        <SettingsCard>
+          <SettingsAction
+            label={strings.tabTitleStyle}
+            actionLabel={strings.tsRetry}
+            error={strings.tsLoadFailed}
+            onPress={() => {
+              void settings.reload();
+            }}
+          />
+        </SettingsCard>
+      </SettingsSection>
+    </View>
   );
 }

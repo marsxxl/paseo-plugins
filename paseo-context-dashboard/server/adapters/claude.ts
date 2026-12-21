@@ -30,6 +30,7 @@ import {
   setBoundedCache,
   shortFileName,
   summarizeSpeedSamples,
+  summarizeTrendCompactions,
   truncateLabel,
   type AgentMatchHint,
   type ParsedSessionLog,
@@ -45,6 +46,7 @@ const MAX_ACTIVE_HOGS = 32;
 const KEEP_TOP_HOGS = 14;
 
 const parsedCache = new Map<string, { mtimeMs: number; size: number; parsed: ParsedSessionLog }>();
+const parsedInFlight = new Map<string, Promise<ParsedSessionLog | null>>();
 
 interface ClaudeFileEntry {
   path: string;
@@ -89,6 +91,7 @@ export function invalidateClaudePathCaches(): void {
   claudeFilesInFlight = null;
   agentPathCache.clear();
   parsedCache.clear();
+  parsedInFlight.clear();
 }
 
 function claudeProjectsRoot(): string {
@@ -202,12 +205,13 @@ export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<st
       for (const sid of directIds) {
         const match = claudeFilesCache.files.find((f) => basename(f.path) === `${sid}.jsonl`);
         if (match && (await safeStat(match.path))) {
-          setBoundedCache(
-            agentPathCache,
-            hint.agentId,
-            { path: match.path, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-            256,
-          );
+          cacheAgentPath({
+            path: match.path,
+            exact: true,
+            checkedAtMs: Date.now(),
+            sessionKey,
+            updatedAt: hint.updatedAt,
+          });
           return match.path;
         }
       }
@@ -225,12 +229,13 @@ export async function resolveClaudeSessionPath(hint: AgentMatchHint): Promise<st
         for (const sid of directIds) {
           const directPath = join(root, slug, `${sid}.jsonl`);
           if (await safeStat(directPath)) {
-            setBoundedCache(
-              agentPathCache,
-              hint.agentId,
-              { path: directPath, exact: true, checkedAtMs: Date.now(), sessionKey, updatedAt: hint.updatedAt },
-              256,
-            );
+            cacheAgentPath({
+              path: directPath,
+              exact: true,
+              checkedAtMs: Date.now(),
+              sessionKey,
+              updatedAt: hint.updatedAt,
+            });
             return directPath;
           }
         }
@@ -441,6 +446,29 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
     return cached.parsed;
   }
+
+  const inFlightKey = `${startEpoch}\0${filePath}:${st.mtimeMs}:${st.size}`;
+  const existingJob = parsedInFlight.get(inFlightKey);
+  if (existingJob) {
+    return existingJob;
+  }
+
+  const job = parseClaudeSessionFileUncached(filePath, st, startEpoch);
+  parsedInFlight.set(inFlightKey, job);
+  try {
+    return await job;
+  } finally {
+    if (parsedInFlight.get(inFlightKey) === job) {
+      parsedInFlight.delete(inFlightKey);
+    }
+  }
+}
+
+async function parseClaudeSessionFileUncached(
+  filePath: string,
+  st: { mtimeMs: number; size: number },
+  startEpoch: number,
+): Promise<ParsedSessionLog | null> {
 
   const msgUsageOrder: string[] = [];
   const msgUsageIndexMap = new Map<string, number>();
@@ -871,6 +899,8 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
       pct: latestContextTokens > 0 ? Math.round((h.tokens / latestContextTokens) * 1000) / 10 : 0,
     }));
 
+  const fullCompactions = summarizeTrendCompactions(trend);
+
   const parsed: ParsedSessionLog = {
     provider: "claude",
     logPath: filePath,
@@ -895,8 +925,8 @@ export async function parseClaudeSessionFile(filePath: string): Promise<ParsedSe
     estimatedTurnsRemaining: null,
     avgGrowthPerTurn: null,
     lastStepDeltaTokens: trend.length > 0 ? (trend[trend.length - 1]?.deltaTokens ?? 0) : 0,
-    compactionCount: trend.filter((pt) => pt.isCompaction).length,
-    lastCompactionDropPct,
+    compactionCount: fullCompactions.compactionCount,
+    lastCompactionDropPct: lastCompactionDropPct ?? fullCompactions.lastCompactionDropPct,
     topHogs,
     ...speedSummary,
   };

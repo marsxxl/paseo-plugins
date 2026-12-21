@@ -32,7 +32,6 @@ import {
   upsertBookmarkRpc,
   type BookmarkItem,
   type ChatProviderFilter,
-  type ChatProviderSource,
   type ChatRoleFilter,
   type SearchHit,
 } from "../shared/contracts";
@@ -75,15 +74,15 @@ const WEB_TS_IGNORE_PROPS = (
   Platform.OS === "web" ? { dataSet: { tsIgnore: "1" } } : {}
 ) as Partial<ViewProps>;
 
-function providerAccent(provider: ChatProviderSource, theme: PluginTheme): string {
-  switch (provider) {
+function providerAccent(provider: string, theme: PluginTheme): string {
+  switch (provider.trim().toLowerCase()) {
     case "claude":
       return theme.colors.statusWarning;
     case "codex":
       return theme.colors.statusSuccess;
     case "antigravity":
       return theme.colors.accent;
-    case "paseo":
+    default:
       return theme.colors.foreground;
   }
 }
@@ -223,6 +222,7 @@ const HitCopyButton = memo(function HitCopyButton({
 
 const SearchHitRow = memo(function SearchHitRow({
   hit,
+  hostId,
   isExpanded,
   isBookmarked,
   canOpenAgent,
@@ -234,6 +234,7 @@ const SearchHitRow = memo(function SearchHitRow({
   onOpenAgent,
 }: {
   hit: SearchHit;
+  hostId?: string;
   isExpanded: boolean;
   isBookmarked: boolean;
   canOpenAgent: boolean;
@@ -282,7 +283,7 @@ const SearchHitRow = memo(function SearchHitRow({
               gap: 5,
             }}
           >
-            <VendorMicroBadge provider={hit.provider} theme={theme} />
+            <VendorMicroBadge provider={hit.provider} hostId={hostId} theme={theme} />
             <Text style={{ fontSize: 11, fontWeight: "600", color: pColor }}>
               {copy.providerLabel(hit.provider)}
             </Text>
@@ -543,6 +544,10 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
     const [provider, setProvider] = useState<ChatProviderFilter>("all");
     const [role, setRole] = useState<ChatRoleFilter>("all");
     const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+    useEffect(() => {
+      setExpandedIds({});
+    }, [debouncedQuery]);
 
     const allBookmarksQueryKey = useMemo(() => ["chat-navigator-bookmarks", "all"] as const, []);
     const allBookmarksQuery = useQuery({
@@ -945,7 +950,7 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
                     ]}
                   >
                     {opt.id !== "all" && !active ? (
-                      <VendorMicroBadge provider={opt.id} theme={theme} />
+                      <VendorMicroBadge provider={opt.id} hostId={hostId} theme={theme} />
                     ) : null}
                     <Text
                       style={{
@@ -1166,6 +1171,7 @@ export function createGlobalSearchScreen(store: ChatNavigatorStore) {
               <SearchHitRow
                 key={hit.id}
                 hit={hit}
+                hostId={hostId}
                 isExpanded={Boolean(expandedIds[hit.id])}
                 isBookmarked={bookmarkByHitId.has(hit.id)}
                 canOpenAgent={Boolean(hit.paseoAgentId && hasOpenAgent)}

@@ -5,7 +5,11 @@
   "translations": {
     "zh-CN": {
       "name": "文件与效率工作台",
-      "description": "融合右侧栏文件分屏预览、对话文件拖入引用、划词引用与即时翻译、原生表格导出、图片灯箱、行内代码单击复制与中文自动命名。"
+      "description": "融合右侧栏文件分屏预览、对话文件拖入引用、划词引用与即时翻译、原生表格导出、图片灯箱、行内代码单击复制与中文自动命名。",
+      "media": [
+        "assets/cover.zh-CN.png",
+        "assets/detail.zh-CN.png"
+      ]
     }
   },
   "icon": "assets/icon.png",

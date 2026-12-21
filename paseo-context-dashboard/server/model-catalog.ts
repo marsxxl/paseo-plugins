@@ -16,8 +16,14 @@ const DEFAULT_SPEC: ModelSpec = {
   outputPerMillion: 15.0,
 };
 
+function stripModelNamespace(modelId: string | null): string {
+  const trimmed = (modelId ?? "").trim();
+  const slashIdx = trimmed.lastIndexOf("/");
+  return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+}
+
 export function resolveModelSpec(provider: string, modelId: string | null): ModelSpec {
-  const id = (modelId ?? "").toLowerCase();
+  const id = stripModelNamespace(modelId).toLowerCase();
 
   // Antigravity / Gemini family (live Paseo Antigravity reports 1,048,576 = 1M context window)
   if (id.includes("gemini-4-carbon") || id.includes("carbon")) {
@@ -367,11 +373,20 @@ export function formatModelLabel(
   modelId: string | null,
   thinkingOptionId: string | null,
 ): string {
-  const raw = (modelId ?? "").trim();
+  const raw = stripModelNamespace(modelId);
   if (!raw) {
     if (isAntigravityProvider(provider)) return "Antigravity";
-    if (provider === "claude") return "Claude";
-    if (provider === "codex") return "Codex";
+    const p = provider.toLowerCase();
+    if (p === "claude") return "Claude";
+    if (p === "codex") return "Codex";
+    if (p === "muse") return "Muse";
+    if (p === "hoplite") return "Hoplite";
+    if (p === "hermes") return "Hermes";
+    if (p === "fx") return "FX";
+    if (p === "goose") return "Goose";
+    if (p === "opencode") return "OpenCode";
+    if (p === "cursor") return "Cursor";
+    if (p === "copilot") return "Copilot";
     return provider;
   }
 

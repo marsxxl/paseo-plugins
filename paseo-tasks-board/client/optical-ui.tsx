@@ -320,6 +320,11 @@ const PROVIDER_BRAND_HEX: Readonly<Record<string, string | null>> = {
   antigravity: "#4285F4",
   agy: "#4285F4",
   pi: "#8B5CF6",
+  fx: "#F97316",
+  goose: "#0EA5E9",
+  hermes: "#10B981",
+  hoplite: "#EAB308",
+  muse: "#EC4899",
   deepseek: "#4F46E5",
   minimax: "#E11D48",
   kiro: "#7C3AED",
@@ -350,6 +355,42 @@ function parseHexRgb(hex: string): [number, number, number] | null {
   return null;
 }
 
+export function parseColorRgb(color: string): [number, number, number] | null {
+  const hexRgb = parseHexRgb(color);
+  if (hexRgb) return hexRgb;
+  const match = color
+    .trim()
+    .match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i);
+  if (!match) return null;
+  const r = Number(match[1]);
+  const g = Number(match[2]);
+  const b = Number(match[3]);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+  return [
+    Math.max(0, Math.min(255, Math.round(r))),
+    Math.max(0, Math.min(255, Math.round(g))),
+    Math.max(0, Math.min(255, Math.round(b))),
+  ];
+}
+
+export function isDarkSurface(color: string): boolean {
+  const rgb = parseColorRgb(color);
+  if (!rgb) return false;
+  return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255 < 0.45;
+}
+
+export function withAlphaColor(color: string, alpha: number): string {
+  const a = Math.max(0, Math.min(1, alpha));
+  const rgb = parseColorRgb(color);
+  if (rgb) {
+    return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${Number(a.toFixed(3))})`;
+  }
+  if (Platform.OS === "web") {
+    return `color-mix(in srgb, ${color} ${Math.round(a * 100)}%, transparent)`;
+  }
+  return color;
+}
+
 function rgbToHex(r: number, g: number, b: number): string {
   const clamp = (n: number) =>
     Math.max(0, Math.min(255, Math.round(n)))
@@ -358,9 +399,9 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
 }
 
-function mixHex(a: string, b: string, ratio: number): string {
-  const ra = parseHexRgb(a);
-  const rb = parseHexRgb(b);
+export function mixColor(a: string, b: string, ratio: number): string {
+  const ra = parseColorRgb(a);
+  const rb = parseColorRgb(b);
   if (!ra || !rb) return a;
   const k = Math.max(0, Math.min(1, ratio));
   return rgbToHex(
@@ -368,6 +409,10 @@ function mixHex(a: string, b: string, ratio: number): string {
     ra[1] + (rb[1] - ra[1]) * k,
     ra[2] + (rb[2] - ra[2]) * k,
   );
+}
+
+function mixHex(a: string, b: string, ratio: number): string {
+  return mixColor(a, b, ratio);
 }
 
 function relativeLuminance(hex: string): number | null {
@@ -416,7 +461,15 @@ export function getOklchProviderPillColors(
   const lower = provider.trim().toLowerCase();
   let brandHex: string | null = null;
   for (const [key, hex] of Object.entries(PROVIDER_BRAND_HEX)) {
-    if (lower === key || lower.includes(key)) {
+    const matched =
+      key.length <= 3
+        ? lower === key ||
+          lower.startsWith(`${key}-`) ||
+          lower.startsWith(`${key}_`) ||
+          lower.endsWith(`-${key}`) ||
+          lower.endsWith(`_${key}`)
+        : lower === key || lower.includes(key);
+    if (matched) {
       brandHex = hex;
       break;
     }

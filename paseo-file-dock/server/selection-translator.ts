@@ -19,9 +19,10 @@ const MYMEMORY_MAX_UTF8_BYTES = 450;
 const MYMEMORY_MAX_CHUNKS = 16;
 const MYMEMORY_CONCURRENCY = 3;
 
-// Hard safety block: never allow translation endpoint to target Google/Antigravity internal hosts.
+// Hard safety block: never allow translation endpoint to target Google/Antigravity hosts.
 const BLOCKED_TRANSLATION_HOST_RE =
-  /(?:^|\.)(?:googleapis\.com|google\.com|gstatic\.com|antigravity|googleusercontent\.com)$/i;
+  /(?:^|\.)(?:googleapis\.com|google\.com|google|gstatic\.com|googleusercontent\.com)$/i;
+const BLOCKED_ANTIGRAVITY_HOST_RE = /antigravity/i;
 
 export interface TranslationProviderConfig {
   readonly mode: TranslationMode;
@@ -100,7 +101,13 @@ function normalizeOpenAiEndpoint(raw: string): string | null {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
   const normalizedHost = parsed.hostname.replace(/\.+$/, "");
-  if (!normalizedHost || BLOCKED_TRANSLATION_HOST_RE.test(normalizedHost)) return null;
+  if (
+    !normalizedHost ||
+    BLOCKED_TRANSLATION_HOST_RE.test(normalizedHost) ||
+    BLOCKED_ANTIGRAVITY_HOST_RE.test(normalizedHost)
+  ) {
+    return null;
+  }
   const cleanPath = parsed.pathname.replace(/\/+$/, "");
   if (cleanPath.endsWith("/chat/completions")) {
     return `${parsed.origin}${cleanPath}`;

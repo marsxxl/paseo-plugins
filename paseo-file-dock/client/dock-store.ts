@@ -699,7 +699,7 @@ export class FileDockStore {
   private upsertWorkspace(ws: WorkspaceRecord): void {
     this.workspaces.set(ws.id, {
       id: ws.id,
-      directory: ws.workspaceDirectory,
+      directory: (ws.workspaceDirectory ?? "").trim(),
       name: ws.name,
       title: ws.title ?? null,
     });

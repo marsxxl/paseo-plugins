@@ -5,7 +5,11 @@
   "translations": {
     "zh-CN": {
       "name": "主题工坊",
-      "description": "内置 18 套精选主题（Ivory / Codex / Claude / Porcelain / TE 纸面仪器 / Liquid 液态冷玻 / Matcha 森系 / Nothing 黑红 / Rosé 暮樱）与 14 色调色工坊，支持主题专属轻量材质、悬浮窗口皮肤、增强选择器外观、原生 Markdown 排版、隐藏鼠标焦点框与界面中文补全。"
+      "description": "内置 18 套精选主题（Ivory / Codex / Claude / Porcelain / TE 纸面仪器 / Liquid 液态冷玻 / Matcha 森系 / Nothing 黑红 / Rosé 暮樱）与 14 色调色工坊，支持主题专属轻量材质、悬浮窗口皮肤、增强选择器外观、原生 Markdown 排版、隐藏鼠标焦点框与界面中文补全。",
+      "media": [
+        "assets/cover.zh-CN.png",
+        "assets/detail.zh-CN.png"
+      ]
     }
   },
   "icon": "assets/icon.png",

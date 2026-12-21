@@ -298,7 +298,12 @@ export function resolveTargetTurnIndex(
   const assistantMsgId = target.assistantMessageId?.trim() || null;
   if (assistantMsgId) {
     const exactId = `assistant-${assistantMsgId}`;
-    const hit = messages.find((m) => m.id === exactId || m.id === assistantMsgId);
+    const hit = messages.find(
+      (m) =>
+        m.id === exactId ||
+        m.id === assistantMsgId ||
+        (m.role === "assistant" && m.messageId === assistantMsgId),
+    );
     if (hit) {
       return {
         turnIndex: hit.turnIndex,
@@ -312,7 +317,13 @@ export function resolveTargetTurnIndex(
   const userMsgId = target.userMessageId?.trim() || null;
   if (userMsgId) {
     const exactId = `user-${userMsgId}`;
-    const hit = messages.find((m) => m.id === exactId || m.id === userMsgId);
+    const hit = messages.find(
+      (m) =>
+        m.id === exactId ||
+        m.id === userMsgId ||
+        (m.role === "user" &&
+          (m.clientMessageId === userMsgId || m.messageId === userMsgId)),
+    );
     if (hit) {
       return {
         turnIndex: hit.turnIndex,

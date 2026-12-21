@@ -41,6 +41,7 @@ import {
   isTurnActive,
   observeAgentStream,
   onLiveStateChange,
+  onStreamTelemetryHint,
   recordObservedOutputTokens,
   syncAgentLiveProvider,
 } from "./live-tracker.js";
@@ -419,12 +420,19 @@ async function resolveAgentSnapshot(
   agentId: string,
   paseo: PaseoApi,
   forceRefresh: boolean,
+  refreshMissingIdentity = false,
 ): Promise<Record<string, unknown> | null> {
   let snapshot: Record<string, unknown> | null = !forceRefresh
     ? (agentSnapshots.get(agentId) ?? null)
     : null;
   if (isAgentSnapshotComplete(snapshot)) {
-    return snapshot;
+    if (!refreshMissingIdentity) {
+      return snapshot;
+    }
+    const ids = extractPersistenceIds(snapshot!);
+    if (ids.sessionId || ids.nativeHandle) {
+      return snapshot;
+    }
   }
 
   const handle = paseo.agents.ref(agentId);
@@ -432,8 +440,11 @@ async function resolveAgentSnapshot(
     ? (handle.current() as unknown as Record<string, unknown> | null)
     : null;
   if (cur && isAgentSnapshotComplete(cur)) {
-    setBoundedCache(agentSnapshots, agentId, cur, MAX_AGENT_SNAPSHOT_ENTRIES);
-    return cur;
+    const curIds = extractPersistenceIds(cur);
+    if (!refreshMissingIdentity || curIds.sessionId || curIds.nativeHandle) {
+      setBoundedCache(agentSnapshots, agentId, cur, MAX_AGENT_SNAPSHOT_ENTRIES);
+      return cur;
+    }
   }
 
   try {
@@ -623,6 +634,18 @@ export function pushTelemetryToSubscribers(agentId: string, data: SessionTelemet
   if (!set) return;
   for (const entry of set) {
     entry.pushDirect(data);
+  }
+}
+
+/**
+ * Schedules a lightweight full telemetry re-read for active UI subscribers of `agentId`
+ * (e.g. right after `agent.turn.after` so final flushed transcript entries appear promptly).
+ */
+export function triggerSubscribersRefresh(agentId: string, delayMs = 250): void {
+  const set = activeSubscribers.get(agentId);
+  if (!set) return;
+  for (const entry of set) {
+    entry.trigger(delayMs, false);
   }
 }
 
@@ -841,6 +864,12 @@ export interface GetAgentTelemetryOptions {
    * composer pill subscriptions keep this `false` so `global-analytics.js` stays unloaded at boot.
    */
   includeTotalsSummary?: boolean;
+  /**
+   * When true, refreshes the daemon agent snapshot if the cached snapshot is missing
+   * persistence session IDs (`sessionId` / `nativeHandle`). Only set for actively running
+   * or initializing sessions so evicted idle agents are never woken.
+   */
+  refreshMissingIdentity?: boolean;
 }
 
 export async function getAgentTelemetry(
@@ -864,7 +893,12 @@ export async function getAgentTelemetry(
     await ensureServerAgentWatcher(paseo);
   }
 
-  const snapshot = await resolveAgentSnapshot(agentId, paseo, forceRefresh);
+  const snapshot = await resolveAgentSnapshot(
+    agentId,
+    paseo,
+    forceRefresh,
+    opts.refreshMissingIdentity === true,
+  );
 
   const rawAgent = snapshot ?? {};
   const provider = typeof rawAgent.provider === "string" ? rawAgent.provider : "unknown";
@@ -982,19 +1016,51 @@ export async function getAgentTelemetry(
     provider === "claude" || provider === "codex" || isAntigravityProvider(provider);
 
   if (parsed) {
+    const useRuntimeTokenFallback = parsed.totalTokens === 0 && parsed.requests === 0 && lastUsage != null;
+    const runtimeFallback = useRuntimeTokenFallback
+      ? normalizeFallbackUsageTokens(provider, lastUsage)
+      : null;
+    const effectiveTotalTokens =
+      runtimeFallback && runtimeFallback.totalTokens > 0
+        ? runtimeFallback.totalTokens
+        : parsed.totalTokens;
+    const effectiveCacheReadTokens =
+      runtimeFallback && runtimeFallback.totalTokens > 0
+        ? runtimeFallback.cachedInputTokens
+        : parsed.cacheReadTokens;
+    const effectiveUncachedInputTokens =
+      runtimeFallback && runtimeFallback.totalTokens > 0
+        ? runtimeFallback.uncachedInputTokens
+        : parsed.uncachedInputTokens;
+    const effectiveOutputTokens =
+      runtimeFallback && runtimeFallback.totalTokens > 0
+        ? runtimeFallback.outputTokens
+        : parsed.outputTokens;
+    const effectiveCacheHitRatePct =
+      runtimeFallback && runtimeFallback.totalTokens > 0
+        ? computeCacheHitPct(runtimeFallback.cachedInputTokens, runtimeFallback.uncachedInputTokens)
+        : parsed.cacheHitRatePct;
     const usedTokens =
       parsed.latestContextTokens > 0
         ? parsed.latestContextTokens
-        : lastUsage?.contextWindowUsedTokens ?? 0;
+        : (runtimeFallback?.usedTokens ?? lastUsage?.contextWindowUsedTokens ?? 0);
     const usedPct = maxTokens > 0 ? Math.min(100, Math.round((usedTokens / maxTokens) * 1000) / 10) : 0;
+    const logEstimatedCost = estimateCostUsd(provider, effectiveModelId, {
+      uncachedInputTokens: effectiveUncachedInputTokens,
+      cacheReadTokens: effectiveCacheReadTokens,
+      cacheWriteTokens: parsed.cacheWriteTokens,
+      outputTokens: effectiveOutputTokens,
+    });
+    const reportedCost =
+      typeof lastUsage?.totalCostUsd === "number" &&
+      Number.isFinite(lastUsage.totalCostUsd) &&
+      lastUsage.totalCostUsd > 0
+        ? lastUsage.totalCostUsd
+        : null;
     const estimatedCost =
-      lastUsage?.totalCostUsd ??
-      estimateCostUsd(provider, effectiveModelId, {
-        uncachedInputTokens: parsed.uncachedInputTokens,
-        cacheReadTokens: parsed.cacheReadTokens,
-        cacheWriteTokens: parsed.cacheWriteTokens,
-        outputTokens: parsed.outputTokens,
-      });
+      reportedCost !== null && (logEstimatedCost <= 0 || reportedCost >= logEstimatedCost)
+        ? reportedCost
+        : logEstimatedCost;
 
     const hasLogSpeed = parsed.sampleCount > 0;
     const isActivelyStreaming = live.isStreaming && live.liveTokPerSec !== null;
@@ -1046,18 +1112,18 @@ export async function getAgentTelemetry(
         estimated: isActivelyStreaming,
       },
       tokens: {
-        totalTokens: parsed.totalTokens,
-        cacheReadTokens: parsed.cacheReadTokens,
-        uncachedInputTokens: parsed.uncachedInputTokens,
+        totalTokens: effectiveTotalTokens,
+        cacheReadTokens: effectiveCacheReadTokens,
+        uncachedInputTokens: effectiveUncachedInputTokens,
         cacheWriteTokens: parsed.cacheWriteTokens,
-        outputTokens: parsed.outputTokens,
+        outputTokens: effectiveOutputTokens,
         thinkingTokens: parsed.thinkingTokens,
-        cacheHitRatePct: parsed.cacheHitRatePct,
+        cacheHitRatePct: effectiveCacheHitRatePct,
         todayTotalTokens: totals.todayTokens,
         monthTotalTokens: totals.monthTokens,
         todayEstimatedCostUsd: todayCost.totalCostUsd,
         estimatedCostUsd: estimatedCost,
-        cacheSavingsUsd: estimateCacheSavingsUsd(provider, effectiveModelId, parsed.cacheReadTokens),
+        cacheSavingsUsd: estimateCacheSavingsUsd(provider, effectiveModelId, effectiveCacheReadTokens),
       },
       context: {
         usedTokens,
@@ -1074,8 +1140,8 @@ export async function getAgentTelemetry(
         estimatedTurnsRemaining: runway.estimatedTurnsRemaining,
         avgGrowthPerTurn: runway.avgGrowthPerTurn,
         lastStepDeltaTokens: runway.lastStepDeltaTokens,
-        compactionCount: runway.compactionCount,
-        lastCompactionDropPct: runway.lastCompactionDropPct,
+        compactionCount: Math.max(parsed.compactionCount, runway.compactionCount),
+        lastCompactionDropPct: parsed.lastCompactionDropPct ?? runway.lastCompactionDropPct,
         topHogs: parsed.topHogs,
       },
       canCompact,
@@ -1116,8 +1182,14 @@ export async function getAgentTelemetry(
   const totalTok = normalizedFallback.totalTokens;
   const usedTokens = normalizedFallback.usedTokens;
   const usedPct = maxTokens > 0 ? Math.min(100, Math.round((usedTokens / maxTokens) * 1000) / 10) : 0;
+  const fallbackReportedCost =
+    typeof lastUsage?.totalCostUsd === "number" &&
+    Number.isFinite(lastUsage.totalCostUsd) &&
+    lastUsage.totalCostUsd > 0
+      ? lastUsage.totalCostUsd
+      : null;
   const fallbackEstimatedCost =
-    lastUsage?.totalCostUsd ??
+    fallbackReportedCost ??
     (totalTok > 0
       ? estimateCostUsd(provider, effectiveModelId, {
           uncachedInputTokens: uncachedIn,
@@ -1169,7 +1241,7 @@ export async function getAgentTelemetry(
       totalWallMs: live.totalWallMs,
       totalDecodeMs: live.totalDecodeMs,
       totalWaitMs: Math.max(0, live.totalWallMs - live.totalDecodeMs),
-      totalToolMs: 0,
+      totalToolMs: live.totalToolMs,
       sampledOutputTokens: live.sampledOutputTokens,
       sampleCount: live.sampleCount,
       history: live.speedHistory,
@@ -1362,6 +1434,21 @@ export async function compactAgentSession(
   }
   const snap = refreshed.agent as unknown as Record<string, unknown>;
   seedAgentSnapshot(agentId, snap);
+  const snapProvider = typeof snap.provider === "string" ? snap.provider.trim().toLowerCase() : "";
+  const isAllowedProvider =
+    snapProvider === "claude" || snapProvider === "codex" || isAntigravityProvider(snapProvider);
+  if (!isAllowedProvider) {
+    return {
+      ok: false,
+      error: `Provider "${snapProvider || "unknown"}" does not support /compact`,
+    };
+  }
+  if (snap.parentAgentId != null && snap.parentAgentId !== "") {
+    return {
+      ok: false,
+      error: "Cannot dispatch /compact to a child subagent",
+    };
+  }
   if (snap.background === true) {
     return {
       ok: false,
@@ -1431,12 +1518,18 @@ export function subscribeAgentTelemetry(
     typeof initialSnap?.provider === "string" && initialSnap.provider ? initialSnap.provider : null;
   let lastPushedSig: string | null = null;
   let lastFullReadAtMs = 0;
+  let lastMissingIdentityRefreshAtMs = 0;
+  let zeroTelemetryRetries = 0;
+  let hasNonZeroTelemetry = false;
   let lastUsageStatusKey = extractUsageOrStatusKey(initialSnap);
   let stopStream: (() => void) | null = null;
 
+  const isStatusActive = (status: string): boolean =>
+    status === "running" || status === "initializing";
+
   const syncStreamAttachment = (status: string) => {
     if (closed) return;
-    const shouldObserve = status === "running" || isTurnActive(agentId);
+    const shouldObserve = isStatusActive(status) || isTurnActive(agentId);
     if (shouldObserve && !stopStream) {
       stopStream = observeAgentStream(agentId, context.paseo);
     } else if (!shouldObserve && stopStream) {
@@ -1496,11 +1589,24 @@ export function subscribeAgentTelemetry(
 
   const scheduleFollowUp = (lastData: SessionTelemetry | null) => {
     if (closed) return;
+    const activeNow = isStatusActive(lastStatus) || isTurnActive(agentId);
     if (pendingFullReschedule) {
       pendingFullReschedule = false;
       const elapsed = Date.now() - lastFullReadAtMs;
       const waitMs = pendingForce ? 150 : Math.max(150, SNAPSHOT_DISK_READ_COOLDOWN_MS - elapsed);
       scheduleFull(waitMs, pendingForce);
+    } else if (
+      fullTimer === null &&
+      activeNow &&
+      lastData &&
+      lastData.tokens.totalTokens === 0 &&
+      lastData.context.usedTokens === 0 &&
+      zeroTelemetryRetries < 8
+    ) {
+      // Brand-new session still at 0 tokens while initializing/running: perform bounded
+      // checks until first transcript/usage lands so pills never stall on initial 0/0%.
+      zeroTelemetryRetries += 1;
+      scheduleFull(3_500, false);
     }
     if (pendingLiveOnly) {
       pendingLiveOnly = false;
@@ -1508,7 +1614,7 @@ export function subscribeAgentTelemetry(
     } else if (lastData?.speed.isStreaming === true) {
       // Fast 1 Hz live-only tick ONLY while actively receiving streamed tokens
       scheduleLive(1_000);
-    } else if (lastStatus === "running") {
+    } else if (activeNow) {
       // Waiting on tools/API: back off to 4s instead of 1 Hz JSON.stringify churn
       scheduleLive(4_000);
     }
@@ -1548,12 +1654,34 @@ export function subscribeAgentTelemetry(
     pendingFullReschedule = false;
     let lastData: SessionTelemetry | null = null;
     try {
-      lastFullReadAtMs = Date.now();
+      const nowMs = Date.now();
+      lastFullReadAtMs = nowMs;
+      const cachedSnap = agentSnapshots.get(agentId);
+      const cachedSnapStatus =
+        typeof cachedSnap?.status === "string" ? cachedSnap.status : lastStatus;
+      const activeForRefresh = isStatusActive(cachedSnapStatus) || isTurnActive(agentId);
+      const cachedIds = cachedSnap ? extractPersistenceIds(cachedSnap) : { sessionId: null, nativeHandle: null };
+      const shouldRefreshMissingIdentity =
+        activeForRefresh &&
+        !cachedIds.sessionId &&
+        !cachedIds.nativeHandle &&
+        nowMs - lastMissingIdentityRefreshAtMs >= 3_500;
+      if (shouldRefreshMissingIdentity) {
+        lastMissingIdentityRefreshAtMs = nowMs;
+      }
+
       const data = await getAgentTelemetry(agentId, context.paseo, {
         forceRefresh: force,
         allowTimelineBackfill: false,
+        refreshMissingIdentity: shouldRefreshMissingIdentity,
       });
       lastData = data;
+      if (data.tokens.totalTokens > 0 || data.context.usedTokens > 0) {
+        zeroTelemetryRetries = 0;
+        hasNonZeroTelemetry = true;
+      } else {
+        hasNonZeroTelemetry = false;
+      }
       lastUsageStatusKey = extractUsageOrStatusKey(agentSnapshots.get(agentId));
       await pushPayload(data, force);
     } catch {
@@ -1606,8 +1734,12 @@ export function subscribeAgentTelemetry(
       return;
     }
     lastUsageStatusKey = nextKey;
+    zeroTelemetryRetries = 0;
     const elapsed = Date.now() - lastFullReadAtMs;
-    const delayMs = providerChanged ? 150 : Math.max(150, SNAPSHOT_DISK_READ_COOLDOWN_MS - elapsed);
+    const delayMs =
+      providerChanged || !hasNonZeroTelemetry
+        ? 200
+        : Math.max(150, SNAPSHOT_DISK_READ_COOLDOWN_MS - elapsed);
     triggerFullEvent(delayMs, false);
   });
 
@@ -1615,6 +1747,53 @@ export function subscribeAgentTelemetry(
     if (closed) return;
     syncStreamAttachment(isTurnActive(agentId) ? "running" : lastStatus);
     scheduleLive(LIVE_PUSH_THROTTLE_MS);
+  });
+
+  const unsubStreamHint = onStreamTelemetryHint(agentId, (hint) => {
+    if (closed) return;
+    zeroTelemetryRetries = 0;
+    if (hint.kind === "thread_started") {
+      const prev = agentSnapshots.get(agentId);
+      const prevIds = prev ? extractPersistenceIds(prev) : { sessionId: null, nativeHandle: null };
+      if (prevIds.sessionId !== hint.sessionId) {
+        const prevPersist =
+          prev?.persistence && typeof prev.persistence === "object"
+            ? (prev.persistence as Record<string, unknown>)
+            : {};
+        mergeAgentSnapshotPatch(agentId, {
+          id: agentId,
+          ...(hint.provider ? { provider: hint.provider } : {}),
+          persistence: {
+            ...prevPersist,
+            ...(hint.provider ? { provider: hint.provider } : {}),
+            sessionId: hint.sessionId,
+          },
+        });
+      }
+      return;
+    }
+    if (hint.kind === "usage") {
+      const prev = agentSnapshots.get(agentId);
+      const prevUsage =
+        prev?.lastUsage && typeof prev.lastUsage === "object"
+          ? (prev.lastUsage as Record<string, unknown>)
+          : {};
+      mergeAgentSnapshotPatch(agentId, {
+        id: agentId,
+        ...(hint.provider ? { provider: hint.provider } : {}),
+        lastUsage: {
+          ...prevUsage,
+          ...hint.usage,
+        },
+      });
+      return;
+    }
+    // Step/tool/compaction/turn completion milestone: re-read transcript respecting 3s cooldown
+    const elapsed = Date.now() - lastFullReadAtMs;
+    const delayMs = !hasNonZeroTelemetry
+      ? 250
+      : Math.max(350, SNAPSHOT_DISK_READ_COOLDOWN_MS - elapsed);
+    triggerFullEvent(delayMs, false);
   });
 
   const cleanup = () => {
@@ -1633,6 +1812,7 @@ export function subscribeAgentTelemetry(
     nextLiveFireAt = null;
     unsubSnapshot();
     unsubLive();
+    unsubStreamHint();
     if (stopStream) {
       const fn = stopStream;
       stopStream = null;

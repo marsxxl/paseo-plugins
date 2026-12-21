@@ -1,4 +1,4 @@
-import type { ShareMessage } from "./contracts";
+import type { ShareMessage, ShareTodoItem } from "./contracts";
 import { maskLocalPaths, truncateCodePoints } from "./text-utils";
 
 const OPEN_FENCE_RE = /^ {0,3}(`{3,}(?=[^`\r\n]*\r?$)|~{3,})/;
@@ -122,6 +122,29 @@ function clampMiddle(text: string, maxChars: number): { text: string; elided: bo
   };
 }
 
+function formatTodoChecklistMarkdown(
+  items: readonly ShareTodoItem[],
+  prep: (s: string) => string,
+): string {
+  return items
+    .map((item) => {
+      const text = prep(item.text);
+      switch (item.status) {
+        case "completed":
+          return `- [x] ${text}`;
+        case "skipped":
+          return `- [-] ${text} (skipped)`;
+        case "failed":
+          return `- [!] ${text} (failed)`;
+        case "in_progress":
+        case "pending":
+        default:
+          return `- [ ] ${text}`;
+      }
+    })
+    .join("\n");
+}
+
 function formatCollapsedTools(
   toolMsgs: readonly ShareMessage[],
   prep: (s: string) => string,
@@ -228,6 +251,12 @@ function renderWithLevel(
     const assistants = turnMsgs.filter((m) => m.role === "assistant");
     const reasonings = turnMsgs.filter((m) => m.role === "reasoning");
     const tools = turnMsgs.filter((m) => m.role === "tool");
+    let turnTodoItems: readonly ShareTodoItem[] | undefined;
+    for (const m of turnMsgs) {
+      if (m.todoItems && m.todoItems.length > 0) {
+        turnTodoItems = m.todoItems;
+      }
+    }
 
     sections.push("", "---");
 
@@ -237,7 +266,15 @@ function renderWithLevel(
       sections.push("", `## Turn ${turnNo} · User${tsPart}`, "", demoteMarkdownHeadings(prep(u.text)));
     }
 
-    if (assistants.length > 0 || reasonings.length > 0 || (!level.omitTools && tools.length > 0)) {
+    const hasAssistantText = assistants.some((a) => a.text.trim().length > 0);
+    const hasTurnTodos = Boolean(turnTodoItems && turnTodoItems.length > 0);
+
+    if (
+      hasAssistantText ||
+      hasTurnTodos ||
+      reasonings.length > 0 ||
+      (!level.omitTools && tools.length > 0)
+    ) {
       const lastTs = formatLocalMonthDayTime(
         assistants[assistants.length - 1]?.timestamp ??
           reasonings[reasonings.length - 1]?.timestamp ??
@@ -272,8 +309,14 @@ function renderWithLevel(
         }
       }
 
+      if (hasTurnTodos && turnTodoItems) {
+        sections.push("", formatTodoChecklistMarkdown(turnTodoItems, prep));
+      }
+
       for (const a of assistants) {
-        sections.push("", demoteMarkdownHeadings(prep(a.text)));
+        if (a.text.trim().length > 0) {
+          sections.push("", demoteMarkdownHeadings(prep(a.text)));
+        }
       }
     }
   });

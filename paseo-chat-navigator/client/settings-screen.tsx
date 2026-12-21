@@ -9,7 +9,7 @@ import {
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { Text, View } from "react-native";
+import { Platform, Text, View, type ViewProps } from "react-native";
 import {
   chatNavigatorSettings,
   type ChatNavigatorSettingsValues,
@@ -21,6 +21,11 @@ import type { ChatNavigatorStore } from "./store";
 
 type MaxResultsOption = "30" | "50" | "100" | "200";
 type RevisionValue = string | null;
+
+const WEB_TS_IGNORE_PROPS: Partial<ViewProps> =
+  Platform.OS === "web"
+    ? ({ dataSet: { tsIgnore: "1" } } as unknown as Partial<ViewProps>)
+    : {};
 
 function toMaxResultsOption(value: number): MaxResultsOption {
   if (value <= 30) return "30";
@@ -78,6 +83,7 @@ export function createSettingsScreen(store: ChatNavigatorStore) {
     if (state.status === "error" || state.status === "invalid") {
       return (
         <View
+          {...WEB_TS_IGNORE_PROPS}
           style={{
             flex: 1,
             padding: layout.compact ? 16 : 24,
@@ -94,13 +100,14 @@ export function createSettingsScreen(store: ChatNavigatorStore) {
     const effectiveSaveError = saveState.saveError ?? state.saveError;
 
     return (
-      <ScrollView
-        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-        contentContainerStyle={{
-          padding: layout.compact ? 16 : 24,
-          gap: 16,
-        }}
-      >
+      <View {...WEB_TS_IGNORE_PROPS} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+        <ScrollView
+          style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+          contentContainerStyle={{
+            padding: layout.compact ? 16 : 24,
+            gap: 16,
+          }}
+        >
         {effectiveSaveError ? (
           <View
             style={{
@@ -212,7 +219,8 @@ export function createSettingsScreen(store: ChatNavigatorStore) {
             />
           </SettingsCard>
         </SettingsSection>
-      </ScrollView>
+        </ScrollView>
+      </View>
     );
   };
 }

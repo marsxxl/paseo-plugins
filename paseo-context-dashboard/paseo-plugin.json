@@ -5,7 +5,11 @@
   "translations": {
     "zh-CN": {
       "name": "用量看板",
-      "description": "实时监测上下文窗口占用率、输出速率、缓存命中率与活跃度热力图，支持光学浅水瓶可视化、一键手动 /compact 与 AI 用量账单小票分享。"
+      "description": "实时监测上下文窗口占用率、输出速率、缓存命中率与活跃度热力图，支持光学浅水瓶可视化、一键手动 /compact 与 AI 用量账单小票分享。",
+      "media": [
+        "assets/cover.zh-CN.png",
+        "assets/detail.zh-CN.png"
+      ]
     }
   },
   "icon": "assets/icon.png",

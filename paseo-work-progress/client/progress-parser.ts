@@ -233,6 +233,7 @@ function isDeletedStatus(raw: unknown): boolean {
 function parseAntigravitySteps(input: Record<string, unknown>): ProgressStep[] | null {
   const rawSteps = input.steps;
   if (!Array.isArray(rawSteps)) return null;
+  if (rawSteps.length === 0) return [];
   const steps: ProgressStep[] = [];
   for (let i = 0; i < rawSteps.length; i += 1) {
     const entry = asRecord(rawSteps[i]);
@@ -476,7 +477,7 @@ export function parseToolCallProgress(item: ToolCallTimelineItem): ParsedProgres
 
   if (norm === "update_steps") {
     const steps = parseAntigravitySteps(input);
-    if (!steps) return null;
+    if (steps === null) return null;
     return {
       kind: "replace",
       source: "antigravity_steps",
@@ -593,31 +594,89 @@ export function parseToolCallProgress(item: ToolCallTimelineItem): ParsedProgres
   return null;
 }
 
+const ANTIGRAVITY_FAILED_SUFFIX = " (failed)";
+const ANTIGRAVITY_SKIPPED_SUFFIX = " (skipped)";
+
+function isAntigravityTodoId(rawId: unknown): boolean {
+  if (typeof rawId !== "string") return false;
+  const trimmed = rawId.trim();
+  if (trimmed.length < 6 || trimmed.length > 512) return false;
+  if (!trimmed.startsWith('["') || !trimmed.endsWith("]")) return false;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    return (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "number" &&
+      Number.isInteger(parsed[1]) &&
+      parsed[1] >= 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function parseTodoTimelineItem(items: readonly AgentTaskItem[]): ParsedProgressUpdate | null {
+  if (items.length === 0) {
+    return {
+      kind: "replace",
+      source: "paseo_todo",
+      toolName: "todo",
+      steps: [],
+    };
+  }
+  let detectedAntigravity = false;
   const steps: ProgressStep[] = [];
   for (let i = 0; i < items.length; i += 1) {
     const entry = items[i];
-    const title = asNonEmptyString(entry.text);
-    if (!title) continue;
+    const rawTitle = asNonEmptyString(entry.text);
+    if (!rawTitle) continue;
+    if (isAntigravityTodoId(entry.id)) {
+      detectedAntigravity = true;
+    }
     const id = asIdString(entry.id) ?? `todo-${i + 1}`;
     const activeLabel = asNonEmptyString(entry.activeForm);
+    let title = rawTitle;
+    let status = normalizeStepStatus(entry.status, entry.completed);
+    // Restore Antigravity's encoded failed/skipped suffixes from antigravity-provider/server/tool-calls.ts.
+    if (
+      rawTitle.endsWith(ANTIGRAVITY_FAILED_SUFFIX) &&
+      (entry.status === "pending" || (!entry.status && !entry.completed))
+    ) {
+      const stripped = rawTitle.slice(0, -ANTIGRAVITY_FAILED_SUFFIX.length).trimEnd();
+      if (stripped.length > 0) {
+        title = stripped;
+      }
+      status = "failed";
+      detectedAntigravity = true;
+    } else if (
+      rawTitle.endsWith(ANTIGRAVITY_SKIPPED_SUFFIX) &&
+      (entry.status === "completed" || entry.completed === true)
+    ) {
+      const stripped = rawTitle.slice(0, -ANTIGRAVITY_SKIPPED_SUFFIX.length).trimEnd();
+      if (stripped.length > 0) {
+        title = stripped;
+      }
+      status = "skipped";
+      detectedAntigravity = true;
+    }
     steps.push({
       id,
       title,
       ...(activeLabel ? { activeLabel } : {}),
-      status: normalizeStepStatus(entry.status, entry.completed),
+      status,
     });
   }
-  if (steps.length === 0) return null;
   return {
     kind: "replace",
-    source: "paseo_todo",
+    source: detectedAntigravity ? "antigravity_steps" : "paseo_todo",
     toolName: "todo",
     steps,
   };
 }
 
-function stableTodoCallId(steps: readonly ProgressStep[]): string {
+export function stableTodoCallId(steps: readonly ProgressStep[]): string {
   let hash = 2166136261;
   for (const step of steps) {
     const chunk = `${step.id}|${step.title}|${step.status}\n`;
@@ -651,7 +710,7 @@ export function buildMilestoneDataFromTodoItem(
   return {
     callId: `${stableTodoCallId(parsed.steps)}-${objSeq.toString(36)}`,
     toolName: "todo",
-    source: "paseo_todo",
+    source: parsed.source,
     phase,
     status: phase === "streaming" ? "running" : "completed",
     steps: parsed.steps,
